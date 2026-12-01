@@ -335,8 +335,8 @@ console.log('\ncheckpoint validity')
     check('checkpoint seq never exceeds the durable event tail', (run.checkpoint?.seq ?? 0) <= run.lastSeq)
     check('a terminal checkpoint exists just before the terminal event',
         !!run.checkpoint && run.checkpoint.seq === run.lastSeq - 1)
-    check('the checkpoint boundary includes the system prompt (projection index parity)',
-        (run.checkpoint!.state as any).inputMessageCount === 3)
+    check('the checkpoint boundary is the history length (client shape has no system)',
+        (run.checkpoint!.state as any).inputMessageCount === 2)
     check('the in-memory API rejects a stale fence',
         await state.heartbeat('run-1', { runId: 'run-1', hostId: 'other', fencingToken: 1 })
             .then(() => false)

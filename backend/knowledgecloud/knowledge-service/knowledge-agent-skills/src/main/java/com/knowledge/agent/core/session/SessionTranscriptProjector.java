@@ -257,8 +257,16 @@ public class SessionTranscriptProjector {
                         repairToolPairing(produced, produced::add);
                         // A newer run may already have appended its user turn; insert
                         // this run's output where its own history ended.
-                        int insertAt = Math.min(Math.max(checkpoint.getInputMessageCount() - 1, 0),
-                                state.messages.size());
+                        //
+                        // Java checkpoints count the system prefix, so their
+                        // canonical index is inputMessageCount - 1. Client
+                        // checkpoints have no system message (schemaVersion >= 1),
+                        // so their boundary is exactly inputMessageCount.
+                        int boundary = checkpoint.getSchemaVersion() != null
+                                && checkpoint.getSchemaVersion().intValue() > 0
+                                ? checkpoint.getInputMessageCount()
+                                : checkpoint.getInputMessageCount() - 1;
+                        int insertAt = Math.min(Math.max(boundary, 0), state.messages.size());
                         state.insertAll(insertAt, produced);
                     }
                     trim(state, run.getConversationId());

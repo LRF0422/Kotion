@@ -166,6 +166,36 @@ class SessionTranscriptProjectorTest {
     }
 
     @Test
+    void terminalRunHandlesClientCheckpointWithoutSystemPrompt() throws Exception {
+        // Client engine checkpoints (schemaVersion=1) do not store the system
+        // prompt. Their boundary is inputMessageCount, not inputMessageCount-1;
+        // using the Java offset here writes the answer BEFORE the question and
+        // makes the model re-answer the previous turn.
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setModelMessagesJson("[{\"role\":\"user\",\"content\":\"hi\"},"
+                + "{\"role\":\"user\",\"content\":\"next\"}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setInputMessageCount(1); // history = [hi]; output starts at 1
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("answer-1").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        projector.onRunTerminal(run("run-1"));
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(3, model.size());
+        assertEquals("hi", model.get(0).path("m").path("content").asText());
+        assertEquals("answer-1", model.get(1).path("m").path("content").asText());
+        assertEquals("next", model.get(2).path("m").path("content").asText());
+    }
+
+    @Test
     void terminalRunProjectsTheLastTaskListSnapshot() throws Exception {
         // The panel is re-derived on every write, so the run node must carry the
         // LAST whole-list snapshot the model sent: a resumed/re-projected turn

@@ -32,6 +32,15 @@ public class Checkpoint {
     /** Event seq at snapshot time. */
     private long seq;
 
+    /**
+     * Snapshot shape version. {@code null/0} = the Java loop's checkpoint
+     * (its {@code messages} start with the system prompt); {@code >= 1} = the
+     * client engine's checkpoint (no system message — the prompt builder
+     * prepends it). The session projector uses this to pick the insertion
+     * index, because the two shapes differ by one at the boundary.
+     */
+    private Integer schemaVersion;
+
     /** Step number about to run next. */
     private int nextStep;
 
