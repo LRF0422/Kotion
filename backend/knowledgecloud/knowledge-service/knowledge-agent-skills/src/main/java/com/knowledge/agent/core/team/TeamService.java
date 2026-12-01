@@ -19,6 +19,7 @@ import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
 import com.knowledge.agent.core.tool.ToolSpec;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -44,7 +45,13 @@ public class TeamService {
 
     private final TeamStore store;
     private final ChatSessionStore sessions;
-    private final DefaultRunSupervisor supervisor;
+    /**
+     * Lazy: TeamService is reachable from ToolGateway (team tools), and the
+     * supervisor owns ToolGateway. Resolving the supervisor at construction
+     * would create a bean cycle; resolving it when a run is actually started
+     * does not.
+     */
+    private final ObjectProvider<DefaultRunSupervisor> supervisorProvider;
     private final RunStore runStore;
     private final AgentCoreProperties properties;
     private final ObjectMapper objectMapper;
@@ -52,19 +59,20 @@ public class TeamService {
 
     @Autowired
     public TeamService(TeamStore store, ChatSessionStore sessions,
-                       DefaultRunSupervisor supervisor, RunStore runStore,
+                       ObjectProvider<DefaultRunSupervisor> supervisorProvider, RunStore runStore,
                        AgentCoreProperties properties, ObjectMapper objectMapper) {
-        this(store, sessions, supervisor, runStore, properties, objectMapper,
+        this(store, sessions, supervisorProvider, runStore, properties, objectMapper,
                 System::currentTimeMillis);
     }
 
     /** Test seam: deterministic clock. */
-    TeamService(TeamStore store, ChatSessionStore sessions, DefaultRunSupervisor supervisor,
+    TeamService(TeamStore store, ChatSessionStore sessions,
+                ObjectProvider<DefaultRunSupervisor> supervisorProvider,
                 RunStore runStore, AgentCoreProperties properties, ObjectMapper objectMapper,
                 LongSupplier clock) {
         this.store = store;
         this.sessions = sessions;
-        this.supervisor = supervisor;
+        this.supervisorProvider = supervisorProvider;
         this.runStore = runStore;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -291,6 +299,10 @@ public class TeamService {
         }
     }
 
+    private DefaultRunSupervisor supervisor() {
+        return supervisorProvider.getObject();
+    }
+
     /**
      * Make one root run a main-agent run: bind it to the team's coordinator and
      * expose the team tools. Called for every new conversation/run.
@@ -464,14 +476,14 @@ public class TeamService {
             if (TeamPrompts.isCoordinator(member)) {
                 // Root run: projected into the team conversation so the user
                 // sees the coordinator's final answer in chat.
-                view = supervisor.create(cmd);
+                view = supervisor().create(cmd);
             } else {
                 // Member runs are workspace work, not chat turns: createChild
                 // keeps them out of the conversation projection.
-                view = supervisor.createChild(cmd, null, Math.max(1, parentDepth));
+                view = supervisor().createChild(cmd, null, Math.max(1, parentDepth));
             }
         } else {
-            view = supervisor.createChild(cmd, parentRunId, parentDepth);
+            view = supervisor().createChild(cmd, parentRunId, parentDepth);
         }
 
         long now = clock.getAsLong();
@@ -491,7 +503,7 @@ public class TeamService {
         } catch (Exception e) {
             log.warn("team {} run {} bind failed: {}", team.getTeamId(), view.getRunId(),
                     e.toString());
-            supervisor.cancel(view.getRunId());
+            supervisor().cancel(view.getRunId());
             throw new TeamException("TEAM_RUN_BIND_FAILED", "绑定团队 run 失败");
         }
         if (events != null) {
@@ -557,7 +569,7 @@ public class TeamService {
     /** A hung run is cancelled so its events can settle and the team can move on. */
     public void cancelStalled(String runId) {
         try {
-            supervisor.cancel(runId);
+            supervisor().cancel(runId);
         } catch (Exception e) {
             log.warn("team run {} cancel failed: {}", runId, e.toString());
         }

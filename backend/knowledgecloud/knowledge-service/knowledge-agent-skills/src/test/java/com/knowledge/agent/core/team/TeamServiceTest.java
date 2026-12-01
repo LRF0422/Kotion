@@ -14,6 +14,7 @@ import com.knowledge.agent.core.session.ChatSessionStore;
 import com.knowledge.agent.core.supervisor.CreateRunCommand;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.ObjectProvider;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -49,6 +50,8 @@ class TeamServiceTest {
     private final TeamStore store = mock(TeamStore.class);
     private final ChatSessionStore sessions = mock(ChatSessionStore.class);
     private final DefaultRunSupervisor supervisor = mock(DefaultRunSupervisor.class);
+    private final ObjectProvider<DefaultRunSupervisor> supervisorProvider =
+            mock(ObjectProvider.class);
     private final RunStore runStore = mock(RunStore.class);
 
     private AgentCoreProperties properties;
@@ -58,7 +61,8 @@ class TeamServiceTest {
     void setUp() {
         properties = new AgentCoreProperties();
         properties.getTeam().setMaxPendingEvents(500);
-        service = new TeamService(store, sessions, supervisor, runStore, properties,
+        when(supervisorProvider.getObject()).thenReturn(supervisor);
+        service = new TeamService(store, sessions, supervisorProvider, runStore, properties,
                 new ObjectMapper(), () -> NOW);
     }
 
