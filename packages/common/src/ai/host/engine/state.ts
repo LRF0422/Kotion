@@ -20,10 +20,14 @@ export interface AgentRunState {
     /** Full conversation the next model call will see (history + run output). */
     messages: AgentChatMessage[]
     /**
-     * How many messages at the front of `messages` belong to the projected
-     * history (system + injected context + the user turn). The server's
-     * transcript projector appends `messages[inputMessageCount..]`, so this is
-     * what keeps a run from duplicating the whole conversation into the session.
+     * The canonical-log boundary this run's output starts at. Counted the same
+     * way the Java checkpoint counted it: history **plus the system prompt**.
+     *
+     * The system prompt is not stored in `messages` (the prompt builder prepends
+     * it), but the server projector computes `inputMessageCount - 1` as an index
+     * into the canonical log, which has no system message. Off by one here
+     * inserts every answer *before* the question that produced it — the model
+     * then sees `<answer><question>` and re-answers old turns.
      */
     inputMessageCount: number
     /** 1-based step counter; compared against `maxSteps` before each turn. */
@@ -75,7 +79,7 @@ export function createRunState(envelope: AgentRunEnvelope, maxSteps: number): Ag
     return {
         schemaVersion: AGENT_RUN_STATE_VERSION,
         messages: envelope.messages.map(message => ({ ...message })),
-        inputMessageCount: envelope.messages.length,
+        inputMessageCount: envelope.messages.length + 1,
         nextStep: 1,
         maxSteps,
         assistantText: '',
@@ -122,7 +126,7 @@ export function restoreRunState(
         inputMessageCount:
             typeof snapshot.inputMessageCount === 'number'
                 ? snapshot.inputMessageCount
-                : envelope.messages.length,
+                : envelope.messages.length + 1,
         pendingToolCalls: Array.isArray(snapshot.pendingToolCalls) ? snapshot.pendingToolCalls : [],
         todos: Array.isArray(snapshot.todos) ? snapshot.todos : [],
         delegations: Array.isArray(snapshot.delegations) ? snapshot.delegations : [],
