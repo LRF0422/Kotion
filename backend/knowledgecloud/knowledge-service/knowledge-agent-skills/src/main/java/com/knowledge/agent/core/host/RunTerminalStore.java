@@ -1,0 +1,202 @@
+package com.knowledge.agent.core.host;
+
+import com.knowledge.agent.core.checkpoint.Checkpoint;
+import com.knowledge.agent.core.checkpoint.CheckpointStore;
+import com.knowledge.agent.core.config.AgentCoreProperties;
+import com.knowledge.agent.core.entity.AgentRunEntity;
+import com.knowledge.agent.core.entity.AgentRunTerminalEntity;
+import com.knowledge.agent.core.mapper.AgentRunMapper;
+import com.knowledge.agent.core.mapper.AgentRunTerminalMapper;
+import com.knowledge.agent.core.run.AgentRun;
+import com.knowledge.agent.core.run.RunStore;
+import com.knowledge.agent.core.session.SessionTranscriptProjector;
+import com.knowledge.agent.core.supervisor.ThreadStore;
+import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+/**
+ * Terminal hand-off: {@code append terminal} → {@code put checkpoint} →
+ * {@code finalize}.
+ *
+ * <p>{@code finalize} writes <b>no run state</b>. The run already ended (the host
+ * wrote the terminal event, which absorbed the status); what is left is to
+ * consume that fact once, and only once, so the transcript projection cannot
+ * run twice or race a half-written checkpoint.
+ *
+ * <p>The idempotency key is the primary key of {@code agent_run_terminal}, not
+ * {@code as_of_seq >= lastSeq}: once the client allocates seq, "the transcript is
+ * already up to date" is no longer expressible as a seq comparison (a merged
+ * delta batch moves {@code lastSeq} without moving the transcript).
+ */
+@Slf4j
+@Component
+public class RunTerminalStore {
+
+    private final AgentRunTerminalMapper terminalMapper;
+    private final AgentRunMapper runMapper;
+    private final RunStore runStore;
+    private final CheckpointStore checkpointStore;
+    private final SessionTranscriptProjector transcriptProjector;
+    private final ThreadStore threadStore;
+    private final AgentCoreProperties properties;
+
+    public RunTerminalStore(AgentRunTerminalMapper terminalMapper,
+                            AgentRunMapper runMapper,
+                            RunStore runStore,
+                            CheckpointStore checkpointStore,
+                            SessionTranscriptProjector transcriptProjector,
+                            ThreadStore threadStore,
+                            AgentCoreProperties properties) {
+        this.terminalMapper = terminalMapper;
+        this.runMapper = runMapper;
+        this.runStore = runStore;
+        this.checkpointStore = checkpointStore;
+        this.transcriptProjector = transcriptProjector;
+        this.threadStore = threadStore;
+        this.properties = properties != null ? properties : new AgentCoreProperties();
+    }
+
+    /**
+     * Idempotent finalize. The first caller records the terminal and projects;
+     * every later caller (a retry, another device) gets
+     * {@code finalized=true, projected=false, reason=already_finalized}.
+     */
+    public FinalizeOutcome finalizeRun(AgentRunEntity run, Long baseSeq) {
+        if (!properties.getHost().isEnabled()) {
+            throw new HostException(HostException.HOST_DISABLED, 503,
+                    "client-host state API is disabled (agent.host.enabled=false)");
+        }
+        AgentRunEntity fresh = runMapper.selectByRunId(run.getRunId());
+        if (fresh == null) {
+            throw new HostException(HostException.RUN_NOT_FOUND, 404, "no such run: " + run.getRunId());
+        }
+        if (!HostRuns.terminal(fresh)) {
+            // The order is append terminal → checkpoint → finalize; finalizing a
+            // live run would project a half turn.
+            throw new HostException(HostException.RUN_NOT_TERMINAL, 409,
+                    "run " + run.getRunId() + " is still " + fresh.getStatus()
+                            + "; append the terminal event before finalizing");
+        }
+
+        long lastSeq = HostRuns.lastSeqOf(fresh);
+        long terminalSeq = baseSeq != null && baseSeq.longValue() > lastSeq
+                ? baseSeq.longValue() : lastSeq;
+
+        AgentRunTerminalEntity row = new AgentRunTerminalEntity();
+        row.setRunId(fresh.getRunId());
+        row.setStatus(fresh.getStatus());
+        row.setTerminalSeq(Long.valueOf(terminalSeq));
+        row.setFinalizedAt(Long.valueOf(System.currentTimeMillis()));
+
+        // INSERT IGNORE: 1 exactly once, which is what makes "am I the projector?"
+        // decidable. ON DUPLICATE KEY UPDATE would report 1 for a no-op row too.
+        int inserted = terminalMapper.insertIfAbsent(row);
+
+        FinalizeOutcome outcome = new FinalizeOutcome();
+        outcome.setFinalized(true);
+        outcome.setStatus(fresh.getStatus());
+        outcome.setTerminalSeq(terminalSeq);
+        if (inserted == 0) {
+            outcome.setProjected(false);
+            outcome.setReason("already_finalized");
+            return outcome;
+        }
+
+        // A terminal run must stop being the conversation's "active run", or a
+        // reload would try to attach to it forever (the client-host path has no
+        // supervisor exit hook to clear the pointer).
+        try {
+            threadStore.clearActive(fresh.getConversationId(), fresh.getRunId());
+        } catch (Exception e) {
+            log.warn("Finalize: clearActive failed for {}: {}", fresh.getRunId(), e.getMessage());
+        }
+
+        project(fresh, outcome);
+        return outcome;
+    }
+
+    /**
+     * Optional server-side projection of the turn into the session transcript.
+     *
+     * <p>It only works when the host's final checkpoint is a <b>Java-shaped</b>
+     * {@code Checkpoint}: the projector appends {@code messages[inputMessageCount..]}
+     * and needs the count to know where this run's turns start. A client that
+     * stores its own engine state (no {@code messages}, or a zero
+     * {@code inputMessageCount}) is skipped with a reason instead of guessing —
+     * guessing duplicates the whole conversation into the transcript.
+     *
+     * <p>TODO(P2): define the portable checkpoint projection contract (the client
+     * engine must upload {@code messages} + {@code inputMessageCount}, or send the
+     * projected turns with finalize). Until then a client-hosted run's transcript
+     * stays as the client left it, and this method is a no-op — never a wrong
+     * write.
+     */
+    private void project(AgentRunEntity fresh, FinalizeOutcome outcome) {
+        Checkpoint checkpoint;
+        try {
+            checkpoint = checkpointStore.load(fresh.getRunId());
+        } catch (Exception e) {
+            log.warn("Finalize: checkpoint read failed for {}: {}", fresh.getRunId(), e.toString());
+            outcome.setProjected(false);
+            outcome.setReason("checkpoint_unreadable");
+            return;
+        }
+        if (checkpoint == null || checkpoint.getMessages() == null
+                || checkpoint.getMessages().isEmpty()) {
+            outcome.setProjected(false);
+            outcome.setReason("no_java_checkpoint");
+            return;
+        }
+        if (checkpoint.getInputMessageCount() <= 0) {
+            // 0 would mean "every message in the snapshot belongs to this run",
+            // including the history prefix — the one case that corrupts a session.
+            outcome.setProjected(false);
+            outcome.setReason("input_message_count_missing");
+            return;
+        }
+        try {
+            transcriptProjector.onRunTerminal(agentRunOf(fresh));
+            outcome.setProjected(true);
+        } catch (Exception e) {
+            log.warn("Finalize: transcript projection failed for {}: {}",
+                    fresh.getRunId(), e.toString());
+            outcome.setProjected(false);
+            outcome.setReason("projection_failed");
+        }
+    }
+
+    /** Prefer the full run (hot/JDBC store); fall back to the row we already have. */
+    private AgentRun agentRunOf(AgentRunEntity entity) {
+        try {
+            AgentRun run = runStore.load(entity.getRunId());
+            if (run != null) {
+                return run;
+            }
+        } catch (Exception e) {
+            log.debug("RunStore load failed for {}: {}", entity.getRunId(), e.toString());
+        }
+        AgentRun run = new AgentRun();
+        run.setRunId(entity.getRunId());
+        run.setConversationId(entity.getConversationId());
+        run.setParentRunId(entity.getParentRunId());
+        run.setUserId(entity.getUserId());
+        run.setTenantId(entity.getTenantId());
+        run.setModel(entity.getModel());
+        run.setMode(entity.getMode());
+        run.setStatus(entity.getStatus());
+        run.setLastSeq(HostRuns.lastSeqOf(entity));
+        run.setCreateTime(entity.getCreateTime() == null ? 0L : entity.getCreateTime().longValue());
+        run.setUpdateTime(entity.getUpdateTime() == null ? 0L : entity.getUpdateTime().longValue());
+        return run;
+    }
+
+    @Data
+    public static class FinalizeOutcome {
+        private boolean finalized;
+        private boolean projected;
+        private String status;
+        private long terminalSeq;
+        private String reason;
+    }
+}

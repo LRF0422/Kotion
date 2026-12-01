@@ -1,0 +1,27 @@
+package com.knowledge.agent.core.mapper;
+
+import com.knowledge.agent.core.entity.AgentRunTerminalEntity;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+/**
+ * SQL for {@code agent_run_terminal} — the finalize idempotency key.
+ *
+ * <p>{@code INSERT IGNORE} rather than {@code ON DUPLICATE KEY UPDATE}: Connector/J
+ * reports the "matched but unchanged" case as 1 affected row under
+ * {@code CLIENT_FOUND_ROWS}, which would make "inserted" and "already there"
+ * indistinguishable. {@code INSERT IGNORE} reliably returns 1 only when the row
+ * was actually created, which is exactly the "am I the one who projects?"
+ * question.
+ */
+public interface AgentRunTerminalMapper {
+
+    @Insert("INSERT IGNORE INTO agent_run_terminal "
+            + "(run_id, status, terminal_seq, finalized_at) "
+            + "VALUES (#{runId}, #{status}, #{terminalSeq}, #{finalizedAt})")
+    int insertIfAbsent(AgentRunTerminalEntity entity);
+
+    @Select("SELECT * FROM agent_run_terminal WHERE run_id = #{runId}")
+    AgentRunTerminalEntity selectByRunId(@Param("runId") String runId);
+}

@@ -2,6 +2,10 @@
 export * from "./agent"
 export * from "./tasks"
 
+// Client-hosted agent contracts (存算分离): lease/fencing, run machine,
+// stateless LLM proxy, state API. Implementation lives in @kn/core.
+export * from "./host"
+
 // AI text helpers (streamKnowledgeText/streamKnowledgeChat — AgentCore-backed)
 export * from "./ai-utils"
 

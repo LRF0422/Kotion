@@ -1,6 +1,6 @@
 package com.knowledge.agent.core.config;
 
-import com.knowledge.agent.core.loop.AgentLoop;
+import com.knowledge.agent.core.host.HostLeaseStore;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
 import com.knowledge.core.secure.provider.JwtTokenProvider;
 import org.junit.jupiter.api.Test;
@@ -33,7 +33,7 @@ class AgentCoreScanTest {
     @Test
     void runtimeClassesLiveInsideAgentModulePackage() {
         for (Class<?> type : new Class<?>[] {
-                AgentLoop.class,
+                HostLeaseStore.class,
                 DefaultRunSupervisor.class,
                 com.knowledge.agent.core.web.EditorAgentController.class }) {
             assertTrue(type.getPackage().getName().startsWith("com.knowledge.agent."),

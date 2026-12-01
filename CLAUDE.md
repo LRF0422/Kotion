@@ -268,34 +268,47 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 
 ## 持久目标（Goals，P0）
 
-目标是一等公民，run 是它的一次尝试：`agent_goal` / `agent_goal_run` / `agent_goal_event`（迁移 V50）+
-`com.knowledge.agent.core.goal`（`GoalDispatcher` / `GoalService` / `GoalEvaluator`）。
-触发方式：`once` / `cron` / `manual` / `event`；到点或事件命中后调度器条件抢占
-（`active→dispatching`），用 `DefaultRunSupervisor.create` 起一个**只带后端工具**的 run
-（`host=server`，不依赖客户端在线），run 终态后按 `run_completed` / `text` 判据验收 →
-`done` / 退避重试 / `blocked`。事件订阅由 `POST /api/agent/v1/goals/events` 投递：
-source/type 精确匹配 + `eventFilterJson` 子集匹配 + 每目标 `dedupeKey` 合并，
-目标内顺序派发，事件失败只关闭该事件、不退订。goal run 的 `cancelActive=false`，
-绝不取消用户正在进行的对话；会话已有 active run 时延后 30s 再派发。
-API `/api/agent/v1/goals`（创建/列表/详情/run/pause/resume/cancel），
-`agent.goal.enabled` 总开关。P0 不支持客户端工具、目标 UI 与推送。
-详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)** 与 **[docs/SUPER_AGENT_ROADMAP.md](docs/SUPER_AGENT_ROADMAP.md)**；
+目标是一等公民，run 是它的一次尝试：`agent_goal` / `agent_goal_run` / `agent_goal_event`（V50）+
+`com.knowledge.agent.core.goal`（`GoalService` / `GoalEvaluator` / 判据 / 事件收件箱）。
+
+> **现状**：`GoalDispatcher` 与 `host=server` 的执行路径已删除。目标由**客户端 tick**
+> 驱动：客户端每 20s 调 `POST /goals/tick`（条件抢占 → 建 client run → 客户端认领执行），
+> 跑完后再调同端点结算判据。服务端只做状态迁移，不跑 loop；没有客户端在线时目标保持待派发。
+
+详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
 自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
 
 ## 常驻 Agent 团队（Team）
 
-每用户一个常驻主 Agent（coordinator）+ 成员 + 团队事件总线：`agent_team` / `agent_team_member` /
-`agent_team_event` / `agent_team_run` / `agent_team_connector`（迁移 V51）+
-`com.knowledge.agent.core.team`。主 Agent 不是一个永不结束的 run：`TeamDispatcher` 每 3s 检查，
-有事件且主 Agent 空闲才起一个有限 run；主 Agent 用 `team_spawn` 拉起成员、`team_publish` 收结果，
-成员完成后以 `agent.run.completed` 事件回到总线并再次唤醒主 Agent。
-**事件源由第三方插件实现**（邮件/GitHub/Webhook…），宿主只存非敏感连接器配置
-（`agent_team_connector`）并接收标准化事件（`POST /api/agent/v1/teams/{id}/events`，
-`X-Team-Token`）；凭证留在插件本地（safeStorage），宿主没有内置邮件/GitHub 适配器。
-UI 沿用现有聊天（`/ai` + dock）：每个新会话创建 run 时由 `TeamService.prepareRootRun`
-绑定主 Agent（`teamRun=true` + coordinator binding），**没有独立团队页**；连接器配置由插件
-自己的设置页/安装流程完成。详见 **[docs/AGENT_TEAM.md](docs/AGENT_TEAM.md)**；
+每用户一个团队 + 成员 + 团队事件总线 + 连接器：`agent_team` / `agent_team_member` /
+`agent_team_event` / `agent_team_run` / `agent_team_connector`（V51）+
+`com.knowledge.agent.core.team`。
+
+> **现状**：`TeamDispatcher` 已删除，团队由**客户端 tick** 驱动（每 20s `POST /teams/tick`），
+> `team_spawn/publish/inbox` 由 RunEngine 经 `POST /teams/tools` 执行（按 runId 反查团队/成员）。
+> 表、事件总线、连接器与 run 绑定保留。
+> 事件源仍由第三方插件实现（凭证在插件本地 safeStorage）。
+
+详见 **[docs/AGENT_TEAM.md](docs/AGENT_TEAM.md)**；
 后端自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Team*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+
+## 客户端宿主化 / 存算分离（P0 契约）
+
+agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skills` 迁到客户端执行；
+后端只保留**状态存储** + **无状态 LLM 流式代理** + 出网能力端点（web_search/web_fetch）。
+单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
+
+- 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，66 项自检）
+- 宿主实现：`packages/core/src/ai/host/`（状态与 LLM 传输、`HostedAgentClient`、`ClientRunHost`）
+- 设计与迁移阶段（P0–P5）：**[docs/AGENT_CLIENT_HOSTED.md](docs/AGENT_CLIENT_HOSTED.md)**
+- 自测：`pnpm --filter @kn/common check:agent-host`、`check:agent-runtime`、`check:agent-manager`、
+  `pnpm check:agent-host-only`（禁止服务端 loop/dispatcher/SSE/host=server 回归）
+
+> 服务端 `AgentLoop` / 循环调度 / `GoalDispatcher` / `TeamDispatcher` / SSE run 流 / 服务端委派已删除；
+> 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
+> 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
+> 目标与团队都由客户端 tick 驱动（`/goals/tick`、`/teams/tick`），`team_*` 工具已恢复。
+> 新增 agent 代码必须按「循环在客户端」设计，不要绕开 host 契约直接写 `agent_run_event`。
 
 ## Responsive / 响应式规范
 

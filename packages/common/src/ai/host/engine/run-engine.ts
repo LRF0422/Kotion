@@ -1,0 +1,910 @@
+/**
+ * Client-hosted run engine — the TypeScript replacement for the Java
+ * `AgentLoop`.
+ *
+ * The shape is deliberately different from the Java original: there is no
+ * thread and no blocking wait. One call to `run()` drives the run until it is
+ * terminal or **parked** (waiting for tool results, a plan decision or a budget
+ * grant). Parking returns control to the host, which keeps the lease alive; a
+ * later `resume()` continues from exactly that point.
+ *
+ * That inversion is what makes the move to a browser possible:
+ *
+ * - a tab can be closed at any suspension point without losing the run;
+ * - an input that arrives while the run is parked is durable (`agent_run_input`)
+ *   before it is consumed, so a crash cannot swallow an approval;
+ * - a second host can take over after the lease expires, because the checkpoint
+ *   carries pending calls and the event log carries the rest.
+ *
+ * Scope of this iteration (P1): text turns, client tools + suspend/resume,
+ * truncation continuation, cancel, checkpoint and terminal finalize. Not yet
+ * ported (tracked in docs/AGENT_CLIENT_HOSTED.md §7): plan approval, delegation,
+ * todo nudges, context compaction, grounding, deferred-tool activation.
+ */
+
+import { resolveToolName, unknownToolError } from '../../agent/tool-name-recovery'
+import type { ToolsRecord } from '../../types'
+import { parseToolArgs } from '../../agent/types'
+import type {
+    AgentChatMessage,
+    AgentEvent,
+    AgentToolSpec,
+    PendingToolCall,
+    ResumeToolResult,
+    RunStatus,
+} from '../../agent/types'
+import { isTruncatedFinish, LlmProxyError, type AgentLlmClient } from '../llm'
+import {
+    AGENT_HOST_ERRORS,
+    type AgentFence,
+    type AgentRunClaimResult,
+    type AgentRunEnvelope,
+    type AgentRunInputRecord,
+} from '../protocol'
+import { isTerminalStatus, nextRunStatus } from '../run-machine'
+import { AgentStateError, type AgentHostStateApi } from '../state-client'
+import { AgentEventJournal } from './journal'
+import {
+    AGENT_RUN_STATE_VERSION,
+    createRunState,
+    mergeUsage,
+    rememberAppliedInput,
+    restoreRunState,
+    type AgentRunState,
+} from './state'
+import { ToolCallAccumulator } from '../tool-call-accumulator'
+import {
+    executeNativeTool,
+    isNativeTool,
+    type AgentMemoryPort,
+    type AgentSubAgentPort,
+    type AgentTeamPort,
+    type AgentWebPort,
+} from './native-tools'
+
+/** Context handed to the prompt builder; it owns system/skills/context blocks. */
+export interface AgentPromptContext {
+    envelope: AgentRunEnvelope
+    state: AgentRunState
+}
+
+export type AgentPromptBuilder = (context: AgentPromptContext) => AgentChatMessage[]
+
+export interface AgentRunEngineOptions {
+    state: AgentHostStateApi
+    llm: AgentLlmClient
+    prompts: AgentPromptBuilder
+    newId?: () => string
+    now?: () => number
+    /** Local live events for the UI (arrive before durability). */
+    onEvent?: (event: AgentEvent) => void
+    onWarning?: (message: string, meta?: unknown) => void
+    /** Server-backed long-term memory, injected by the host. */
+    memory?: AgentMemoryPort
+    /** Stateless web egress, injected by the host. */
+    web?: AgentWebPort
+    /** Child run orchestration, injected by the host. */
+    subAgents?: AgentSubAgentPort
+    /** Resident-team tools, injected for a team-bound run. */
+    team?: AgentTeamPort
+}
+
+export type AgentRunStopReason = 'terminal' | 'parked' | 'cancelled' | 'lease_lost'
+
+export interface AgentRunOutcome {
+    runId: string
+    status: RunStatus
+    reason: AgentRunStopReason
+}
+
+/** Continuation prompt for a token-capped answer (parity: Java `AgentLoop`). */
+const TRUNCATION_NUDGE =
+    '你的上一条回复因输出长度上限被截断。请从中断处继续，直接调用必要的工具，' +
+    '不要重复已完成的步骤，也不要只描述计划。'
+
+const MAX_TRUNCATION_CONTINUES = 3
+const DEFAULT_MAX_STEPS = 100
+
+export class AgentRunEngine {
+    private readonly options: AgentRunEngineOptions
+    private journal: AgentEventJournal | null = null
+    private envelope: AgentRunEnvelope | null = null
+    private fence: AgentFence | null = null
+    private runState: AgentRunState | null = null
+    private status: RunStatus = 'QUEUED'
+    private inbox: AgentRunInputRecord[] = []
+    private abort: AbortController | null = null
+    private cancelled = false
+    private leaseLost = false
+    private driving = false
+
+    constructor(options: AgentRunEngineOptions) {
+        this.options = options
+    }
+
+    /** State after `run`/`resume`; exposed for the host's local run view. */
+    get state(): AgentRunState | null {
+        return this.runState
+    }
+
+    get runStatus(): RunStatus {
+        return this.status
+    }
+
+    get runId(): string | null {
+        return this.envelope?.runId ?? null
+    }
+
+    /**
+     * Take over a claimed run and drive it. `claim.pendingInputs` are applied at
+     * the first safe boundary, which is what makes crash recovery transparent.
+     */
+    /**
+     * Initialise from a claim without driving. The manager calls this before
+     * returning a restored run to the UI, so a history pane immediately sees
+     * `pendingTools` instead of waiting for the first engine tick.
+     */
+    prepare(claim: AgentRunClaimResult): void {
+        if (this.journal) return // idempotent: run() calls prepare too
+        const envelope = claim.envelope
+        this.envelope = envelope
+        this.fence = {
+            runId: envelope.runId,
+            hostId: claim.lease.hostId,
+            fencingToken: claim.lease.fencingToken,
+        }
+        this.status = claim.status
+        this.runState = restoreRunState(
+            claim.checkpoint,
+            envelope,
+            envelope.maxSteps && envelope.maxSteps > 0 ? envelope.maxSteps : DEFAULT_MAX_STEPS
+        )
+        this.journal = new AgentEventJournal({
+            runId: envelope.runId,
+            fence: this.fence,
+            state: this.options.state,
+            startSeq: claim.lastSeq,
+            newId: this.options.newId ?? defaultId,
+            onEvent: this.options.onEvent,
+        })
+        this.inbox = claim.pendingInputs.slice()
+        if (claim.checkpoint) {
+            // The server row's status is not authoritative for a parked run:
+            // the host writes suspend state into the checkpoint, while the row
+            // may still say RUNNING (or QUEUED for a recovered run). Derive
+            // from the checkpoint so a recovered view shows the truth.
+            if (this.runState.pendingToolCalls.length > 0) {
+                this.status = 'WAITING_TOOLS'
+            } else if (this.runState.suspendReason) {
+                this.status = this.runState.suspendReason === 'waiting_tools' ? 'WAITING_TOOLS' : 'SUSPENDED'
+            } else if (this.status === 'QUEUED') {
+                this.status = 'RUNNING'
+            }
+        } else if (this.status === 'QUEUED') {
+            this.transition({ type: 'run.created' })
+            this.journal.append({
+                type: 'run.created',
+                runId: envelope.runId,
+                conversationId: envelope.conversationId,
+                model: envelope.model,
+                mode: envelope.mode,
+            })
+        }
+    }
+
+    /** Take over a claimed run and drive it to the next park/terminal. */
+    async run(claim: AgentRunClaimResult): Promise<AgentRunOutcome> {
+        this.prepare(claim)
+        return this.drive()
+    }
+
+    /** Apply newly arrived inputs (tool results, plan/budget decision, turn). */
+    async resume(inputs: AgentRunInputRecord[]): Promise<AgentRunOutcome> {
+        if (!this.journal) throw new Error('AgentRunEngine.resume() before run()')
+        this.inbox.push(...inputs.filter(input => input.status !== 'consumed'))
+        return this.drive()
+    }
+
+    /** Cooperative cancel: stops the model stream and writes a terminal event. */
+    async cancel(): Promise<void> {
+        this.cancelled = true
+        this.abort?.abort()
+    }
+
+    // ------------------------------------------------------------------
+    // drive loop
+    // ------------------------------------------------------------------
+
+    private async drive(): Promise<AgentRunOutcome> {
+        if (this.driving) throw new Error('AgentRunEngine is already driving')
+        this.driving = true
+        try {
+            for (;;) {
+                if (isTerminalStatus(this.status)) return this.outcome('terminal')
+                if (this.cancelled) {
+                    await this.finishCancelled()
+                    return this.outcome('cancelled')
+                }
+
+                const heartbeat = await this.renewLease()
+                // Terminal wins over cancel: a run cancelled from another device
+                // may already be terminal in the store, and appending a second
+                // terminal event would be rejected (and, worse, retried).
+                if (heartbeat.terminal) {
+                    return this.outcome('parked')
+                }
+                if (heartbeat.cancelRequested) {
+                    this.cancelled = true
+                    continue
+                }
+
+                await this.consumeInbox()
+                if (this.cancelled) continue
+
+                if (this.status === 'WAITING_TOOLS') {
+                    if (this.pendingCalls().length > 0) return this.outcome('parked')
+                    this.status = 'RUNNING'
+                    this.runState!.suspendReason = undefined
+                }
+                if (this.status === 'SUSPENDED') {
+                    // Budget/plan/children parks stay parked until an input
+                    // changes the status; consumeInbox() already applied any.
+                    return this.outcome('parked')
+                }
+
+                if (this.runState!.nextStep > this.runState!.maxSteps) {
+                    await this.parkForBudget()
+                    return this.outcome('parked')
+                }
+
+                await this.saveCheckpoint()
+                this.journal!.append({ type: 'step.started', step: this.runState!.nextStep })
+
+                const turn = await this.runModelTurn()
+                if (this.cancelled) {
+                    await this.finishCancelled()
+                    return this.outcome('cancelled')
+                }
+                if (turn === 'terminal') return this.outcome('terminal')
+                // The step happened even when it ended parked: the next one is
+                // nextStep+1 (Java increments before handling tool waits too).
+                this.runState!.nextStep += 1
+                if (turn === 'parked') return this.outcome('parked')
+            }
+        } catch (error) {
+            if (this.leaseLost || isLeaseLost(error)) {
+                // A newer host owns the run now. Writing anything (even a
+                // failure) would corrupt its stream.
+                return this.outcome('lease_lost')
+            }
+            if (this.cancelled) {
+                await this.finishCancelled()
+                return this.outcome('cancelled')
+            }
+            await this.fail(error)
+            return this.outcome('terminal')
+        } finally {
+            this.driving = false
+        }
+    }
+
+    private async renewLease() {
+        try {
+            return await this.options.state.heartbeat(this.envelope!.runId, this.fence!)
+        } catch (error) {
+            if (isLeaseLost(error)) this.leaseLost = true
+            throw error
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // inbox
+    // ------------------------------------------------------------------
+
+    private async consumeInbox(): Promise<void> {
+        if (this.inbox.length === 0) return
+        const records = this.inbox
+        this.inbox = []
+        let applied = 0
+        for (const record of records) {
+            if (record.status === 'consumed') continue
+            if (this.runState!.appliedInputIds.includes(record.id)) continue
+            switch (record.input.kind) {
+                case 'tool_results':
+                    this.applyToolResults(record.input.results)
+                    break
+                case 'user_message':
+                    this.applyUserMessage(record.input.content)
+                    break
+                case 'plan_decision': {
+                    const callId = this.runState!.pendingPlanCallId
+                    if (callId) {
+                        this.runState!.messages.push({
+                            role: 'tool',
+                            tool_call_id: callId,
+                            name: 'present_plan',
+                            content: stringifyToolResult(
+                                record.input.approved
+                                    ? { approved: true }
+                                    : { approved: false, feedback: record.input.feedback ?? '' }
+                            ),
+                        })
+                        this.journal!.append({
+                            type: 'tool.completed',
+                            callId,
+                            tool: 'present_plan',
+                            ok: record.input.approved,
+                            result: { approved: record.input.approved },
+                            durationMs: 0,
+                        })
+                    }
+                    this.runState!.planGateOpen = record.input.approved
+                    this.runState!.pendingPlanCallId = undefined
+                    this.runState!.pendingPlan = undefined
+                    this.status = 'RUNNING'
+                    this.runState!.suspendReason = undefined
+                    break
+                }
+                case 'budget_decision':
+                    if (record.input.granted) {
+                        this.runState!.maxSteps += this.envelope!.maxSteps ?? DEFAULT_MAX_STEPS
+                        this.status = 'RUNNING'
+                        this.runState!.suspendReason = undefined
+                    }
+                    break
+            }
+            rememberAppliedInput(this.runState!, record.id)
+            applied++
+        }
+        if (applied === 0) return
+        // Ack strictly after the resulting events are durable; a lost ack only
+        // replays inputs, and `appliedInputIds` makes that replay a no-op.
+        await this.journal!.flush()
+        try {
+            await this.options.state.ackInputs(this.envelope!.runId, this.fence!, records.map(r => r.id))
+        } catch (error) {
+            this.options.onWarning?.('Agent input ack failed; inputs will replay safely', error)
+        }
+    }
+
+    private applyToolResults(results: ResumeToolResult[]): void {
+        const pending = this.runState!.pendingToolCalls
+        for (const result of results) {
+            const index = pending.findIndex(call => call.callId === result.callId)
+            if (index < 0) continue // idempotent: duplicate/unknown call
+            const [call] = pending.splice(index, 1)
+            const content = result.ok
+                ? stringifyToolResult(result.result)
+                : stringifyToolResult({ error: result.error ?? '工具执行失败' })
+            this.runState!.messages.push({
+                role: 'tool',
+                tool_call_id: result.callId,
+                name: call.tool,
+                content,
+            })
+            this.journal!.append({
+                type: 'tool.completed',
+                callId: result.callId,
+                tool: call.tool,
+                ok: !!result.ok,
+                result: result.ok ? result.result : undefined,
+                error: result.ok ? undefined : result.error,
+                durationMs: Math.max(0, this.now() - call.requestedAt),
+            })
+        }
+        if (pending.length === 0 && this.status === 'WAITING_TOOLS') {
+            this.status = 'RUNNING'
+            this.runState!.suspendReason = undefined
+        }
+    }
+
+    private applyUserMessage(content: string): void {
+        this.runState!.messages.push({ role: 'user', content })
+        this.journal!.append({ type: 'user.message', content, pending: 0 })
+    }
+
+    // ------------------------------------------------------------------
+    // one model turn
+    // ------------------------------------------------------------------
+
+    private async runModelTurn(): Promise<'continue' | 'terminal' | 'parked'> {
+        const request = {
+            model: this.envelope!.model,
+            messages: this.options.prompts({ envelope: this.envelope!, state: this.runState! }),
+            tools: this.envelope!.noTools ? undefined : this.envelope!.toolCatalog,
+            temperature: this.envelope!.temperature,
+            maxTokens: this.envelope!.maxTokens,
+            meta: {
+                runId: this.envelope!.runId,
+                conversationId: this.envelope!.conversationId,
+                purpose: 'run' as const,
+            },
+        }
+
+        const accumulator = new ToolCallAccumulator()
+        this.abort = new AbortController()
+        let finishReason: string | undefined
+        this.runState!.assistantText = ''
+
+        for await (const chunk of this.options.llm.stream(request, this.abort.signal)) {
+            if (this.cancelled) {
+                this.abort.abort()
+                break
+            }
+            switch (chunk.type) {
+                case 'start':
+                    break
+                case 'text.delta':
+                    this.runState!.assistantText += chunk.content
+                    this.journal!.append({ type: 'text.delta', content: chunk.content })
+                    break
+                case 'reasoning.delta':
+                    this.journal!.append({ type: 'reasoning.delta', content: chunk.content })
+                    break
+                case 'tool_call.delta':
+                    accumulator.onFragment({
+                        id: chunk.id,
+                        name: chunk.name,
+                        index: chunk.index,
+                        argumentsDelta: chunk.argumentsDelta,
+                    })
+                    break
+                case 'usage':
+                    this.runState!.usage = mergeUsage(this.runState!.usage, chunk.usage)
+                    break
+                case 'finish':
+                    finishReason = chunk.reason
+                    break
+                case 'error':
+                    throw new LlmProxyError(chunk.code, chunk.message, chunk.retryable)
+            }
+        }
+        this.abort = null
+        if (this.cancelled) return 'continue' // drive() finishes the cancellation
+        await this.journal!.flush()
+
+        const calls = accumulator.results().filter(call => !!call.name)
+        if (calls.length === 0) return this.finishTextTurn(finishReason)
+        return this.routeToolCalls(calls)
+    }
+
+    private async finishTextTurn(finishReason: string | undefined): Promise<'continue' | 'terminal'> {
+        const text = this.runState!.assistantText
+        if (text.trim().length > 0) {
+            this.runState!.messages.push({ role: 'assistant', content: text })
+        }
+        this.runState!.assistantText = ''
+
+        if (isTruncatedFinish(finishReason) && this.runState!.truncationContinues < MAX_TRUNCATION_CONTINUES) {
+            this.runState!.truncationContinues++
+            this.runState!.messages.push({ role: 'user', name: '__nudge__', content: TRUNCATION_NUDGE })
+            return 'continue'
+        }
+        await this.complete(finishReason ?? 'stop')
+        return 'terminal'
+    }
+
+    private async routeToolCalls(
+        calls: Array<{ callId: string; name: string | null; arguments: string }>
+    ): Promise<'continue' | 'parked'> {
+        const toolMap = this.toolRecord()
+        const assistant: AgentChatMessage = {
+            role: 'assistant',
+            content: this.runState!.assistantText.trim().length > 0 ? this.runState!.assistantText : undefined,
+            tool_calls: [],
+        }
+        this.runState!.assistantText = ''
+        // The assistant message carrying tool_calls must precede every tool
+        // result message, or providers reject the conversation as malformed.
+        this.runState!.messages.push(assistant)
+
+        for (const call of calls) {
+            const wanted = call.name!
+            const resolved = resolveToolName(wanted, toolMap) ?? wanted
+            assistant.tool_calls!.push({
+                id: call.callId,
+                type: 'function',
+                function: { name: resolved, arguments: call.arguments },
+            })
+            this.journal!.append({ type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments })
+
+            // Plan gate: before approval only read-only tools may run.
+            const spec = this.envelope!.toolCatalog.find(tool => tool.name === resolved)
+            if (this.envelope!.mode === 'plan' && !this.runState!.planGateOpen
+                && (!spec || !spec.readOnly)) {
+                const error = 'PLAN_MODE_BLOCKED: 计划尚未批准，只能调用只读工具；先用 present_plan 提交计划。'
+                this.journal!.append({
+                    type: 'tool.completed', callId: call.callId, tool: resolved, ok: false, error, durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool', tool_call_id: call.callId, name: resolved,
+                    content: stringifyToolResult({ error }),
+                })
+                continue
+            }
+
+            if (resolved === 'present_plan') {
+                if (this.envelope!.mode !== 'plan') {
+                    this.journal!.append({
+                        type: 'tool.completed', callId: call.callId, tool: resolved, ok: false,
+                        error: 'present_plan 只在 plan 模式可用', durationMs: 0,
+                    })
+                    this.runState!.messages.push({
+                        role: 'tool', tool_call_id: call.callId, name: resolved,
+                        content: stringifyToolResult({ error: 'present_plan 只在 plan 模式可用' }),
+                    })
+                    continue
+                }
+                const plan = parsePlan(call.arguments)
+                this.journal!.append({ type: 'plan.proposed', callId: call.callId, plan })
+                this.runState!.pendingPlanCallId = call.callId
+                this.runState!.pendingPlan = plan
+                await this.parkForPlan()
+                return 'parked'
+            }
+
+            if (resolved === 'delegate') {
+                const native = await this.delegate(call.callId, call.arguments)
+                this.journal!.append({
+                    type: 'tool.completed', callId: call.callId, tool: resolved,
+                    ok: native.ok, result: native.result, error: native.error, durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool', tool_call_id: call.callId, name: resolved,
+                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                })
+                continue
+            }
+
+            if (resolved === 'wait_for_children') {
+                const native = await this.waitForChildren(call.callId, call.arguments)
+                this.journal!.append({
+                    type: 'tool.completed', callId: call.callId, tool: resolved,
+                    ok: native.ok, result: native.result, error: native.error, durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool', tool_call_id: call.callId, name: resolved,
+                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                })
+                continue
+            }
+
+            if (isNativeTool(resolved)) {
+                // Run-state tools execute inline: parking for them would add a
+                // UI round trip and leave the run waiting on itself.
+                const native = await executeNativeTool(resolved, call.arguments, {
+                    runId: this.envelope!.runId,
+                    step: this.runState!.nextStep,
+                    mode: this.envelope!.mode,
+                    state: this.runState!,
+                    memory: this.options.memory,
+                    web: this.options.web,
+                    subAgents: this.options.subAgents,
+                    team: this.options.team,
+                })
+                if (native.ok && resolved === 'team_spawn') {
+                    const spawned = native.result as { subRunId?: string } | null
+                    if (spawned?.subRunId) {
+                        const task = String(parseToolArgs(call.arguments).task ?? '')
+                        this.journal!.append({
+                            type: 'sub.spawned', callId: call.callId, subRunId: spawned.subRunId, task,
+                        })
+                        this.runState!.delegations.push({
+                            callId: call.callId, subRunId: spawned.subRunId, task,
+                        })
+                    }
+                }
+                if (resolved === 'update_todos' && native.ok && (native.result as any)?.changed) {
+                    this.journal!.append({ type: 'todo.updated', items: this.runState!.todos })
+                    // Cross-session task index; a failure must not fail the run.
+                    this.options.state
+                        .syncTodos(this.envelope!.runId, this.fence!, this.runState!.todos)
+                        .catch(error => this.options.onWarning?.('Agent todo sync failed', error))
+                }
+                this.journal!.append({
+                    type: 'tool.completed',
+                    callId: call.callId,
+                    tool: resolved,
+                    ok: native.ok,
+                    result: native.result,
+                    error: native.error,
+                    durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool',
+                    tool_call_id: call.callId,
+                    name: resolved,
+                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                })
+                continue
+            }
+
+            if (toolMap[resolved]) {
+                this.runState!.pendingToolCalls.push({
+                    callId: call.callId,
+                    tool: resolved,
+                    argsJson: call.arguments,
+                    requestedAt: this.now(),
+                })
+            } else {
+                // Hallucinated name: answer in-band with the closest real tools
+                // so the model can correct itself in the next turn.
+                const error = unknownToolError(wanted, toolMap)
+                this.journal!.append({
+                    type: 'tool.completed',
+                    callId: call.callId,
+                    tool: resolved,
+                    ok: false,
+                    error,
+                    durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool',
+                    tool_call_id: call.callId,
+                    name: resolved,
+                    content: stringifyToolResult({ error }),
+                })
+            }
+        }
+
+        if (this.pendingCalls().length > 0) {
+            await this.parkForTools()
+            return 'parked'
+        }
+        return 'continue'
+    }
+
+    private async delegate(callId: string, argsJson: string): Promise<{ ok: boolean; result?: unknown; error?: string }> {
+        const port = this.options.subAgents
+        if (!port) return { ok: false, error: '子 agent 调度在当前客户端不可用' }
+        const args = parseToolArgs(argsJson)
+        const task = String(args.task ?? '').trim()
+        if (!task) return { ok: false, error: 'delegate 需要 task' }
+        try {
+            const spawned = await port.spawn(
+                {
+                    task,
+                    systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : undefined,
+                    maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : undefined,
+                },
+                {
+                    runId: this.envelope!.runId,
+                    conversationId: this.envelope!.conversationId,
+                    spaceId: this.envelope!.spaceId,
+                    pageId: this.envelope!.pageId,
+                }
+            )
+            this.runState!.delegations.push({ callId, subRunId: spawned.subRunId, task })
+            this.journal!.append({ type: 'sub.spawned', callId, subRunId: spawned.subRunId, task })
+            return {
+                ok: true,
+                result: {
+                    status: 'running',
+                    subRunId: spawned.subRunId,
+                    note: '子 agent 已在后台执行；需要结果时调用 wait_for_children。',
+                },
+            }
+        } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+    }
+
+    private async waitForChildren(callId: string, argsJson: string): Promise<{ ok: boolean; result?: unknown; error?: string }> {
+        const port = this.options.subAgents
+        if (!port) return { ok: false, error: '子 agent 调度在当前客户端不可用' }
+        const args = parseToolArgs(argsJson)
+        const requested = Array.isArray(args.subRunIds) ? args.subRunIds.map(String) : []
+        const known = this.runState!.delegations
+        const watching = requested.length > 0
+            ? known.filter(item => requested.includes(item.subRunId))
+            : known
+        if (watching.length === 0) {
+            return { ok: true, result: { results: [], note: '没有在飞的子 agent' } }
+        }
+        const timeoutSec = typeof args.timeoutSec === 'number' ? Math.max(1, Math.min(3600, args.timeoutSec)) : undefined
+        try {
+            const outcomes = await port.wait(watching.map(item => item.subRunId),
+                timeoutSec ? timeoutSec * 1000 : undefined)
+            const byId = new Map(outcomes.map(item => [item.subRunId, item]))
+            const results = watching.map(item => {
+                const outcome = byId.get(item.subRunId)
+                const delivered = item.delivered === true
+                if (outcome && !delivered) {
+                    item.delivered = true
+                    this.journal!.append(outcome.status === 'COMPLETED'
+                        ? { type: 'sub.completed', callId: item.callId, subRunId: item.subRunId, ok: true, result: { text: outcome.text } }
+                        : { type: 'sub.failed', callId: item.callId, subRunId: item.subRunId, ok: false, error: outcome.status })
+                }
+                return {
+                    subRunId: item.subRunId,
+                    status: outcome?.status ?? 'running',
+                    text: outcome?.text,
+                }
+            })
+            return { ok: true, result: { results } }
+        } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // parking / terminal
+    // ------------------------------------------------------------------
+
+    private async parkForTools(): Promise<void> {
+        this.transition({ type: 'run.suspended', reason: 'waiting_tools' })
+        this.runState!.suspendReason = 'waiting_tools'
+        await this.journal!.flush()
+        await this.saveCheckpoint()
+        this.journal!.append({
+            type: 'run.suspended',
+            reason: 'waiting_tools',
+            pendingCallIds: this.pendingCalls().map(call => call.callId),
+        })
+        await this.journal!.flush()
+    }
+
+    private async parkForPlan(): Promise<void> {
+        this.transition({ type: 'run.suspended', reason: 'plan_approval' })
+        this.runState!.suspendReason = 'plan_approval'
+        await this.journal!.flush()
+        await this.saveCheckpoint()
+        this.journal!.append({
+            type: 'run.suspended',
+            reason: 'plan_approval',
+            pendingCallIds: this.runState!.pendingPlanCallId ? [this.runState!.pendingPlanCallId] : undefined,
+        })
+        await this.journal!.flush()
+    }
+
+    private async parkForBudget(): Promise<void> {
+        this.transition({ type: 'run.suspended', reason: 'budget' })
+        this.runState!.suspendReason = 'budget'
+        await this.journal!.flush()
+        await this.saveCheckpoint()
+        this.journal!.append({ type: 'run.suspended', reason: 'budget' })
+        await this.journal!.flush()
+    }
+
+    private async complete(finishReason: string): Promise<void> {
+        this.transition({ type: 'run.completed' })
+        this.runState!.suspendReason = undefined
+        // Checkpoint BEFORE the terminal event: the server rejects every write
+        // once the run row is terminal (the append transaction marks it), and
+        // finalize/projection needs the final messages. The terminal event is
+        // then the only thing after the snapshot, which finalize does not need.
+        await this.saveCheckpoint()
+        this.journal!.append({ type: 'run.completed', finishReason, usage: this.runState!.usage })
+        await this.journal!.flush()
+        await this.finalize()
+    }
+
+    private async fail(error: unknown): Promise<void> {
+        if (this.leaseLost || isTerminalStatus(this.status)) return
+        const code = error instanceof LlmProxyError ? error.code : 'loop_error'
+        const message = error instanceof Error ? error.message : String(error)
+        this.transition({ type: 'run.failed' })
+        try {
+            await this.saveCheckpoint()
+            this.journal!.append({
+                type: 'run.failed',
+                code,
+                error: message,
+                usage: this.runState?.usage,
+            })
+            await this.journal!.flush()
+            await this.finalize()
+        } catch (writeError) {
+            if (isLeaseLost(writeError)) this.leaseLost = true
+            this.options.onWarning?.('Agent run failure could not be persisted', writeError)
+        }
+    }
+
+    private async finishCancelled(): Promise<void> {
+        if (isTerminalStatus(this.status)) return
+        this.transition({ type: 'run.cancelled' })
+        this.runState!.suspendReason = undefined
+        await this.saveCheckpoint()
+        this.journal!.append({ type: 'run.cancelled', usage: this.runState!.usage })
+        await this.journal!.flush()
+        await this.finalize()
+    }
+
+    private async saveCheckpoint(): Promise<void> {
+        await this.journal!.flush()
+        const state = this.runState!
+        await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, {
+            seq: this.journal!.committedSeq,
+            schemaVersion: AGENT_RUN_STATE_VERSION,
+            state: {
+                ...state,
+                messages: state.messages.slice(),
+                pendingToolCalls: state.pendingToolCalls.slice(),
+                todos: state.todos.slice(),
+                appliedInputIds: state.appliedInputIds.slice(),
+            },
+        })
+    }
+
+    private async finalize(): Promise<void> {
+        try {
+            await this.options.state.finalizeRun(this.envelope!.runId, this.fence!)
+        } catch (error) {
+            // The run is already terminal and checkpointed; finalize only
+            // projects the transcript. A retry is safe (idempotent), so warn
+            // instead of turning a finished run into a failure.
+            if (isLeaseLost(error)) this.leaseLost = true
+            this.options.onWarning?.('Agent run finalize failed', error)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    private transition(event: { type: string; reason?: 'waiting_tools' | 'plan_approval' | 'budget' | 'children' }): void {
+        this.status = nextRunStatus(
+            {
+                status: this.status,
+                suspendReason: this.runState?.suspendReason,
+                pendingToolCalls: this.pendingCalls().length,
+            },
+            event
+        )
+    }
+
+    private pendingCalls(): PendingToolCall[] {
+        return this.runState?.pendingToolCalls ?? []
+    }
+
+    private toolRecord(): ToolsRecord {
+        const record: ToolsRecord = {}
+        for (const spec of this.envelope!.toolCatalog) {
+            record[spec.name] = {
+                description: spec.description,
+                inputSchema: spec.inputSchema,
+                execute: async () => undefined,
+            }
+        }
+        return record
+    }
+
+    private now(): number {
+        return this.options.now ? this.options.now() : Date.now()
+    }
+
+    private outcome(reason: AgentRunStopReason): AgentRunOutcome {
+        return { runId: this.envelope!.runId, status: this.status, reason }
+    }
+}
+
+function parsePlan(argsJson: string): string {
+    try {
+        const parsed = JSON.parse(argsJson || '{}')
+        const plan = parsed?.plan
+        if (typeof plan === 'string') return plan
+    } catch {
+        // fall through: show the raw arguments rather than an empty plan
+    }
+    return argsJson
+}
+
+function stringifyToolResult(result: unknown): string {
+    if (typeof result === 'string') return result
+    try {
+        const text = JSON.stringify(result ?? null)
+        return text === undefined ? 'null' : text
+    } catch {
+        return String(result)
+    }
+}
+
+function isLeaseLost(error: unknown): boolean {
+    return error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.LEASE_LOST
+}
+
+function defaultId(): string {
+    const cryptoObject = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined
+    if (cryptoObject && typeof cryptoObject.randomUUID === 'function') return cryptoObject.randomUUID()
+    return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)
+}

@@ -1,8 +1,6 @@
 package com.knowledge.agent.core.web;
 
-import com.knowledge.agent.api.dto.ChatMessage;
 import com.knowledge.agent.core.context.ContextManager;
-import com.knowledge.agent.core.loop.ResumePayload;
 import com.knowledge.agent.core.memory.MemoryEntry;
 import com.knowledge.agent.core.memory.MemoryScope;
 import com.knowledge.agent.core.memory.MemoryStore;
@@ -16,15 +14,12 @@ import com.knowledge.agent.core.supervisor.ThreadStore;
 import com.knowledge.agent.core.tool.ToolSpec;
 import com.knowledge.agent.core.web.dto.CreateMemoryRequest;
 import com.knowledge.agent.core.web.dto.CreateRunRequest;
-import com.knowledge.agent.core.web.dto.ResumeRequest;
-import com.knowledge.agent.core.web.dto.SendRunMessageRequest;
 import com.knowledge.agent.core.web.dto.ThreadView;
 import com.knowledge.core.secure.utils.SecurityContextUtil;
 import com.knowledge.core.tool.api.R;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,14 +28,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 /**
  * Editor Agent API — the redesigned AgentCore transport (V1 contract, see
@@ -80,18 +73,15 @@ public class EditorAgentController {
 
     private final DefaultRunSupervisor supervisor;
     private final ThreadStore threadStore;
-    private final RunStreamer streamer;
     private final MemoryStore memoryStore;
     private final TeamService teamService;
 
     public EditorAgentController(DefaultRunSupervisor supervisor,
                                  ThreadStore threadStore,
-                                 RunStreamer streamer,
                                  MemoryStore memoryStore,
                                  TeamService teamService) {
         this.supervisor = supervisor;
         this.threadStore = threadStore;
-        this.streamer = streamer;
         this.memoryStore = memoryStore;
         this.teamService = teamService;
     }
@@ -117,6 +107,11 @@ public class EditorAgentController {
         cmd.setNoTools(request.isNoTools());
         cmd.setSpaceId(request.getSpaceId());
         cmd.setPageId(request.getPageId());
+        cmd.setClientRequestId(request.getClientRequestId());
+        if (request.getMaxSteps() != null) {
+            cmd.setMaxSteps(request.getMaxSteps());
+        }
+        cmd.setSystemPrompt(request.getSystemPrompt());
         cmd.setUserId(SecurityContextUtil.getUserId());
         cmd.setTenantId(parseTenantId());
         cmd.setToken(SecurityContextUtil.getToken());
@@ -190,13 +185,18 @@ public class EditorAgentController {
             // agent: bind the run to the team coordinator and expose team tools.
             // Team setup is best-effort — a broken team must not block chat.
             AgentTeamEntity team = null;
-            try {
-                team = teamService.prepareRootRun(cmd);
-            } catch (Exception e) {
-                log.warn("team prepare failed for conversation {}: {}",
-                        cmd.getConversationId(), e.toString());
+            if (request.getParentRunId() == null) {
+                try {
+                    team = teamService.prepareRootRun(cmd);
+                } catch (Exception e) {
+                    log.warn("team prepare failed for conversation {}: {}",
+                            cmd.getConversationId(), e.toString());
+                }
             }
-            RunView view = supervisor.create(cmd);
+            RunView view = request.getParentRunId() != null
+                    ? supervisor.createChild(cmd, request.getParentRunId(), 1)
+                    : supervisor.create(cmd);
+            view.setHost("client");
             if (team != null) {
                 try {
                     teamService.bindRootRun(team, view.getRunId());
@@ -235,75 +235,6 @@ public class EditorAgentController {
         } catch (IllegalArgumentException e) {
             return R.fail(e.getMessage());
         }
-    }
-
-    @ApiOperation("Stream run events (replay + live)")
-    @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter events(@PathVariable String runId,
-                             @RequestParam(name = "afterSeq", defaultValue = "0") long afterSeq) {
-        try {
-            supervisor.requireOwned(runId, SecurityContextUtil.getUserId(), parseTenantId());
-            return streamer.stream(runId, afterSeq);
-        } catch (IllegalArgumentException e) {
-            return streamer.error("RUN_NOT_FOUND", e.getMessage());
-        }
-    }
-
-    @ApiOperation("Resume a paused run (tool results / plan decision / continue)")
-    @PostMapping(value = "/runs/{runId}/resume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter resume(@PathVariable String runId, @RequestBody ResumeRequest request) {
-        try {
-            supervisor.requireOwned(runId, SecurityContextUtil.getUserId(), parseTenantId());
-        } catch (IllegalArgumentException e) {
-            return streamer.error("RUN_NOT_FOUND", e.getMessage());
-        }
-        ResumePayload payload = new ResumePayload();
-        payload.setAction(request.getAction());
-        payload.setToolResults(request.getToolResults());
-        payload.setPlanDecision(request.getPlanDecision());
-        long afterSeq = request.getAfterSeq() != null ? request.getAfterSeq() : 0;
-        log.info("Resume request: run={} action={} afterSeq={} callIds={}", runId,
-                request.getAction(), afterSeq,
-                request.getToolResults() == null ? "[]"
-                        : request.getToolResults().stream()
-                                .map(item -> item == null ? "?" : item.getCallId())
-                                .collect(Collectors.toList()));
-        boolean accepted = supervisor.resume(runId, payload);
-        if (!accepted) {
-            log.warn("Resume rejected for run {} (action={})", runId, request.getAction());
-            return streamer.error("RUN_BUSY", "任务正在其他节点执行，请稍后重试");
-        }
-        return streamer.stream(runId, afterSeq);
-    }
-
-    @ApiOperation("Send a user message to a running run (mid-run steering)")
-    @PostMapping("/runs/{runId}/messages")
-    public R<Map<String, Object>> sendMessage(@PathVariable String runId,
-                                              @RequestBody SendRunMessageRequest request) {
-        boolean hasText = request != null && request.getContent() != null
-                && !request.getContent().trim().isEmpty();
-        boolean hasParts = request != null && request.getContentParts() != null
-                && !request.getContentParts().isEmpty();
-        if (!hasText && !hasParts) {
-            return R.fail("消息内容不能为空");
-        }
-        try {
-            supervisor.requireOwned(runId, SecurityContextUtil.getUserId(), parseTenantId());
-        } catch (IllegalArgumentException e) {
-            return R.fail(e.getMessage());
-        }
-        ChatMessage message = ChatMessage.builder()
-                .role("user")
-                .content(hasText ? request.getContent() : "")
-                .contentParts(hasParts ? request.getContentParts() : null)
-                .build();
-        boolean accepted = supervisor.steer(runId, message);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("runId", runId);
-        // Rejected means the run is past its last safe boundary: the caller
-        // answers the turn as a new run (the transcript already holds everything).
-        data.put("accepted", accepted);
-        return R.data(data);
     }
 
     @ApiOperation("Cancel a run")

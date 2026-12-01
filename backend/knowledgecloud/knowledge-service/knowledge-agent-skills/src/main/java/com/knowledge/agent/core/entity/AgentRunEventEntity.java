@@ -29,5 +29,19 @@ public class AgentRunEventEntity implements Serializable {
     /** JSON payload exactly as streamed over SSE (minus seq). */
     private String payload;
 
+    /**
+     * server|client (V52) — who appended this event. During the compatibility
+     * window both writers share the table, and "the client wrote it" cannot be
+     * inferred from anything else.
+     */
+    private String origin;
+
+    /**
+     * Client batch/event dedupe key (V52, nullable). Deliberately not unique per
+     * batch: one batch id covers n rows. Whole-batch idempotency is arbitrated by
+     * {@code agent_run_event_batch}'s primary key.
+     */
+    private String idempotencyKey;
+
     private Long createTime;
 }

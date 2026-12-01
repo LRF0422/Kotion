@@ -114,6 +114,9 @@ public class CreateRunCommand {
      */
     private boolean cancelActive = true;
 
+    /** Reserved idempotency key for create retries. */
+    private String clientRequestId;
+
     /** Team runs may see team-only backend tools (team_spawn/publish/inbox). */
     private boolean teamRun;
 }

@@ -8,6 +8,7 @@
  */
 
 export { AgentClient } from './client'
+export { configureAgentClientFactory, createConfiguredAgentClient } from './client-factory'
 export type { AgentClientOptions } from './client'
 export type {
     AgentTeamBootstrap,

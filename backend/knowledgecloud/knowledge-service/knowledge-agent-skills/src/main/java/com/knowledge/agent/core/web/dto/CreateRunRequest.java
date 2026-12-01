@@ -75,6 +75,18 @@ public class CreateRunRequest {
 
     private String pageId;
 
+    /** Idempotency key for create retries (reserved; not enforced yet). */
+    private String clientRequestId;
+
+    /** Step budget override for the client engine (null = engine default). */
+    private Integer maxSteps;
+
+    /** Delegated/team child run: the parent run it belongs to. */
+    private String parentRunId;
+
+    /** Persona override for a delegated child (never accepted on roots). */
+    private String systemPrompt;
+
     @Data
     public static class SkillInput {
         private String name;

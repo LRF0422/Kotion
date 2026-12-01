@@ -584,6 +584,34 @@ export class AgentClient {
         })()
     }
 
+    /**
+     * One bounded goal round for this user: dispatch due goals and settle runs
+     * that reached a terminal state. Called by the client host's ticker; the
+     * server only performs the state transitions.
+     */
+    async tickGoals(): Promise<{
+        enabled?: boolean
+        dispatched?: number
+        settled?: number
+        startedRuns?: string[]
+    }> {
+        return await this.request('/goals/tick', { method: 'POST' })
+    }
+
+    /**
+     * One bounded team round for this user: settle member runs and wake idle
+     * coordinator/members with pending bus events. Client-driven; no server
+     * scheduler remains.
+     */
+    async tickTeam(): Promise<{
+        enabled?: boolean
+        settled?: number
+        woken?: number
+        startedRuns?: string[]
+    }> {
+        return await this.request('/teams/tick', { method: 'POST' })
+    }
+
     // ==================== threads & memory ====================
 
     async getThread(conversationId: string, strict = false): Promise<ThreadView | null> {

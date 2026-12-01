@@ -6,6 +6,7 @@ import com.knowledge.agent.core.entity.AgentRunEntity;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -142,8 +143,74 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     List<com.knowledge.agent.core.web.vo.UsageStatsVO.ByModel> selectUsageByModel(
             @Param("startMs") long startMs, @Param("tenantId") Long tenantId);
 
-    /** Active rows not updated since the cutoff (stale executor sweep). */
+    // ---- client-hosted state API (V52) ----
+
+    /**
+     * Client-numbered event append: one conditional update arbitrates
+     * continuity ({@code last_seq = baseSeq}), liveness (the fenced lease row
+     * must exist, belong to this host and not be expired) and terminal
+     * absorption (no event after a terminal one) in a single statement.
+     *
+     * <p>Zero affected rows is the answer to "who wins", not an error: the
+     * caller distinguishes terminal / lease-lost / seq-conflict by re-reading
+     * afterwards. The subquery reads {@code agent_host_lease}, so MySQL does not
+     * complain about updating {@code agent_run} inside its own subquery.
+     *
+     * @return 1 when the range {@code (baseSeq, lastSeq]} was granted
+     */
+    @org.apache.ibatis.annotations.Update("UPDATE agent_run SET last_seq = #{lastSeq}, update_time = #{now} " +
+            "WHERE run_id = #{runId} AND last_seq = #{baseSeq} " +
+            "AND status NOT IN ('COMPLETED','FAILED','CANCELLED') " +
+            "AND EXISTS (SELECT 1 FROM agent_host_lease l " +
+            "  WHERE l.resource_kind = 'run' AND l.resource_id = #{runId} " +
+            "  AND l.host_id = #{hostId} AND l.fencing_token = #{fencingToken} " +
+            "  AND l.expires_at > #{now})")
+    int casLastSeq(@Param("runId") String runId,
+                   @Param("baseSeq") long baseSeq,
+                   @Param("lastSeq") long lastSeq,
+                   @Param("hostId") String hostId,
+                   @Param("fencingToken") long fencingToken,
+                   @Param("now") long now);
+
+    /**
+     * Absorb a terminal event into the run row. The {@code status NOT IN (...) }
+     * guard makes a duplicate terminal batch a no-op instead of a second
+     * terminal transition (invariant I3), and the optional usage columns keep
+     * token accounting alive when the host owns execution.
+     */
+    @org.apache.ibatis.annotations.Update("<script>UPDATE agent_run SET status = #{status}, " +
+            "finish_reason = #{finishReason,jdbcType=VARCHAR}, " +
+            "error_code = #{errorCode,jdbcType=VARCHAR}, " +
+            "error_message = #{errorMessage,jdbcType=VARCHAR}, " +
+            "update_time = #{now}" +
+            "<if test='promptTokens != null'>, prompt_tokens = #{promptTokens}</if>" +
+            "<if test='completionTokens != null'>, completion_tokens = #{completionTokens}</if>" +
+            "<if test='cachedPromptTokens != null'>, cached_prompt_tokens = #{cachedPromptTokens}</if>" +
+            " WHERE run_id = #{runId} AND status NOT IN ('COMPLETED','FAILED','CANCELLED')</script>")
+    /** Record who executes a run. Written once at creation; no later update path. */
+    @Update("UPDATE agent_run SET host = #{host}, update_time = #{now} WHERE run_id = #{runId}")
+    int updateHost(@Param("runId") String runId, @Param("host") String host, @Param("now") long now);
+
+    int markTerminalIfActive(@Param("runId") String runId,
+                             @Param("status") String status,
+                             @Param("finishReason") String finishReason,
+                             @Param("errorCode") String errorCode,
+                             @Param("errorMessage") String errorMessage,
+                             @Param("promptTokens") Long promptTokens,
+                             @Param("completionTokens") Long completionTokens,
+                             @Param("cachedPromptTokens") Long cachedPromptTokens,
+                             @Param("now") long now);
+
+    /**
+     * Active rows not updated since the cutoff (stale executor sweep).
+     *
+     * <p>Client-hosted runs are excluded on purpose: they have no server loop and
+     * never renew the legacy {@code RunLease}, so every sweep would otherwise
+     * rebuild one and race the client's own execution. Their recovery path is
+     * the lease + claim API, not reconcile.
+     */
     @Select("SELECT * FROM agent_run WHERE status IN ('RUNNING','QUEUED','WAITING_TOOLS','SUSPENDED') " +
+            "AND (host IS NULL OR host <> 'client') " +
             "AND update_time < #{cutoffMs} ORDER BY update_time ASC LIMIT #{limit}")
     List<AgentRunEntity> selectStaleActive(@Param("cutoffMs") long cutoffMs,
                                            @Param("limit") int limit);

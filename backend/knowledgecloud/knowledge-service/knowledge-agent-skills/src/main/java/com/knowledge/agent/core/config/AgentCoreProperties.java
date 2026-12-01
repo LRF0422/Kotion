@@ -89,6 +89,7 @@ public class AgentCoreProperties {
     private BgTask bgTask = new BgTask();
     private Goal goal = new Goal();
     private Team team = new Team();
+    private Host host = new Host();
 
     /** Run loop / task lifecycle settings. */
     @Data
@@ -552,5 +553,40 @@ public class AgentCoreProperties {
         private int maxEventPayloadChars = 16000;
         /** Max goals one ingested event may fan out to (bounds one HTTP call). */
         private int maxEventFanoutGoals = 50;
+    }
+
+    /**
+     * Client-hosted run state API (V52): lease TTL / claim cooldown and the
+     * bounds of the append path. The defaults mirror
+     * {@code packages/common/src/ai/host/lease.ts} (TTL 30s, heartbeat TTL/3,
+     * cooldown 2s) so both sides of the wire agree without configuration.
+     */
+    @Data
+    public static class Host {
+        /**
+         * Master switch for the client-state endpoints. Off means claim/heartbeat
+         * /events answer "disabled" — useful while V52 has not been applied to a
+         * given environment.
+         */
+        private boolean enabled = true;
+        /** Lease TTL granted to a claiming host (ms). */
+        private long ttlMs = 30_000;
+        /**
+         * Extra wait after a lease expires before another host may take it (ms).
+         * Covers the window where the old host was only throttled and still
+         * believes it is alive: the fence stops its writes, but a side effect it
+         * already started would be duplicated.
+         */
+        private long cooldownMs = 2_000;
+        /** Protocol revision echoed by claim; a host must refuse an unknown one. */
+        private int protocolVersion = 1;
+        /** Maximum events accepted in one append batch. */
+        private int maxEventsPerBatch = 500;
+        /** Maximum characters of one event payload (LONGTEXT, so this is a sanity cap). */
+        private int maxEventPayloadChars = 4_000_000;
+        /** Maximum pending inputs returned by claim / the pending-inputs list. */
+        private int maxPendingInputs = 100;
+        /** Maximum todo items accepted by the session-task sync endpoint. */
+        private int maxTodoItems = 200;
     }
 }

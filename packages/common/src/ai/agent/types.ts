@@ -434,8 +434,10 @@ export type AgentEvent =
     | { seq: number; type: 'user.message'; content: string; pending?: number }
     | { seq: number; type: 'run.suspended'; reason: 'waiting_tools' | 'plan_approval' | 'budget' | 'children'; pendingCallIds?: string[] }
     | { seq: number; type: 'run.completed'; finishReason?: string; usage?: RunUsage }
-    | { seq: number; type: 'run.failed'; code?: string; error?: string }
-    | { seq: number; type: 'run.cancelled' }
+    // Failed/cancelled runs still consumed tokens; the Java loop reports usage
+    // on both terminals. Keeping it optional preserves older servers.
+    | { seq: number; type: 'run.failed'; code?: string; error?: string; usage?: RunUsage }
+    | { seq: number; type: 'run.cancelled'; usage?: RunUsage }
     | { seq: 0; type: 'control.error'; code: string; error?: string }
 
 export const TERMINAL_EVENT_TYPES: ReadonlySet<AgentEvent['type']> = new Set([

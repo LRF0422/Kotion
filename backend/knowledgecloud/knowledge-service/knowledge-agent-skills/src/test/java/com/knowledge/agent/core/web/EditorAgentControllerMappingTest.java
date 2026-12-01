@@ -2,7 +2,6 @@ package com.knowledge.agent.core.web;
 
 import com.knowledge.agent.core.web.dto.CreateRunRequest;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 
@@ -44,27 +43,12 @@ class EditorAgentControllerMappingTest {
     }
 
     @Test
-    void eventsAndResumeEndpointsExist() throws NoSuchMethodException {
-        Method events = EditorAgentController.class.getMethod("events", String.class, long.class);
-        GetMapping eventsMapping = events.getAnnotation(GetMapping.class);
-        assertNotNull(eventsMapping);
-        assertEquals("/runs/{runId}/events", eventsMapping.value()[0]);
-
-        Method resume = EditorAgentController.class.getMethod("resume", String.class,
-                com.knowledge.agent.core.web.dto.ResumeRequest.class);
-        PostMapping resumeMapping = resume.getAnnotation(PostMapping.class);
-        assertNotNull(resumeMapping);
-        assertEquals("/runs/{runId}/resume", resumeMapping.value()[0]);
-    }
-
-    @Test
-    void sendMessageEndpointIsPostMessagesOnTheRun() throws NoSuchMethodException {
-        Method send = EditorAgentController.class.getMethod("sendMessage", String.class,
-                com.knowledge.agent.core.web.dto.SendRunMessageRequest.class);
-        PostMapping mapping = send.getAnnotation(PostMapping.class);
-        assertNotNull(mapping);
-        // Mid-run steering is addressed to the RUN, not to the conversation: the
-        // client already holds the run id and must not create a new run for it.
-        assertEquals("/runs/{runId}/messages", mapping.value()[0]);
+    void serverLoopTransportIsGone() {
+        // Resume / messages / SSE were the server loop's channels. Runs are
+        // executed by the client; only create/get/children/cancel remain here.
+        assertTrue(java.util.Arrays.stream(EditorAgentController.class.getMethods())
+                .noneMatch(method -> "resume".equals(method.getName())
+                        || "sendMessage".equals(method.getName())
+                        || "events".equals(method.getName())));
     }
 }

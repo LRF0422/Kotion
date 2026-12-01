@@ -206,6 +206,18 @@ public class OpenAiCompatibleClient implements LlmClient {
             }
         }
 
+        // Force include_usage for streaming calls when the caller asked for it
+        // (the stateless LLM proxy does). Applied AFTER the model `extra` merge so
+        // a stale/incorrect config cannot turn usage reporting back off: without
+        // it the provider reports no tokens, every proxied call bills 0, and the
+        // only symptom is "prompt=0" in the log.
+        if (stream && request.isIncludeUsage()) {
+            ObjectNode streamOptions = root.has("stream_options") && root.get("stream_options").isObject()
+                    ? (ObjectNode) root.get("stream_options")
+                    : root.putObject("stream_options");
+            streamOptions.put("include_usage", true);
+        }
+
         // Messages — filter out orphaned tool messages that would cause 400 errors.
         // A tool message must belong to a group that follows an assistant message
         // with tool_calls. Multiple tool messages may appear consecutively in the

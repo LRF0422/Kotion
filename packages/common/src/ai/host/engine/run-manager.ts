@@ -1,0 +1,539 @@
+/**
+ * Transport-agnostic run manager: the piece the product `AgentClient` adapter
+ * delegates to.
+ *
+ * It owns everything that is not HTTP-specific:
+ * - claim + attach (checkpoint/pending inputs) and the local run view;
+ * - the engine's event channel and `afterSeq` replay;
+ * - serialising engine drives (a parked run resumed twice must not interleave);
+ * - the lease heartbeat for parked runs;
+ * - resume-payload → durable input mapping.
+ *
+ * Keeping it here (not in `@kn/core`) is what makes an end-to-end test possible
+ * without a browser: in-memory state + scripted LLM + this manager exercise the
+ * same create → stream → tool → resume → terminal path the UI uses.
+ */
+
+import type {
+    AgentEvent,
+    CreateRunInput,
+    ResumePayload,
+    RunStatus,
+    RunView,
+} from '../../agent/types'
+import type { AgentStreamOptions } from '../../agent/stream-budget'
+import type {
+    AgentRunClaimResult,
+    AgentRunInput,
+    AgentRunInputRecord,
+    AgentRunLease,
+    AgentRunCreateRequest,
+} from '../protocol'
+import type { AgentHostStateApi } from '../state-client'
+import { AgentStateError } from '../state-client'
+import type { AgentLlmClient } from '../llm'
+import type { AgentPromptBuilder, AgentRunOutcome } from './run-engine'
+import type { AgentMemoryPort, AgentSubAgentPort, AgentTeamPort, AgentWebPort } from './native-tools'
+import { AgentRunEngine } from './run-engine'
+import { AgentEventChannel } from './event-channel'
+import { defaultAgentPromptBuilder } from '../prompt'
+import { withNativeTools, withTeamTools } from './native-tools'
+import { AGENT_HOST_ERRORS, AGENT_HOST_PROTOCOL_VERSION } from '../protocol'
+
+export interface AgentRunManagerOptions {
+    state: AgentHostStateApi
+    llm: AgentLlmClient
+    prompts?: AgentPromptBuilder
+    hostId: string
+    deviceId?: string
+    availableTools?: string[]
+    heartbeatMs?: number
+    /** Disable the per-run timer (tests drive `heartbeatAll()` themselves). */
+    enableHeartbeatTimer?: boolean
+    memory?: AgentMemoryPort
+    web?: AgentWebPort
+    teamCall?: (runId: string, tool: string, args: Record<string, unknown>) => Promise<unknown>
+    onEvent?: (runId: string, event: AgentEvent) => void
+    onWarning?: (message: string, meta?: unknown) => void
+    newId?: () => string
+}
+
+interface ManagedRun {
+    runId: string
+    conversationId: string
+    model?: string
+    mode: 'execute' | 'plan'
+    engine: AgentRunEngine
+    channel: AgentEventChannel
+    lease: AgentRunLease
+    status: RunStatus
+    lastSeq: number
+    createdAt: number
+    queue: Promise<void>
+    timer: ReturnType<typeof setInterval> | null
+    closed: boolean
+    heartbeating: boolean
+    finished: Promise<AgentRunOutcome>
+    resolveFinished: (outcome: AgentRunOutcome) => void
+    finishedDone: boolean
+}
+
+export class AgentRunManager {
+    private readonly options: AgentRunManagerOptions
+    private readonly hostId: string
+    private readonly deviceId: string
+    private readonly heartbeatMs: number
+    private readonly timerEnabled: boolean
+    private readonly runs = new Map<string, ManagedRun>()
+    private readonly opening = new Map<string, Promise<ManagedRun>>()
+    private readonly subAgents: AgentSubAgentPort
+    private readonly team?: AgentTeamPort
+
+    constructor(options: AgentRunManagerOptions) {
+        this.options = options
+        this.hostId = options.hostId
+        this.deviceId = options.deviceId ?? ''
+        this.heartbeatMs = options.heartbeatMs ?? 10_000
+        this.timerEnabled = options.enableHeartbeatTimer !== false
+        this.subAgents = {
+            spawn: (input, parent) => this.spawnSubAgent(input, parent),
+            wait: (ids, timeoutMs) => this.waitForSubAgents(ids, timeoutMs),
+        }
+        this.team = options.teamCall
+            ? {
+                call: async (runId, tool, args) => {
+                    const result = await options.teamCall!(runId, tool, args)
+                    if (tool === 'team_spawn') {
+                        const subRunId = (result as { subRunId?: string } | null)?.subRunId
+                        if (subRunId) await this.ensure(subRunId).catch(() => undefined)
+                    }
+                    return result
+                },
+            }
+            : undefined
+    }
+
+    // ------------------------------------------------------------------
+    // lifecycle
+    // ------------------------------------------------------------------
+
+    async createRun(input: CreateRunInput): Promise<RunView> {
+        const created = await this.options.state.createRun({
+            ...input,
+            tools: input.noTools ? input.tools : withNativeTools(input.tools),
+            host: 'client',
+            clientRequestId: (this.options.newId ?? defaultId)(),
+        })
+        if (created.host !== 'client') {
+            throw new AgentStateError(
+                'AGENT_HOST_NOT_ENABLED',
+                'The server did not honour host=client; refusing to start a second executor'
+            )
+        }
+        return this.viewOf(await this.ensure(created.runId))
+    }
+
+    /** Attach (claim) a run; safe after refresh/crash and for goal/team runs. */
+    async attach(runId: string): Promise<RunView> {
+        return this.viewOf(await this.ensure(runId))
+    }
+
+    getView(runId: string): RunView | null {
+        const run = this.runs.get(runId)
+        return run ? this.viewOf(run) : null
+    }
+
+    async *streamEvents(
+        runId: string,
+        afterSeq = 0,
+        signal?: AbortSignal,
+        _options?: AgentStreamOptions
+    ): AsyncGenerator<AgentEvent> {
+        const run = await this.ensure(runId)
+        yield* run.channel.iterate(afterSeq, signal)
+    }
+
+    async resume(
+        runId: string,
+        payload: ResumePayload,
+        afterSeq = 0,
+        signal?: AbortSignal,
+        _options?: AgentStreamOptions
+    ): Promise<AsyncGenerator<AgentEvent>> {
+        const run = await this.ensure(runId)
+        const { input, key } = toRunInput(runId, payload)
+        const record = await this.options.state.appendInput(runId, input, key)
+        this.enqueue(run, () => run.engine.resume([record]))
+        return run.channel.iterate(afterSeq, signal)
+    }
+
+    async sendMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
+        const run = await this.ensure(runId)
+        const content = input.content ?? ''
+        if (!content.trim()) return false
+        const record = await this.options.state.appendInput(
+            runId,
+            { kind: 'user_message', content, contentParts: input.contentParts },
+            'msg:' + runId + ':' + hashText(content)
+        )
+        this.enqueue(run, () => run.engine.resume([record]))
+        return true
+    }
+
+    async cancel(runId: string): Promise<void> {
+        await this.options.state.cancelRun(runId)
+        const run = this.runs.get(runId)
+        if (run) {
+            await run.engine.cancel()
+            this.enqueue(run, () => run.engine.resume([]))
+        }
+    }
+
+    /** Claim every client-run nobody is executing (bounded by `limit`). */
+    async recoverOrphanedRuns(limit = 20, active?: Array<{ runId: string }>): Promise<string[]> {
+        let runs = active
+        if (!runs) {
+            try {
+                runs = await this.options.state.listActiveRuns()
+            } catch (error) {
+                this.options.onWarning?.('active run discovery failed', error)
+                return []
+            }
+        }
+        const opened: string[] = []
+        for (const item of runs.slice(0, limit)) {
+            const runId = item?.runId
+            if (!runId || this.runs.has(runId)) continue
+            try {
+                await this.ensure(runId)
+                opened.push(runId)
+            } catch (error) {
+                if (!(error instanceof AgentStateError)) {
+                    this.options.onWarning?.('could not adopt run ' + runId, error)
+                }
+            }
+        }
+        return opened
+    }
+
+    /** Renew every lease and pick up inputs/cancel (tests call this directly). */
+    async heartbeatAll(): Promise<string[]> {
+        for (const run of Array.from(this.runs.values())) {
+            await this.heartbeat(run)
+        }
+        return Array.from(this.runs.keys())
+    }
+
+    async shutdown(): Promise<void> {
+        for (const runId of Array.from(this.runs.keys())) {
+            const run = this.runs.get(runId)!
+            this.close(run)
+        }
+    }
+
+    activeRuns(): string[] {
+        return Array.from(this.runs.keys())
+    }
+
+    // ------------------------------------------------------------------
+    // internals
+    // ------------------------------------------------------------------
+
+    private ensure(runId: string): Promise<ManagedRun> {
+        const existing = this.runs.get(runId)
+        if (existing) return Promise.resolve(existing)
+        const opening = this.opening.get(runId)
+        if (opening) return opening
+        const pending = this.open(runId).finally(() => this.opening.delete(runId))
+        this.opening.set(runId, pending)
+        return pending
+    }
+
+    private async open(runId: string): Promise<ManagedRun> {
+        const claim = await this.options.state.claimRun(runId, {
+            hostId: this.hostId,
+            deviceId: this.deviceId || undefined,
+            protocolVersion: AGENT_HOST_PROTOCOL_VERSION,
+            availableTools: this.options.availableTools,
+            takeover: true,
+        })
+        if (claim.envelope.host !== 'client') {
+            throw new AgentStateError(
+                'AGENT_HOST_NOT_ENABLED',
+                'Run ' + runId + ' is server-hosted and cannot be adopted'
+            )
+        }
+        return this.attachClaim(claim)
+    }
+
+    private attachClaim(claim: AgentRunClaimResult): ManagedRun {
+        if (!claim.envelope.noTools) {
+            claim.envelope.toolCatalog = claim.envelope.teamRun
+                ? withTeamTools(withNativeTools(claim.envelope.toolCatalog))
+                : withNativeTools(claim.envelope.toolCatalog)
+        }
+        const channel = new AgentEventChannel()
+        const run: ManagedRun = {
+            runId: claim.envelope.runId,
+            conversationId: claim.envelope.conversationId,
+            model: claim.envelope.model,
+            mode: claim.envelope.mode,
+            engine: null as unknown as AgentRunEngine,
+            channel,
+            lease: claim.lease,
+            status: claim.status === 'QUEUED' ? 'QUEUED' : claim.status,
+            lastSeq: claim.lastSeq,
+            createdAt: claim.envelope.createdAt || Date.now(),
+            queue: Promise.resolve(),
+            timer: null,
+            closed: false,
+            heartbeating: false,
+            finished: Promise.resolve({ runId: claim.envelope.runId, status: claim.status, reason: 'parked' }),
+            resolveFinished: () => undefined,
+            finishedDone: false,
+        }
+        let resolveFinished: (outcome: AgentRunOutcome) => void = () => undefined
+        run.finished = new Promise<AgentRunOutcome>(resolve => {
+            resolveFinished = resolve
+        })
+        run.resolveFinished = outcome => {
+            if (run.finishedDone) return
+            run.finishedDone = true
+            resolveFinished(outcome)
+        }
+        run.engine = new AgentRunEngine({
+            state: this.options.state,
+            llm: this.options.llm,
+            prompts: this.options.prompts ?? defaultAgentPromptBuilder,
+            memory: this.options.memory,
+            web: this.options.web,
+            subAgents: this.subAgents,
+            team: claim.envelope.teamRun ? this.team : undefined,
+            onEvent: event => this.onEvent(run, event),
+            onWarning: this.options.onWarning,
+        })
+        // Prepare synchronously so the first view already knows checkpoint
+        // state (pending tools / assistant text); then drive in the background.
+        run.engine.prepare(claim)
+        run.status = run.engine.runStatus
+        this.runs.set(run.runId, run)
+        this.enqueue(run, () => run.engine.run(claim))
+        if (this.timerEnabled) {
+            run.timer = setInterval(() => {
+                void this.heartbeat(run)
+            }, this.heartbeatMs)
+        }
+        return run
+    }
+
+    private onEvent(run: ManagedRun, event: AgentEvent): void {
+        run.lastSeq = event.seq
+        switch (event.type) {
+            case 'run.created':
+            case 'step.started':
+                run.status = 'RUNNING'
+                break
+            case 'run.suspended':
+                run.status = event.reason === 'waiting_tools' ? 'WAITING_TOOLS' : 'SUSPENDED'
+                break
+            case 'run.completed':
+                run.status = 'COMPLETED'
+                break
+            case 'run.failed':
+                run.status = 'FAILED'
+                break
+            case 'run.cancelled':
+                run.status = 'CANCELLED'
+                break
+        }
+        run.channel.push(event)
+        this.options.onEvent?.(run.runId, event)
+        if (run.status === 'COMPLETED' || run.status === 'FAILED' || run.status === 'CANCELLED') {
+            this.close(run)
+        }
+    }
+
+    private enqueue(run: ManagedRun, task: () => Promise<AgentRunOutcome>): void {
+        run.queue = run.queue
+            .then(async () => {
+                if (run.closed) return
+                const outcome = await task()
+                run.status = outcome.status
+                if (outcome.reason !== 'parked') {
+                    run.resolveFinished(outcome)
+                    this.close(run)
+                }
+            })
+            .catch(error => {
+                this.close(run)
+                this.options.onWarning?.('run ' + run.runId + ' stopped', error)
+            })
+    }
+
+    private async heartbeat(run: ManagedRun): Promise<void> {
+        if (run.closed || run.heartbeating) return
+        run.heartbeating = true
+        try {
+            const heartbeat = await this.options.state.heartbeat(run.runId, fenceOf(run))
+            run.lease = heartbeat.lease
+            if (heartbeat.terminal) {
+                this.close(run)
+                return
+            }
+            if (heartbeat.cancelRequested) {
+                await run.engine.cancel()
+                this.enqueue(run, () => run.engine.resume([]))
+                return
+            }
+            if (heartbeat.pendingInputCount > 0) {
+                const inputs = await this.options.state.listPendingInputs(run.runId)
+                if (inputs.length > 0) this.enqueue(run, () => run.engine.resume(inputs))
+            }
+        } catch (error) {
+            if (isLeaseLost(error)) this.close(run)
+        } finally {
+            run.heartbeating = false
+        }
+    }
+
+    private close(run: ManagedRun): void {
+        if (run.closed) return
+        if (!run.finishedDone) {
+            run.resolveFinished({
+                runId: run.runId,
+                status: run.status,
+                reason: run.status === 'COMPLETED' || run.status === 'FAILED' || run.status === 'CANCELLED'
+                    ? 'terminal'
+                    : 'lease_lost',
+            })
+        }
+        run.closed = true
+        if (run.timer) clearInterval(run.timer)
+        run.timer = null
+        run.channel.close()
+    }
+
+    private async spawnSubAgent(
+        input: { task: string; systemPrompt?: string; maxSteps?: number },
+        parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
+    ): Promise<{ subRunId: string }> {
+        const created = await this.options.state.createRun({
+            conversationId: parent.conversationId,
+            parentRunId: parent.runId,
+            host: 'client',
+            clientRequestId: (this.options.newId ?? defaultId)(),
+            messages: [{ role: 'user', content: input.task }],
+            tools: [],
+            systemPrompt: input.systemPrompt,
+            maxSteps: input.maxSteps,
+            spaceId: parent.spaceId,
+            pageId: parent.pageId,
+        } as AgentRunCreateRequest)
+        await this.ensure(created.runId)
+        return { subRunId: created.runId }
+    }
+
+    private async waitForSubAgents(
+        subRunIds: string[],
+        timeoutMs?: number
+    ): Promise<Array<{ subRunId: string; status: string; text?: string }>> {
+        const runs = subRunIds
+            .map(id => this.runs.get(id))
+            .filter((run): run is ManagedRun => !!run)
+        if (runs.length > 0) {
+            const all = Promise.all(runs.map(run => run.finished))
+            if (timeoutMs && timeoutMs > 0) {
+                await Promise.race([all, new Promise(resolve => setTimeout(resolve, timeoutMs))])
+            } else {
+                await all
+            }
+        }
+        return subRunIds.map(id => {
+            const run = this.runs.get(id)
+            return { subRunId: id, status: run?.status ?? 'unknown', text: lastAssistantText(run) }
+        })
+    }
+
+    private viewOf(run: ManagedRun): RunView {
+        const state = run.engine.state
+        return {
+            runId: run.runId,
+            conversationId: run.conversationId,
+            model: run.model,
+            mode: run.mode,
+            status: run.status,
+            finishReason: run.status === 'COMPLETED' ? 'stop' : undefined,
+            suspendReason:
+                state?.suspendReason === 'plan_approval' || state?.suspendReason === 'budget' || state?.suspendReason === 'children'
+                    ? state.suspendReason
+                    : undefined,
+            lastSeq: run.lastSeq,
+            replayThroughSeq: run.lastSeq,
+            promptTokens: state?.usage.promptTokens ?? 0,
+            completionTokens: state?.usage.completionTokens ?? 0,
+            cachedPromptTokens: state?.usage.cachedPromptTokens ?? 0,
+            assistantText: state?.assistantText || undefined,
+            pendingTools: state?.pendingToolCalls ?? [],
+            createTime: run.createdAt,
+            updateTime: Date.now(),
+        }
+    }
+}
+
+// ============================================================================
+// helpers
+// ============================================================================
+
+function lastAssistantText(run: ManagedRun | undefined): string | undefined {
+    const messages = run?.engine.state?.messages ?? []
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index]
+        if (message.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
+            return message.content
+        }
+    }
+    return undefined
+}
+
+function fenceOf(run: ManagedRun) {
+    return { runId: run.runId, hostId: run.lease.hostId, fencingToken: run.lease.fencingToken }
+}
+
+function isLeaseLost(error: unknown): boolean {
+    return error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.LEASE_LOST
+}
+
+export function toRunInput(runId: string, payload: ResumePayload): { input: AgentRunInput; key: string } {
+    if (payload.action === 'tool_results') {
+        const results = payload.toolResults ?? []
+        return {
+            input: { kind: 'tool_results', results },
+            key: 'tr:' + runId + ':' + results.map(result => result.callId).sort().join(','),
+        }
+    }
+    if (payload.action === 'approve_plan') {
+        const decision = payload.planDecision
+        return {
+            input: { kind: 'plan_decision', approved: !!decision?.approved, feedback: decision?.feedback },
+            key: 'pd:' + runId + ':' + (decision?.approved ? 'y' : 'n'),
+        }
+    }
+    if (payload.action === 'continue') {
+        return { input: { kind: 'budget_decision', granted: true }, key: 'bd:' + runId }
+    }
+    throw new Error('Unsupported resume action: ' + String((payload as { action?: string }).action))
+}
+
+export function hashText(text: string): string {
+    let hash = 5381
+    for (let index = 0; index < text.length; index++) {
+        hash = ((hash << 5) + hash) ^ text.charCodeAt(index)
+    }
+    return (hash >>> 0).toString(36)
+}
+
+function defaultId(): string {
+    const cryptoObject = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined
+    if (cryptoObject && typeof cryptoObject.randomUUID === 'function') return cryptoObject.randomUUID()
+    return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)
+}

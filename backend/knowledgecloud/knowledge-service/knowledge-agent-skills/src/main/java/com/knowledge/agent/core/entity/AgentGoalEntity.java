@@ -78,6 +78,13 @@ public class AgentGoalEntity implements Serializable {
     /** Null = agent.default-model. */
     private String model;
 
+    /**
+     * Required tool names / capability tags (V52), checked before a client host
+     * may claim the goal. A goal whose requirements no online host satisfies
+     * stays pending instead of failing half-way through.
+     */
+    private String requiredCapabilitiesJson;
+
     private String lastRunId;
 
     private String lastError;

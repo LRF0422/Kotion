@@ -47,6 +47,13 @@ public class AgentRunEntity implements Serializable {
     /** QUEUED|RUNNING|WAITING_TOOLS|SUSPENDED|COMPLETED|FAILED|CANCELLED */
     private String status;
 
+    /**
+     * server|client — which side executes this run (V52). Written once at
+     * creation and never updated; the lease itself lives in
+     * {@code agent_host_lease}, not here (no redundant fence columns).
+     */
+    private String host;
+
     private String finishReason;
 
     /** plan_approval | budget (when SUSPENDED). */

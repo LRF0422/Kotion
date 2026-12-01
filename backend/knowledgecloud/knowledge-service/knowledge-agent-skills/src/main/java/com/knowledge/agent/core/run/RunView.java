@@ -25,6 +25,9 @@ public class RunView {
 
     private String pageId;
 
+    /** server | client — who executes this run. */
+    private String host;
+
     private String status;
 
     private String finishReason;

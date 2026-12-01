@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
 import type { OnToolExecution, ToolsRecord } from '../types'
 import { AgentClient } from './client'
+import { createConfiguredAgentClient } from './client-factory'
 import { AgentControlError } from './events'
 import { EditorToolExecutor, type ToolExecutionResult } from './tool-executor'
 import { TOOL_APPROVAL_CANCELLED_REASON, toolApprovals } from './tool-approval'
@@ -244,7 +245,10 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         return inferToolNeedsEditor(toolName, definition)
     }, [resolveTools])
 
-    const client = useMemo(() => options.client ?? new AgentClient(), [options.client])
+    const client = useMemo(
+        () => options.client ?? createConfiguredAgentClient() ?? new AgentClient(),
+        [options.client]
+    )
     // Persistence is host-registered (contract in ./persistence); the SDK never
     // constructs browser storage itself.
     const persistence = useMemo(() => createAgentPersistence(), [])

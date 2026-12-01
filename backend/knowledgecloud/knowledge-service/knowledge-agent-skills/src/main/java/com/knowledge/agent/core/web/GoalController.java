@@ -1,6 +1,7 @@
 package com.knowledge.agent.core.web;
 
 import com.knowledge.agent.core.goal.GoalException;
+import com.knowledge.agent.core.goal.GoalScheduler;
 import com.knowledge.agent.core.goal.GoalService;
 import com.knowledge.agent.core.goal.GoalView;
 import com.knowledge.agent.core.web.dto.GoalDtos;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Goal API — a durable objective that produces runs over time.
@@ -33,9 +35,11 @@ import java.util.List;
 public class GoalController {
 
     private final GoalService goalService;
+    private final GoalScheduler scheduler;
 
-    public GoalController(GoalService goalService) {
+    public GoalController(GoalService goalService, GoalScheduler scheduler) {
         this.goalService = goalService;
+        this.scheduler = scheduler;
     }
 
     @ApiOperation("Create a durable goal (dispatcher starts it)")
@@ -125,6 +129,12 @@ public class GoalController {
         } catch (GoalException e) {
             return fail(e);
         }
+    }
+
+    @ApiOperation("Client-driven goal tick: dispatch due goals and settle finished runs")
+    @PostMapping("/tick")
+    public R<Map<String, Object>> tick() {
+        return R.data(scheduler.tick(tenantId(), userId(), System.currentTimeMillis()));
     }
 
     @ApiOperation("Run a goal now (or retry a blocked one)")

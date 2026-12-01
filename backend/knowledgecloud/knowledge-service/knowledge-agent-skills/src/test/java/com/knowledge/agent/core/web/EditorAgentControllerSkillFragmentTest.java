@@ -43,7 +43,6 @@ class EditorAgentControllerSkillFragmentTest {
         EditorAgentController controller = new EditorAgentController(
                 supervisor,
                 mock(ThreadStore.class),
-                mock(RunStreamer.class),
                 mock(MemoryStore.class),
                 mock(TeamService.class));
 
@@ -111,7 +110,6 @@ class EditorAgentControllerSkillFragmentTest {
         EditorAgentController controller = new EditorAgentController(
                 supervisor,
                 mock(ThreadStore.class),
-                mock(RunStreamer.class),
                 mock(MemoryStore.class),
                 mock(TeamService.class));
 

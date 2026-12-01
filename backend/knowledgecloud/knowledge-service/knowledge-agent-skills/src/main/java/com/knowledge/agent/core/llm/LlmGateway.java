@@ -100,6 +100,19 @@ public class LlmGateway {
         return clientFactory.supportsVision(model);
     }
 
+    /**
+     * The shared provider-slot gate.
+     *
+     * <p>Exposed so the stateless LLM proxy ({@code /llm/stream}) enforces the
+     * <em>same</em> cap as the server-side loop instead of creating a second gate
+     * (two gates would double the real concurrency against one provider key).
+     * Provider slots are a process-level resource: one in-flight stream = one
+     * provider connection held for its whole duration.
+     */
+    public LlmConcurrencyGate getConcurrencyGate() {
+        return concurrencyGate;
+    }
+
     /** Delta sink — the loop feeds text/reasoning events from here. */
     public interface Sink {
         void onText(String delta);

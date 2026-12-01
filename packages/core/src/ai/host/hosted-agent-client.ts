@@ -1,0 +1,204 @@
+/**
+ * Client-hosted `AgentClient` — the drop-in replacement that makes the existing
+ * hooks run against a local `RunEngine` instead of the server's SSE stream.
+ *
+ * The heavy lifting lives in `AgentRunManager` (`@kn/common`), which is
+ * transport-agnostic and tested without a browser. This class only:
+ * - keeps the `AgentClient` surface the UI already consumes;
+ * - supplies the product-specific ports (memory/web/team fetch, host identity);
+ * - drives the client-side goal/team ticks and orphan adoption.
+ */
+
+import {
+    AgentClient,
+    AgentRunManager,
+    AgentStateError,
+    defaultAgentPromptBuilder,
+    type AgentEvent,
+    type AgentHostStateApi,
+    type AgentLlmClient,
+    type AgentPromptBuilder,
+    type AgentStreamOptions,
+    type CreateRunInput,
+    type ResumePayload,
+    type RunView,
+} from '@kn/common'
+import { callAgentTeamTool, createAgentWebPort } from './api-transport'
+
+export interface HostedAgentClientOptions {
+    state: AgentHostStateApi
+    llm: AgentLlmClient
+    prompts?: AgentPromptBuilder
+    hostId?: string
+    deviceId?: string
+    availableTools?: string[]
+    heartbeatMs?: number
+}
+
+export class HostedAgentClient extends AgentClient {
+    private readonly manager: AgentRunManager
+
+    constructor(options: HostedAgentClientOptions) {
+        super()
+        const hostId = options.hostId ?? resolveHostId()
+        const deviceId = options.deviceId ?? resolveDeviceId()
+        this.manager = new AgentRunManager({
+            state: options.state,
+            llm: options.llm,
+            prompts: options.prompts ?? defaultAgentPromptBuilder,
+            hostId,
+            deviceId,
+            availableTools: options.availableTools,
+            heartbeatMs: options.heartbeatMs,
+            web: createAgentWebPort(),
+            teamCall: (runId, tool, args) => callAgentTeamTool(runId, tool, args),
+            memory: {
+                remember: input => this.createMemory(input),
+                recall: async query => {
+                    const items = await this.listMemory({
+                        scope: '*',
+                        query: query.query,
+                        limit: query.limit ?? 5,
+                    })
+                    const tags = query.tags?.filter(Boolean)
+                    return tags && tags.length > 0
+                        ? { items: items.filter(item => (item.tags ?? []).some(tag => tags.includes(tag))) }
+                        : { items }
+                },
+                forget: memoryId => this.deleteMemory(memoryId),
+            },
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // run lifecycle
+    // ------------------------------------------------------------------
+
+    createRun(input: CreateRunInput): Promise<RunView> {
+        return this.manager.createRun(input)
+    }
+
+    async getRun(runId: string): Promise<RunView> {
+        const local = this.manager.getView(runId)
+        if (local) return local
+        // Recovery path: a refresh/reload has no local engines; claiming here
+        // rebuilds from the checkpoint and pending inputs.
+        return this.manager.attach(runId)
+    }
+
+    async *streamEvents(
+        runId: string,
+        afterSeq = 0,
+        signal?: AbortSignal,
+        options?: AgentStreamOptions
+    ): AsyncGenerator<AgentEvent> {
+        yield* this.manager.streamEvents(runId, afterSeq, signal, options)
+    }
+
+    resume(
+        runId: string,
+        payload: ResumePayload,
+        afterSeq = 0,
+        signal?: AbortSignal,
+        options?: AgentStreamOptions
+    ): Promise<AsyncGenerator<AgentEvent>> {
+        return this.manager.resume(runId, payload, afterSeq, signal, options)
+    }
+
+    cancelRun(runId: string): Promise<void> {
+        return this.manager.cancel(runId)
+    }
+
+    sendRunMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
+        return this.manager.sendMessage(runId, input)
+    }
+
+    // ------------------------------------------------------------------
+    // client-side scheduling
+    // ------------------------------------------------------------------
+
+    /** One goal round; every run it creates is claimed and driven immediately. */
+    async tickGoals(): Promise<{ dispatched: number; settled: number; startedRuns: string[] }> {
+        const result = await super.tickGoals()
+        const started = result?.startedRuns ?? []
+        for (const runId of started) {
+            await this.manager.attach(runId).catch(() => undefined)
+        }
+        return {
+            dispatched: result?.dispatched ?? 0,
+            settled: result?.settled ?? 0,
+            startedRuns: started,
+        }
+    }
+
+    /** One team round; any run it creates is claimed and driven immediately. */
+    async tickTeam(): Promise<{ settled: number; woken: number; startedRuns: string[] }> {
+        const result = await super.tickTeam()
+        const started = result?.startedRuns ?? []
+        for (const runId of started) {
+            await this.manager.attach(runId).catch(() => undefined)
+        }
+        return {
+            settled: result?.settled ?? 0,
+            woken: result?.woken ?? 0,
+            startedRuns: started,
+        }
+    }
+
+    /**
+     * Pick up client-hosted runs nobody is executing: after a crash, a restart,
+     * or a goal/team run created while this client was offline. A live lease on
+     * another device makes the claim fail, which is the intended outcome.
+     */
+    async recoverOrphanedRuns(limit = 20): Promise<string[]> {
+        let active: Awaited<ReturnType<HostedAgentClient['listActiveRuns']>> = []
+        try {
+            active = await this.listActiveRuns(undefined, limit)
+        } catch (error) {
+            console.warn('[agent-host] active run discovery failed', error)
+            return []
+        }
+        return this.manager.recoverOrphanedRuns(limit, active)
+    }
+
+    async shutdown(): Promise<void> {
+        await this.manager.shutdown()
+    }
+}
+
+const HOST_ID_KEY = 'agentcore:host-id'
+const DEVICE_ID_KEY = 'agentcore:device-id'
+
+function resolveHostId(): string {
+    return persistentId(HOST_ID_KEY)
+}
+
+function resolveDeviceId(): string {
+    try {
+        const existing = sessionStorage.getItem(DEVICE_ID_KEY)
+        if (existing) return existing
+        const id = randomId()
+        sessionStorage.setItem(DEVICE_ID_KEY, id)
+        return id
+    } catch {
+        return randomId()
+    }
+}
+
+function persistentId(key: string): string {
+    try {
+        const existing = localStorage.getItem(key)
+        if (existing) return existing
+        const id = randomId()
+        localStorage.setItem(key, id)
+        return id
+    } catch {
+        return randomId()
+    }
+}
+
+function randomId(): string {
+    const cryptoObject = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined
+    if (cryptoObject && typeof cryptoObject.randomUUID === 'function') return cryptoObject.randomUUID()
+    return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)
+}

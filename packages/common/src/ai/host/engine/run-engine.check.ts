@@ -1,0 +1,704 @@
+/**
+ * Executable checks for the client-hosted run engine.
+ *
+ * These are end-to-end at the run level: a scripted LLM on one side, the
+ * in-memory state API on the other, and the real engine, journal, accumulator
+ * and checkpoint logic in between. The point is to pin the behaviours that used
+ * to live in `AgentLoop` and are easy to lose in a rewrite:
+ *
+ * - the event stream is contiguous and terminal-absorbing;
+ * - a tool batch parks the run *after* its events are durable, and resumes from
+ *   a persisted pending list;
+ * - a hallucinated tool name becomes one actionable error, not a dead end;
+ * - a token-capped answer is continued, not completed;
+ * - a lost append response does not duplicate events;
+ * - cancel and a stolen lease both stop writing.
+ *
+ * `pnpm --filter @kn/common check:agent-runtime` compiles and runs this.
+ */
+import type { AgentEvent, AgentToolSpec } from '../../agent/types'
+import type { LlmStreamEvent } from '../llm'
+import type { AgentRunEnvelope } from '../protocol'
+import { AgentRunEngine } from './run-engine'
+import { InMemoryAgentState } from './in-memory-state'
+import { ScriptedLlm } from './scripted-llm'
+import { AGENT_SYSTEM_PROMPT_BASE, buildAgentPrompt, buildAgentSystemPrompt } from '../prompt'
+import { withNativeTools, withTeamTools } from './native-tools'
+import { AgentEventChannel } from './event-channel'
+
+let pass = 0
+let fail = 0
+
+function check(name: string, cond: boolean, extra?: unknown): void {
+    if (cond) {
+        pass++
+        console.log('  ok   ' + name)
+    } else {
+        fail++
+        console.log('  FAIL ' + name + (extra !== undefined ? '  -> ' + JSON.stringify(extra) : ''))
+    }
+}
+
+function tool(name: string, readOnly = true): AgentToolSpec {
+    return {
+        name,
+        description: name + ' description',
+        inputSchema: { type: 'object', properties: {} },
+        kind: 'frontend',
+        readOnly,
+        source: 'client',
+    }
+}
+
+function envelope(overrides: Partial<AgentRunEnvelope> = {}): AgentRunEnvelope {
+    return {
+        runId: 'run-1',
+        conversationId: 'conv-1',
+        host: 'client',
+        model: 'test-model',
+        mode: 'execute',
+        messages: [
+            { role: 'system', content: 'sys' },
+            { role: 'user', content: 'hi' },
+        ],
+        toolCatalog: [tool('readPage'), tool('editPage', false)],
+        maxSteps: 10,
+        createdAt: 0,
+        ...overrides,
+    }
+}
+
+function engineFor(
+    state: InMemoryAgentState,
+    llm: ScriptedLlm,
+    memory?: import('./native-tools').AgentMemoryPort,
+    web?: import('./native-tools').AgentWebPort,
+    subAgents?: import('./native-tools').AgentSubAgentPort,
+    team?: import('./native-tools').AgentTeamPort
+): AgentRunEngine {
+    return new AgentRunEngine({
+        state,
+        llm,
+        prompts: context => context.state.messages,
+        memory,
+        web,
+        subAgents,
+        team,
+    })
+}
+
+function eventsOf(state: InMemoryAgentState, runId = 'run-1'): AgentEvent[] {
+    return state.runs.get(runId)!.events
+}
+
+function typesOf(events: AgentEvent[]): string[] {
+    return events.map(event => event.type)
+}
+
+function textScript(text: string): LlmStreamEvent[] {
+    return [
+        { type: 'start', requestId: 'req', model: 'test-model' },
+        { type: 'text.delta', content: text },
+        { type: 'usage', usage: { promptTokens: 10, completionTokens: 2, cachedPromptTokens: 0 } },
+        { type: 'finish', reason: 'stop' },
+    ]
+}
+
+async function start(state: InMemoryAgentState, engine: AgentRunEngine) {
+    const claim = await state.claimRun('run-1', { hostId: 'host-a' })
+    return engine.run(claim)
+}
+
+async function main(): Promise<void> {
+
+// ============================================================================
+console.log('\nplain text run')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([textScript('hello')])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const events = eventsOf(state)
+
+    check('a text-only run completes', outcome.status === 'COMPLETED' && outcome.reason === 'terminal', outcome)
+    check('the event stream is exactly the expected sequence',
+        JSON.stringify(typesOf(events)) === JSON.stringify([
+            'run.created', 'step.started', 'text.delta', 'run.completed',
+        ]), typesOf(events))
+    check('seq is contiguous from 1', events.every((event, index) => event.seq === index + 1))
+    check('the transcript ends with the assistant answer',
+        (engine.state!.messages[engine.state!.messages.length - 1] as any).content === 'hello')
+    check('usage is reported on the terminal event',
+        (events[events.length - 1] as any).usage?.promptTokens === 10)
+    check('the run was finalized exactly once', state.runs.get('run-1')!.finalized)
+    check('the final checkpoint covers every event except the terminal one',
+        state.runs.get('run-1')!.checkpoint?.seq === state.runs.get('run-1')!.lastSeq - 1)
+}
+
+// ============================================================================
+console.log('\ntool call: park then resume')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'readPage', argumentsDelta: '{"pageId":' },
+            { type: 'tool_call.delta', index: 0, argumentsDelta: '"p1"}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('read it'),
+    ])
+    const engine = engineFor(state, llm)
+    const parked = await start(state, engine)
+
+    check('a tool call parks the run instead of completing it',
+        parked.status === 'WAITING_TOOLS' && parked.reason === 'parked', parked)
+    check('the request is durable before the suspension is announced',
+        JSON.stringify(typesOf(eventsOf(state))) === JSON.stringify([
+            'run.created', 'step.started', 'tool.requested', 'run.suspended',
+        ]), typesOf(eventsOf(state)))
+    check('the checkpoint carries the pending call',
+        (state.runs.get('run-1')!.checkpoint!.state as any).pendingToolCalls.length === 1)
+    check('the assistant tool_calls message precedes any tool result',
+        JSON.stringify((engine.state!.messages[engine.state!.messages.length - 1] as any).tool_calls?.[0]?.function?.name) ===
+        JSON.stringify('readPage'))
+
+    const input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { title: 'P1' } }],
+    }, 'result-1')
+    const resumed = await engine.resume([input])
+    const events = eventsOf(state)
+
+    check('the resumed run completes', resumed.status === 'COMPLETED', resumed)
+    check('the tool result was recorded before the next step',
+        typesOf(events).indexOf('tool.completed') < typesOf(events).lastIndexOf('step.started'), typesOf(events))
+    check('the tool result reaches the conversation as a tool message',
+        JSON.stringify(engine.state!.messages.find(message => message.role === 'tool')?.content) ===
+        JSON.stringify('{"title":"P1"}'))
+    check('the pending list is empty after resumption',
+        engine.state!.pendingToolCalls.length === 0)
+    check('the input was acknowledged', state.runs.get('run-1')!.inputs[0].status === 'consumed')
+}
+
+// ============================================================================
+console.log('\nhallucinated tool name')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-x', name: 'zzz_nonsense', argumentsDelta: '{}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('recovered'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const failed = eventsOf(state).find(event => event.type === 'tool.completed' && !(event as any).ok) as any
+
+    check('an unknown tool does not park the run', outcome.status === 'COMPLETED', outcome)
+    check('the failure names the offending tool and is actionable',
+        !!failed && typeof failed.error === 'string' &&
+        failed.error.includes('zzz_nonsense') && failed.error.includes('not registered'), failed?.error)
+    check('the model gets a tool message and can correct itself',
+        llm.requests.length === 2 &&
+        engine.state!.messages.some(message => message.role === 'tool' && (message.content ?? '').includes('zzz_nonsense')))
+}
+
+// ============================================================================
+console.log('\ntruncated answer continuation')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'text.delta', content: 'part one ' },
+            { type: 'finish', reason: 'length' },
+        ],
+        [
+            { type: 'start', requestId: 'req-2', model: 'test-model' },
+            { type: 'text.delta', content: 'part two' },
+            { type: 'finish', reason: 'stop' },
+        ],
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+
+    check('a length-capped answer is not treated as complete', outcome.status === 'COMPLETED')
+    check('it takes a second model call', llm.requests.length === 2)
+    check('a nudge message carries the continuation',
+        engine.state!.messages.some(message => message.role === 'user' && (message as any).name === '__nudge__'))
+    check('both parts are in the transcript',
+        engine.state!.messages.some(message => message.role === 'assistant' && message.content === 'part one '))
+}
+
+// ============================================================================
+console.log('\nlost append response')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    state.loseNextAppendResponse = true
+    const llm = new ScriptedLlm([textScript('once')])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const events = eventsOf(state)
+
+    check('a lost response does not fail the run', outcome.status === 'COMPLETED', outcome)
+    check('the batch is not written twice',
+        events.filter(event => event.type === 'text.delta').length === 1, typesOf(events))
+    check('seq stays contiguous after the replay',
+        events.every((event, index) => event.seq === index + 1))
+}
+
+// ============================================================================
+console.log('\ncancel and lease loss')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([textScript('never')])
+    const engine = engineFor(state, llm)
+    await engine.cancel()
+    const outcome = await start(state, engine)
+
+    check('cancelling before the first turn ends the run as CANCELLED',
+        outcome.status === 'CANCELLED' && outcome.reason === 'cancelled', outcome)
+    check('the cancellation is durable and finalized',
+        typesOf(eventsOf(state)).includes('run.cancelled') && state.runs.get('run-1')!.finalized)
+}
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([textScript('never')])
+    const engine = engineFor(state, llm)
+    const claim = await state.claimRun('run-1', { hostId: 'host-a' })
+    state.stealLease('run-1')
+    const outcome = await engine.run(claim)
+
+    check('a stolen lease stops the old host without writing',
+        outcome.reason === 'lease_lost' && eventsOf(state).length === 0, outcome)
+}
+
+// ============================================================================
+console.log('\nstep budget')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope({ maxSteps: 1 }) })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'readPage', argumentsDelta: '{}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { ok: true } }],
+    }, 'result-1')
+    const parked = await engine.resume([input])
+    const budgetEvent = eventsOf(state)
+        .filter(event => event.type === 'run.suspended')
+        .map(event => (event as any).reason)
+
+    check('exhausting maxSteps parks for a budget grant', parked.status === 'SUSPENDED', parked)
+    check('the budget suspension is explicit', budgetEvent.includes('budget'), budgetEvent)
+
+    const grant = await state.appendInput('run-1', { kind: 'budget_decision', granted: true }, 'budget-1')
+    const completed = await engine.resume([grant])
+    check('a budget grant resumes the run', completed.status === 'COMPLETED', completed)
+}
+
+// ============================================================================
+console.log('\ncheckpoint validity')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([textScript('x')])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const run = state.runs.get('run-1')!
+    check('checkpoint seq never exceeds the durable event tail', (run.checkpoint?.seq ?? 0) <= run.lastSeq)
+    check('a terminal checkpoint exists just before the terminal event',
+        !!run.checkpoint && run.checkpoint.seq === run.lastSeq - 1)
+    check('the checkpoint records where this run output starts',
+        (run.checkpoint!.state as any).inputMessageCount === 2)
+    check('the in-memory API rejects a stale fence',
+        await state.heartbeat('run-1', { runId: 'run-1', hostId: 'other', fencingToken: 1 })
+            .then(() => false)
+            .catch(() => true))
+}
+
+// ============================================================================
+console.log('\nnative run-state tools')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'call-todos', name: 'update_todos',
+                argumentsDelta: JSON.stringify({ items: [
+                    { title: 'read', status: 'completed' },
+                    { title: 'write', status: 'running' },
+                ] }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const events = eventsOf(state)
+    const todoEvent = events.find(event => event.type === 'todo.updated') as any
+
+    check('run-state tools do not park the run', outcome.status === 'COMPLETED', outcome)
+    check('update_todos emits a whole-list snapshot',
+        !!todoEvent && todoEvent.items.length === 2 && todoEvent.items[1].status === 'in_progress', todoEvent)
+    check('the model gets a tool result in the same turn',
+        events.some(event => event.type === 'tool.completed' && (event as any).tool === 'update_todos'))
+    check('the state carries the normalized list', engine.state!.todos.length === 2)
+    check('the cross-session task index is synced',
+        (state.runs.get('run-1')!.todos as any[]).length === 2)
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'call-pad', name: 'update_scratchpad',
+                argumentsDelta: JSON.stringify({ mode: 'append', content: 'note-1' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    check('the scratchpad is writable and persisted in state',
+        engine.state!.scratchpad === 'note-1')
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const remembered: unknown[] = []
+    const memory = {
+        remember: async (input: any) => { remembered.push(input); return { memoryId: 'm1', ...input } },
+        recall: async () => ({ items: [{ memoryId: 'm1', content: 'likes tea' }] }),
+        forget: async () => undefined,
+    }
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'call-mem', name: 'remember',
+                argumentsDelta: JSON.stringify({ content: 'likes tea', type: 'preference' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('noted'),
+    ])
+    const engine = engineFor(state, llm, memory)
+    const outcome = await start(state, engine)
+    check('memory tools execute through the injected port without parking',
+        outcome.status === 'COMPLETED' && remembered.length === 1, { outcome, remembered })
+    check('the memory payload keeps content and type',
+        (remembered[0] as any)?.type === 'preference' && (remembered[0] as any)?.content === 'likes tea')
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const queries: string[] = []
+    const web = {
+        search: async (input: any) => { queries.push(input.query); return { count: 1, results: [{ title: 'T', url: 'https://e' }] } },
+        fetch: async (url: string) => ({ url, content: 'body' }),
+    }
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'call-web', name: 'web_search',
+                argumentsDelta: JSON.stringify({ query: 'kotion' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('searched'),
+    ])
+    const engine = engineFor(state, llm, undefined, web)
+    const outcome = await start(state, engine)
+    check('web_search executes through the egress port without parking',
+        outcome.status === 'COMPLETED' && queries[0] === 'kotion', { outcome, queries })
+}
+
+// ============================================================================
+console.log('\nplan mode')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ mode: 'plan', toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'plan-1', name: 'present_plan',
+                argumentsDelta: JSON.stringify({ plan: '1. read\n2. write' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('executing'),
+    ])
+    const engine = engineFor(state, llm)
+    const parked = await start(state, engine)
+    const events = eventsOf(state)
+
+    check('present_plan parks the run for approval',
+        parked.status === 'SUSPENDED' && parked.reason === 'parked', parked)
+    check('the plan is announced with its text',
+        events.some(event => event.type === 'plan.proposed' && (event as any).plan.includes('read')))
+    check('the suspension reason is plan_approval',
+        events.some(event => event.type === 'run.suspended' && (event as any).reason === 'plan_approval'))
+
+    const decision = await state.appendInput('run-1', {
+        kind: 'plan_decision', approved: true,
+    }, 'plan-ok')
+    const completed = await engine.resume([decision])
+    check('an approved plan resumes the run', completed.status === 'COMPLETED', completed)
+    check('the approval reaches the conversation as a tool result',
+        engine.state!.messages.some(message =>
+            message.role === 'tool' && message.name === 'present_plan'
+            && (message.content ?? '').includes('"approved":true')))
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ mode: 'plan', toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'write-1', name: 'editPage',
+                argumentsDelta: '{"pageId":"p1"}',
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('blocked'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const blocked = eventsOf(state).find(event =>
+        event.type === 'tool.completed' && !(event as any).ok) as any
+
+    check('a write tool is blocked before plan approval', outcome.status === 'COMPLETED', outcome)
+    check('the block is explicit and actionable',
+        !!blocked && String(blocked.error).includes('PLAN_MODE_BLOCKED'), blocked?.error)
+}
+
+// ============================================================================
+console.log('\ndelegation')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const spawned: string[] = []
+    const subAgents = {
+        spawn: async (input: any) => { spawned.push(input.task); return { subRunId: 'sub-1' } },
+        wait: async () => [{ subRunId: 'sub-1', status: 'COMPLETED', text: 'child done' }],
+    }
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'del-1', name: 'delegate',
+                argumentsDelta: JSON.stringify({ task: 'research X' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        [
+            { type: 'start', requestId: 'req-2', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'wait-1', name: 'wait_for_children',
+                argumentsDelta: '{}',
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm, undefined, undefined, subAgents)
+    const outcome = await start(state, engine)
+    const events = eventsOf(state)
+
+    check('delegate spawns a child and keeps the parent running', outcome.status === 'COMPLETED' && spawned[0] === 'research X')
+    check('sub.spawned carries the original call id',
+        events.some(event => event.type === 'sub.spawned' && (event as any).callId === 'del-1'))
+    check('wait_for_children delivers the result and closes the child',
+        events.some(event => event.type === 'sub.completed' && (event as any).subRunId === 'sub-1') &&
+        events.some(event => event.type === 'tool.completed' && (event as any).tool === 'wait_for_children'))
+    check('the child result reaches the conversation',
+        engine.state!.messages.some(message => message.role === 'tool' && (message.content ?? '').includes('child done')))
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({
+            teamRun: true,
+            toolCatalog: withTeamTools(withNativeTools(envelope().toolCatalog)),
+        }),
+    })
+    const calls: string[] = []
+    const team = {
+        call: async (_runId: string, tool: string) => {
+            calls.push(tool)
+            return { subRunId: 'team-sub-1', memberName: 'researcher' }
+        },
+    }
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'team-call', name: 'team_spawn',
+                argumentsDelta: JSON.stringify({ role: 'researcher', task: 'collect sources' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('delegated'),
+    ])
+    const engine = engineFor(state, llm, undefined, undefined, undefined, team)
+    const outcome = await start(state, engine)
+    check('team_spawn goes through the team port and keeps the run going',
+        outcome.status === 'COMPLETED' && calls[0] === 'team_spawn')
+    check('a spawned member run is announced on the parent stream',
+        eventsOf(state).some(event => event.type === 'sub.spawned' && (event as any).subRunId === 'team-sub-1'))
+    check('the member run is tracked for waiting',
+        engine.state!.delegations.some(item => item.subRunId === 'team-sub-1'))
+}
+
+// ============================================================================
+console.log('\nevent channel')
+// ============================================================================
+
+{
+    const channel = new AgentEventChannel(10)
+    channel.push({ seq: 1, type: 'run.created', runId: 'r', conversationId: 'c' } as any)
+    channel.push({ seq: 2, type: 'text.delta', content: 'a' } as any)
+    channel.push({ seq: 3, type: 'text.delta', content: 'b' } as any)
+    channel.close()
+
+    const seen: number[] = []
+    for await (const event of channel.iterate(1)) seen.push(event.seq)
+    check('a late subscriber replays after its cursor', JSON.stringify(seen) === JSON.stringify([2, 3]), seen)
+
+    const live = new AgentEventChannel(10)
+    const consumer = (async () => {
+        const events: number[] = []
+        for await (const event of live.iterate(0)) events.push(event.seq)
+        return events
+    })()
+    await Promise.resolve()
+    live.push({ seq: 1, type: 'run.created', runId: 'r', conversationId: 'c' } as any)
+    await Promise.resolve()
+    live.push({ seq: 2, type: 'text.delta', content: 'x' } as any)
+    live.close()
+    const liveSeen = await consumer
+    check('a live subscriber receives events pushed after it attached',
+        JSON.stringify(liveSeen) === JSON.stringify([1, 2]), liveSeen)
+
+    const fanout = new AgentEventChannel(10)
+    fanout.push({ seq: 1, type: 'text.delta', content: 'x' } as any)
+    const first: number[] = []
+    const second: number[] = []
+    const read = async (target: number[]) => {
+        for await (const event of fanout.iterate(0)) target.push(event.seq)
+    }
+    const one = read(first)
+    const two = read(second)
+    await Promise.resolve()
+    fanout.close()
+    await Promise.all([one, two])
+    check('two consumers each get the full replay', first.length === 1 && second.length === 1)
+}
+
+// ============================================================================
+console.log('\nprompt assembly')
+// ============================================================================
+
+{
+    const env = envelope()
+    const state = {
+        schemaVersion: 1,
+        messages: env.messages,
+        inputMessageCount: env.messages.length,
+        nextStep: 1,
+        maxSteps: 10,
+        assistantText: '',
+        scratchpad: '',
+        pendingToolCalls: [],
+        todos: [],
+        usage: { promptTokens: 0, completionTokens: 0, cachedPromptTokens: 0 },
+        planGateOpen: true,
+        delegations: [],
+        truncationContinues: 0,
+        todoNudges: 0,
+        appliedInputIds: [],
+    }
+    const messages = buildAgentPrompt({ envelope: env, state })
+    const systemContent = messages[0]?.content ?? ''
+    check('the agent prompt is message index 0', messages[0]?.role === 'system' &&
+        systemContent === buildAgentSystemPrompt(['readPage', 'editPage']))
+    check('the prompt only advertises tools this run actually has',
+        systemContent.startsWith(AGENT_SYSTEM_PROMPT_BASE[0]) &&
+        !systemContent.includes('web_search') &&
+        buildAgentSystemPrompt(['readPage', 'update_todos']).includes('update_todos'))
+    check('the projected history follows the system message unchanged',
+        messages.length === env.messages.length + 1 && messages[1].content === env.messages[0].content)
+
+    const plain = buildAgentPrompt({
+        envelope: { ...env, noTools: true, instruction: 'translate this' },
+        state,
+    })
+    check('a pure-text run uses the task instruction as its whole prompt',
+        plain.length === env.messages.length + 1 &&
+        plain[0].role === 'system' && plain[0].content === 'translate this')
+}
+
+console.log('\n' + pass + ' passed, ' + fail + ' failed')
+}
+
+main()
+    .then(() => {
+        process.exit(fail === 0 ? 0 : 1)
+    })
+    .catch(error => {
+        console.error(error)
+        process.exit(1)
+    })

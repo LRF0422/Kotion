@@ -84,41 +84,30 @@ make clean
 > 只打日志）——它不注册、不覆盖任何 Bean，用来暴露「agent body 没跳过 XSS 过滤」的部署问题
 > （见 `docs/agent-redesign.md` §15.1）。
 
-- **Run（一次执行单元）**：状态机 QUEUED→RUNNING⇄WAITING_TOOLS/SUSPENDED→COMPLETED|FAILED|CANCELLED；
-  supervisor 负责生命周期/租约/配额，loop（同步驱动、每 run 一线程）负责执行。
-- **断点恢复**：事件先落 Redis ZSET 再推流（Redis 失败时同步写 MySQL 冷层兜底，保证"先落盘"）；
-  MySQL `agent_run_event` 异步镜像 + `event.retention-days` 保留清理；`agent_run_checkpoint` 每轮推理前落快照，
-  hot/cold 取较新者；租约过期后 reconcile 从快照+事件日志重建 loop。
-- **记忆三层**：工作记忆（checkpoint 内 scratchpad + 工具）、会话记忆（`agent_thread` 摘要，
-  ThreadSummarizer 完成时异步生成）、长期记忆（`agent_long_memory`，页面/空间/用户分级 scope，
-  KeywordMemoryRetriever 打分，MemoryRetriever 接口预留 embedding）。
-- **子 agent**：`delegate` 工具 → 子 run（parent_run_id 关联、独立预算/事件日志；继承父系统提示/技能片段/记忆/采样参数，
-  受租户配额与 `run.max-children-per-run` 上限）；子 run 在独立执行器上自驱，前端 `SubRunWorker` 直接流式并执行其前端工具
-  （支持嵌套孙 run）；父日志只有 sub.spawned/sub.completed/sub.failed；取消递归级联。
-  **委派异步化（不阻塞主 agent）**：`delegate` 立即回执 `{status:"running", subRunId}`，父 loop 继续自己的步骤；
-  子 run 终态后结果以「后台通知」（user 消息，仅入模型上下文、不投影进规范会话日志）注入，或由
-  `wait_for_children{subRunIds?, timeoutSec?}` 显式等待并作为工具结果返回。父 loop 仅在真正需要等待时挂起
-  （status=SUSPENDED、suspendReason=`children`）：显式等待，或本轮回答写完但子 agent 结果未交付（挂起→注入→再推理）。
-  子 run 超时在每步边界检查；checkpoint 的 `delegations`/`pendingChildWaits` 支持崩溃后补偿等待。
-- **Plan 模式**：read-only 工具门禁 + `present_plan` 拦截 → plan.proposed + suspend(plan_approval)。
-- **持久目标（P0，V50）**：`agent_goal` / `agent_goal_run` / `agent_goal_event` +
-  `com.knowledge.agent.core.goal`：`GoalDispatcher` 每 5s 条件抢占 `active→dispatching`，
-  用 `supervisor.create` 起一个**只带后端工具**的 run（`host=server`，不依赖客户端）；
-  run 终态由调度器轮询验收（`run_completed` / `text`），未过退避重试，上限/超时/超 deadline → `blocked`。
-  **事件驱动**：`POST /api/agent/v1/goals/events` → source/type + `eventFilterJson` 匹配 →
-  `agent_goal_event` 收件箱 → 目标内顺序派发；事件失败只关事件、不退订。
-  API `/api/agent/v1/goals`，`agent.goal.enabled` 开关；goal run `cancelActive=false`，
-  绝不取消用户进行中的对话。详见 `docs/AGENT_GOALS.md`。
-- **常驻 Agent 团队（V51）**：`agent_team` / `agent_team_member` / `agent_team_event` /
-  `agent_team_run` / `agent_team_connector` + `com.knowledge.agent.core.team`。每用户一个团队；
-  `TeamDispatcher` 每 3s 在团队空闲时用 `supervisor.create/createChild` 起有限 run（主 Agent 根 run
-  投影到会话，成员 run 不投影）；团队工具 `team_spawn` / `team_publish` / `team_inbox` 通过
-  `agent_team_run` 按 runId 反查团队身份。**事件源由第三方插件实现**：宿主只存非敏感连接器配置
-  （`agent_team_connector`）并接收标准化事件（`POST /api/agent/v1/teams/{id}/events`，`X-Team-Token`）；
-  没有内置邮件/GitHub/IMAP 适配器，凭证不落服务端。详见 `docs/AGENT_TEAM.md`。
-- **API**：`/api/agent/v1/**`（EditorAgentController，SSE 事件协议 {seq,type,...}）；管理端
-  `/admin/ai/**` 用量聚合改读 `agent_run`；模型列表 `/api/v1/models` 不变；远程技能注册
-  `/api/v1/skills/*` 契约不变（RemoteSkillController）。
+- **Run（一次执行单元）**：状态机不变；**执行在客户端 `RunEngine`**（`packages/common/src/ai/host/engine`），
+  服务端 `DefaultRunSupervisor` 只做「建档 + 冻结 envelope + 查询 + 记录取消」，
+  **没有 loop、没有租约续期、没有 reconcile**。新 run 一律 `host=client`，由客户端 claim/执行/写事件。
+- **状态 API（V52）**：`agent_host_lease` / `agent_run_envelope` / `agent_run_input` /
+  `agent_run_event_batch` / `agent_run_terminal` / `agent_client`；端点
+  `/runs/{id}/claim|heartbeat|release|events|checkpoint|finalize|inputs|todos|state`。
+  事件由客户端编号、服务端用 `baseSeq` CAS 裁决；checkpoint 保留客户端 schema（含 `inputMessageCount`）。
+- **无状态 LLM 代理**：`POST /api/agent/v1/llm/stream`（SSE：start/text/reasoning/tool_call/usage/finish/error），
+  只负责 key、模型白名单、并发闸门、重试、计费；不碰 run/prompt/工具。
+- **断点恢复**：客户端事件写入 `agent_run_event`（batch 幂等），checkpoint 写 `agent_run_checkpoint`；
+  崩溃/换页后另一 host 通过 claim 拿 checkpoint + 未消费 inputs 继续。`agent_run_terminal` 保证 finalize 只投影一次。
+- **记忆三层**：工作记忆（checkpoint/工具）、会话记忆（`agent_thread` 摘要，ThreadSummarizer）、
+  长期记忆（`agent_long_memory`）——存储与读取 API 保留；执行工具已随 loop 删除，P3 在客户端恢复。
+- **子 agent / 委派**：服务端 `Delegator` 已删除；客户端引擎已恢复 `delegate` / `wait_for_children`
+  （子 run 由同一 host 驱动，父子关系仍用 `parent_run_id`，子 run 不投影进会话）。
+- **Plan 模式**：客户端引擎已恢复 `present_plan` + 批准前只读门禁
+  （`agent_run_input` 的 `plan_decision` 携带批准/拒绝）。
+- **持久目标（V50）**：`GoalDispatcher` 已删除；客户端每 20s 调 `POST /goals/tick`，
+  由 `GoalScheduler` 做一次有界的条件抢占/派发/结算（不跑 loop），run 由客户端认领执行。
+- **常驻 Agent 团队（V51）**：`TeamDispatcher` 已删除；客户端每 20s 调 `POST /teams/tick`，
+  由 `TeamScheduler` 做有界结算/唤醒。`team_spawn/publish/inbox` 走 `POST /teams/tools`，
+  按 runId 反查团队/成员后执行。
+- **API**：`/api/agent/v1/**` 只剩会话/run 状态/表单/账本/目标/团队/用量等状态端点 +
+  `/llm/stream`；SSE run 事件流（`RunStreamer`）已删除，客户端用本地事件 channel。
 - **DB 迁移 V7**（`script/migration/V7__agentcore.sql`）：agent_run / agent_run_event /
   agent_run_checkpoint / agent_long_memory / agent_thread。旧表保留数据不删。
 - **会话日志 + 投影（V26–V28）**：`agent_chat_session.model_messages_json` 是引擎维护的
@@ -137,13 +126,13 @@ make clean
 - **LLM Abstraction**: `LlmClient`/`LlmClientFactory`（OpenAI 兼容 provider，`agent.providers.*` 配置）；
   base-url/chat-path 归一化在 `llm/ChatEndpoint`（第三方厂家 base-url 已带 `/v1` 时不会拼出
   `/v1/v1/...` 而 404），模型别名/额外 header/404 排查见 `doc/LLM_PROVIDERS.md`；
-  AgentCore 的 `LlmGateway` 是唯一调用入口（同步驱动 + 流式工具调用累积）。
-- **Multi-agent**: `delegate` 工具创建子 run 并立即回执（异步后台执行，父 loop 继续自己的步骤）；
-  子 run 结果以后台通知注入，或由 `wait_for_children` 显式等待后聚合返回。
-- **Plan Mode**: mode=plan 时工具门禁只读；`present_plan` 由 loop 拦截为计划审批挂起；
-  `POST /runs/{id}/resume` 携带 {action: approve_plan, planDecision}。
-- **Session Persistence**: 事件溯源（Redis ZSET 热 + MySQL 冷）+ `agent_run_checkpoint` 快照；
-  不再使用旧 `agent_message`/`agent_task_event`（旧表保留备查）。
+  服务端 loop 已删除；`LlmGateway` 只被无状态代理复用并发闸门，模型调用由代理直接走
+  `LlmClientFactory`（流式，转发给客户端）。
+- **Multi-agent / Plan Mode**: 服务端实现已随 loop 删除；P3 在客户端 `RunEngine` 恢复
+  （子 run 仍用 `parent_run_id`，计划审批走 `agent_run_input` 的 `plan_decision`）。
+- **Session Persistence**: 客户端通过 `/runs/{id}/events` 写 `agent_run_event`
+  （`batchId` 幂等 + `baseSeq` CAS），checkpoint 写 `agent_run_checkpoint`；服务端不再写 Redis ZSET，
+  `DefaultRunEventLog` 只用于读取 lastSeq / 旧数据。
 - **业务报错国际化 + 业务码（knowledge-wiki）**: `WikiException(code, i18n key, 中文兜底)`，`getMessage()`
   按请求语言解析（`WikiMessages` + `i18n/messages*.properties`；前端 request 层注入 `Accept-Language`）。
   新增业务异常必须给 key + 中文兜底，不要再把文案直接写进 `newException("…")`（现有硬编码文案会缺少翻译）。

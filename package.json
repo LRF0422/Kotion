@@ -69,7 +69,8 @@
     "test:storage:electron": "pnpm --filter @kn/desktop test:storage:electron",
     "test:ssh": "node apps/desktop/src/main/ssh/ssh-pool.test.mjs && node apps/desktop/src/main/ssh/ssh.test.mjs && node apps/desktop/src/main/ssh/ssh-socks5.test.mjs && node apps/desktop/src/main/ssh/ssh-tunnel.test.mjs && node apps/desktop/scripts/prepare-ssh-deps.test.mjs",
     "test:plugin-dev:electron": "apps/desktop/node_modules/.bin/electron apps/desktop/src/main/plugin-dev/electron.smoke.mjs --no-sandbox",
-    "build:plugin-studio": "pnpm --filter @kn/plugin-plugin-studio build"
+    "build:plugin-studio": "pnpm --filter @kn/plugin-plugin-studio build",
+    "check:agent-host-only": "node scripts/check-agent-host-only.mjs"
   },
   "dependencies": {
     "@rollup/plugin-babel": "^6.0.4",
