@@ -172,6 +172,10 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
                    @Param("fencingToken") long fencingToken,
                    @Param("now") long now);
 
+    /** Record who executes a run. Written once at creation; no later update path. */
+    @Update("UPDATE agent_run SET host = #{host}, update_time = #{now} WHERE run_id = #{runId}")
+    int updateHost(@Param("runId") String runId, @Param("host") String host, @Param("now") long now);
+
     /**
      * Absorb a terminal event into the run row. The {@code status NOT IN (...) }
      * guard makes a duplicate terminal batch a no-op instead of a second
@@ -187,10 +191,6 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             "<if test='completionTokens != null'>, completion_tokens = #{completionTokens}</if>" +
             "<if test='cachedPromptTokens != null'>, cached_prompt_tokens = #{cachedPromptTokens}</if>" +
             " WHERE run_id = #{runId} AND status NOT IN ('COMPLETED','FAILED','CANCELLED')</script>")
-    /** Record who executes a run. Written once at creation; no later update path. */
-    @Update("UPDATE agent_run SET host = #{host}, update_time = #{now} WHERE run_id = #{runId}")
-    int updateHost(@Param("runId") String runId, @Param("host") String host, @Param("now") long now);
-
     int markTerminalIfActive(@Param("runId") String runId,
                              @Param("status") String status,
                              @Param("finishReason") String finishReason,
