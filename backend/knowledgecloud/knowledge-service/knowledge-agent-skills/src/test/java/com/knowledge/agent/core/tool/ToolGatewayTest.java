@@ -69,6 +69,36 @@ class ToolGatewayTest {
     }
 
     @Test
+    void teamOnlyToolsAreHiddenFromNonTeamRuns() throws Exception {
+        ToolSpec normal = ToolSpec.of("search", "search", new LinkedHashMap<String, Object>(),
+                ToolKind.FRONTEND, true, "client");
+        ToolSpec team = ToolSpec.of("team_spawn", "team", new LinkedHashMap<String, Object>(),
+                ToolKind.BACKEND, false, "builtin");
+        team.setTeamOnly(true);
+        ToolGateway gateway = new ToolGateway(
+                Collections.singletonList(new BackendTool() {
+                    @Override
+                    public ToolSpec spec() {
+                        return team;
+                    }
+
+                    @Override
+                    public Object execute(Map<String, Object> args, ToolContext context) {
+                        return null;
+                    }
+                }), new ObjectMapper(), null);
+
+        JsonNode normalRun = jsonMapper.readTree(
+                gateway.buildToolsJson(Collections.singletonList(normal), false));
+        JsonNode teamRun = jsonMapper.readTree(
+                gateway.buildToolsJson(Collections.singletonList(normal), true));
+
+        assertEquals(1, normalRun.size());
+        assertEquals("search", normalRun.path(0).path("function").path("name").asText());
+        assertEquals(2, teamRun.size());
+    }
+
+    @Test
     void executesBackendToolResolvedFromRemoteRegistry() {
         RemoteSkillRegistry registry = mock(RemoteSkillRegistry.class);
         RemoteSkillTool remoteTool = mock(RemoteSkillTool.class);

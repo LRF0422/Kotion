@@ -110,6 +110,11 @@ public class AgentLoop implements Runnable {
             return false;
         }
 
+        /** True when the run belongs to an agent team (team tools allowed). */
+        default boolean teamRun() {
+            return false;
+        }
+
         List<String> memoryLines();
 
         /** Derived low-sensitivity profile lines (optional; may be null). */
@@ -680,7 +685,8 @@ public class AgentLoop implements Runnable {
                 // budget compaction must respect, not just of the request.
                 String toolsJson = checkpoint.isNoTools()
                         ? null
-                        : toolGateway.buildToolsJson(new ArrayList<>(clientToolSpecs.values()));
+                        : toolGateway.buildToolsJson(new ArrayList<>(clientToolSpecs.values()),
+                                checkpoint.isTeamRun());
                 List<ChatMessage> messages = contextManager.assemble(checkpoint.getMessages(),
                         checkpoint.getModel(), run.getConversationId(), toolsJson);
                 int toolCount = clientToolSpecs.size() + toolGateway.backendSpecs().size();
@@ -986,6 +992,7 @@ public class AgentLoop implements Runnable {
         cp.setMemoryLines(memoryLines);
         // Internal persona override only (delegated children); the wire carries none.
         cp.setSystemPrompt(runInput != null ? runInput.systemPrompt() : null);
+        cp.setTeamRun(runInput != null && runInput.teamRun());
         // Pure-text mode (inline translate / polish / summarize, the AI block,
         // ...): do NOT inject an agent persona, which names document and
         // web-search tools this run cannot call. With no tool schemas

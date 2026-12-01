@@ -178,7 +178,9 @@ public class DefaultRunSupervisor {
             throw new IllegalArgumentException("conversationId is required");
         }
         quota.checkCreateAllowed(cmd.getUserId(), cmd.getTenantId());
-        cancelActiveByConversation(cmd.getConversationId(), cmd.getUserId(), cmd.getTenantId());
+        if (cmd.isCancelActive()) {
+            cancelActiveByConversation(cmd.getConversationId(), cmd.getUserId(), cmd.getTenantId());
+        }
         // Inject long-term memory and relevant owner-scoped skills before the
         // loop freezes the initial checkpoint. Retrieval failures fail open.
         cmd.setMemoryLines(memoryInjector.buildLines(cmd.getUserId(), cmd.getSpaceId(), cmd.getPageId()));
@@ -334,6 +336,7 @@ public class DefaultRunSupervisor {
         checkpoint.setMaxTokens(cmd.getMaxTokens());
         checkpoint.setNoTools(cmd.isNoTools());
         checkpoint.setPlanGateOpen(run.isPlanGateOpen());
+        checkpoint.setTeamRun(cmd.isTeamRun());
         checkpoint.setSkillFragments(cmd.getSkillFragments() != null
                 ? new ArrayList<>(cmd.getSkillFragments()) : new ArrayList<>());
         checkpoint.setSystemPrompt(cmd.getSystemPrompt());
@@ -943,6 +946,11 @@ public class DefaultRunSupervisor {
         @Override
         public boolean contextInHistory() {
             return cmd.isContextInHistory();
+        }
+
+        @Override
+        public boolean teamRun() {
+            return cmd.isTeamRun();
         }
 
         @Override

@@ -1,6 +1,7 @@
 package com.knowledge.agent.core.web;
 
 import com.knowledge.agent.core.memory.MemoryStore;
+import com.knowledge.agent.core.team.TeamService;
 import com.knowledge.agent.core.supervisor.CreateRunCommand;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
 import com.knowledge.agent.core.supervisor.ThreadStore;
@@ -43,7 +44,8 @@ class EditorAgentControllerSkillFragmentTest {
                 supervisor,
                 mock(ThreadStore.class),
                 mock(RunStreamer.class),
-                mock(MemoryStore.class));
+                mock(MemoryStore.class),
+                mock(TeamService.class));
 
         CreateRunRequest request = new CreateRunRequest();
         request.setConversationId("conv-1");
@@ -110,7 +112,8 @@ class EditorAgentControllerSkillFragmentTest {
                 supervisor,
                 mock(ThreadStore.class),
                 mock(RunStreamer.class),
-                mock(MemoryStore.class));
+                mock(MemoryStore.class),
+                mock(TeamService.class));
 
         CreateRunRequest request = new CreateRunRequest();
         request.setConversationId("conv-1");

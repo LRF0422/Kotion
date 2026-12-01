@@ -5,6 +5,16 @@
  * typed events with automatic reconnection from the last durable seq.
  */
 
+import type {
+    AgentTeamBootstrap,
+    AgentTeamConnectorInput,
+    AgentTeamConnectorView,
+    AgentTeamEventView,
+    AgentTeamIngestInput,
+    AgentTeamIngestResult,
+    AgentTeamTimeline,
+    AgentTeamView,
+} from './team'
 import {
     AgentTransportNotConfiguredError,
     getAgentTransport,
@@ -180,6 +190,88 @@ export class AgentClient {
         const apiBase = (this.options.apiBase ?? base.apiBase).replace(/\/+$/, '')
         this.resolvedTransport = { fetch: base.fetch, apiBase }
         return this.resolvedTransport
+    }
+
+    // ==================== resident team ====================
+
+    /** One resident team per user; creates it (and returns the token once) on first call. */
+    async ensureTeam(name?: string): Promise<AgentTeamBootstrap> {
+        const query = name && name.trim()
+            ? '?name=' + encodeURIComponent(name.trim())
+            : ''
+        return await this.request<AgentTeamBootstrap>('/teams' + query)
+    }
+
+    async getTeam(teamId: string): Promise<AgentTeamView> {
+        return await this.request<AgentTeamView>('/teams/' + encodeURIComponent(teamId))
+    }
+
+    async getTeamTimeline(teamId: string, sinceId = 0, limit = 100): Promise<AgentTeamTimeline> {
+        const query = new URLSearchParams({ sinceId: String(sinceId), limit: String(limit) })
+        return await this.request<AgentTeamTimeline>(
+            '/teams/' + encodeURIComponent(teamId) + '/timeline?' + query.toString()
+        )
+    }
+
+    async pauseTeam(teamId: string): Promise<AgentTeamView> {
+        return await this.request<AgentTeamView>(
+            '/teams/' + encodeURIComponent(teamId) + '/pause',
+            { method: 'POST' }
+        )
+    }
+
+    async resumeTeam(teamId: string): Promise<AgentTeamView> {
+        return await this.request<AgentTeamView>(
+            '/teams/' + encodeURIComponent(teamId) + '/resume',
+            { method: 'POST' }
+        )
+    }
+
+    async rotateTeamToken(teamId: string): Promise<string> {
+        const result = await this.request<{ token: string }>(
+            '/teams/' + encodeURIComponent(teamId) + '/token/rotate',
+            { method: 'POST' }
+        )
+        return result.token
+    }
+
+    async getTeamConnectors(teamId: string): Promise<AgentTeamConnectorView[]> {
+        return await this.request<AgentTeamConnectorView[]>(
+            '/teams/' + encodeURIComponent(teamId) + '/connectors'
+        )
+    }
+
+    /** Called by a connector plugin; the host stores config, the plugin implements the source. */
+    async registerTeamConnector(
+        teamId: string,
+        input: AgentTeamConnectorInput
+    ): Promise<AgentTeamConnectorView> {
+        return await this.request<AgentTeamConnectorView>(
+            '/teams/' + encodeURIComponent(teamId) + '/connectors',
+            { method: 'POST', body: JSON.stringify(input) }
+        )
+    }
+
+    async setTeamConnectorEnabled(
+        teamId: string,
+        connectorKey: string,
+        enabled: boolean
+    ): Promise<AgentTeamConnectorView> {
+        return await this.request<AgentTeamConnectorView>(
+            '/teams/' + encodeURIComponent(teamId) + '/connectors/'
+                + encodeURIComponent(connectorKey) + '/' + (enabled ? 'enable' : 'disable'),
+            { method: 'POST' }
+        )
+    }
+
+    async ingestTeamEvent(
+        teamId: string,
+        input: AgentTeamIngestInput
+    ): Promise<AgentTeamIngestResult> {
+        return await this.request<AgentTeamIngestResult>(
+            '/teams/' + encodeURIComponent(teamId) + '/events',
+            { method: 'POST', body: JSON.stringify(input) }
+        )
     }
 
     // ==================== runs ====================

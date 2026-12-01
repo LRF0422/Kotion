@@ -266,6 +266,37 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 （`common/src/ai/tools/custom-agent-tools.ts`，core 注册）。详见 **[docs/CUSTOM_AGENTS.md](docs/CUSTOM_AGENTS.md)**；
 自测 `pnpm --filter @kn/common check:custom-agents`。
 
+## 持久目标（Goals，P0）
+
+目标是一等公民，run 是它的一次尝试：`agent_goal` / `agent_goal_run` / `agent_goal_event`（迁移 V50）+
+`com.knowledge.agent.core.goal`（`GoalDispatcher` / `GoalService` / `GoalEvaluator`）。
+触发方式：`once` / `cron` / `manual` / `event`；到点或事件命中后调度器条件抢占
+（`active→dispatching`），用 `DefaultRunSupervisor.create` 起一个**只带后端工具**的 run
+（`host=server`，不依赖客户端在线），run 终态后按 `run_completed` / `text` 判据验收 →
+`done` / 退避重试 / `blocked`。事件订阅由 `POST /api/agent/v1/goals/events` 投递：
+source/type 精确匹配 + `eventFilterJson` 子集匹配 + 每目标 `dedupeKey` 合并，
+目标内顺序派发，事件失败只关闭该事件、不退订。goal run 的 `cancelActive=false`，
+绝不取消用户正在进行的对话；会话已有 active run 时延后 30s 再派发。
+API `/api/agent/v1/goals`（创建/列表/详情/run/pause/resume/cancel），
+`agent.goal.enabled` 总开关。P0 不支持客户端工具、目标 UI 与推送。
+详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)** 与 **[docs/SUPER_AGENT_ROADMAP.md](docs/SUPER_AGENT_ROADMAP.md)**；
+自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+
+## 常驻 Agent 团队（Team）
+
+每用户一个常驻主 Agent（coordinator）+ 成员 + 团队事件总线：`agent_team` / `agent_team_member` /
+`agent_team_event` / `agent_team_run` / `agent_team_connector`（迁移 V51）+
+`com.knowledge.agent.core.team`。主 Agent 不是一个永不结束的 run：`TeamDispatcher` 每 3s 检查，
+有事件且主 Agent 空闲才起一个有限 run；主 Agent 用 `team_spawn` 拉起成员、`team_publish` 收结果，
+成员完成后以 `agent.run.completed` 事件回到总线并再次唤醒主 Agent。
+**事件源由第三方插件实现**（邮件/GitHub/Webhook…），宿主只存非敏感连接器配置
+（`agent_team_connector`）并接收标准化事件（`POST /api/agent/v1/teams/{id}/events`，
+`X-Team-Token`）；凭证留在插件本地（safeStorage），宿主没有内置邮件/GitHub 适配器。
+UI 沿用现有聊天（`/ai` + dock）：每个新会话创建 run 时由 `TeamService.prepareRootRun`
+绑定主 Agent（`teamRun=true` + coordinator binding），**没有独立团队页**；连接器配置由插件
+自己的设置页/安装流程完成。详见 **[docs/AGENT_TEAM.md](docs/AGENT_TEAM.md)**；
+后端自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Team*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+
 ## Responsive / 响应式规范
 
 本仓库使用统一的**三层设备体系**（mobile `<768` / tablet `768–1023` / desktop `≥1024`）。

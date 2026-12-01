@@ -26,6 +26,9 @@ public class ToolSpec {
     /** builtin | skill | client */
     private String source = "builtin";
 
+    /** Team-only tools are hidden from runs that are not bound to a team. */
+    private boolean teamOnly;
+
     public static ToolSpec of(String name, String description, Map<String, Object> inputSchema,
                               ToolKind kind, boolean readOnly, String source) {
         ToolSpec spec = new ToolSpec();

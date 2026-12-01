@@ -69,13 +69,28 @@ public class ToolGateway {
      * client-declared (editor) tools + backend specs.
      */
     public String buildToolsJson(List<ToolSpec> clientTools) {
+        return buildToolsJson(clientTools, false);
+    }
+
+    /**
+     * Build the tools array for one inference. {@code teamRun} controls whether
+     * team-only builtins (team_spawn/publish/inbox) are advertised: a normal
+     * chat must not see tools it cannot execute.
+     */
+    public String buildToolsJson(List<ToolSpec> clientTools, boolean teamRun) {
         List<Map<String, Object>> tools = new ArrayList<>();
         if (clientTools != null) {
             for (ToolSpec spec : clientTools) {
+                if (spec.isTeamOnly() && !teamRun) {
+                    continue;
+                }
                 tools.add(toOpenAiTool(spec));
             }
         }
         for (ToolSpec spec : backendSpecs()) {
+            if (spec.isTeamOnly() && !teamRun) {
+                continue;
+            }
             tools.add(toOpenAiTool(spec));
         }
         if (tools.isEmpty()) {

@@ -38,6 +38,15 @@ final class Schemas {
         return prop;
     }
 
+    /** Free-form JSON object (payload bags, structured results). */
+    static Map<String, Object> freeObject(String description) {
+        Map<String, Object> prop = new LinkedHashMap<>();
+        prop.put("type", "object");
+        prop.put("additionalProperties", true);
+        prop.put("description", description);
+        return prop;
+    }
+
     /** Array-of-string property (e.g. a tool-name subset). */
     static Map<String, Object> strArray(String description) {
         Map<String, Object> items = new LinkedHashMap<>();

@@ -105,4 +105,15 @@ public class CreateRunCommand {
     private String spaceId;
 
     private String pageId;
+
+    /**
+     * Whether creating this run cancels other active runs in the same
+     * conversation (default true — a new user turn supersedes the old one).
+     * Goal-dispatched runs set false: a scheduled goal firing must never kill
+     * the user's in-flight chat.
+     */
+    private boolean cancelActive = true;
+
+    /** Team runs may see team-only backend tools (team_spawn/publish/inbox). */
+    private boolean teamRun;
 }

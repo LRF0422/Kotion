@@ -177,6 +177,42 @@ agent:
     # Max session rows processed per boot (0 = skip the pass).
     backfill-limit: 500
     backfill-batch-size: 50
+  # Durable goals (docs/SUPER_AGENT_ROADMAP.md). P0 is server-hosted only:
+  # a goal run gets the backend tools (web/memory/delegate) and no client
+  # catalog, so it survives a closed window. Requires migration V50.
+  goal:
+    enabled: true
+    sweep-ms: 5000
+    batch-size: 20
+    max-active-per-user: 20
+    default-max-attempts: 3
+    default-max-steps: 100
+    suspend-timeout-seconds: 600
+    stale-claim-seconds: 180
+    # Empty = use the goal's model (or agent.default-model).
+    judge-model: ""
+    judge-max-tokens: 400
+    retry-backoff-seconds: 30
+    initial-delay-seconds: 5
+    # Event-driven goals: inbox + fan-out limits.
+    max-pending-events-per-goal: 50
+    max-event-payload-chars: 16000
+    max-event-fanout-goals: 50
+  # Resident agent team (one per user). Requires migration V51.
+  team:
+    enabled: true
+    sweep-ms: 3000
+    batch-size: 20
+    max-events-per-run: 10
+    max-members: 50
+    max-event-attempts: 5
+    event-retry-backoff-seconds: 15
+    max-event-payload-chars: 32000
+    coordinator-max-steps: 60
+    member-max-steps: 50
+    suspend-timeout-seconds: 600
+    stale-claim-seconds: 120
+    max-pending-events: 500
   skill:
     web-search:
       enabled: true

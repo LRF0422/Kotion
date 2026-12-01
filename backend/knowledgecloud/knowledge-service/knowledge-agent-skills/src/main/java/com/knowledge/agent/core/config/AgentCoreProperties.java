@@ -87,6 +87,8 @@ public class AgentCoreProperties {
     private Profile profile = new Profile();
     private SessionTasks sessionTasks = new SessionTasks();
     private BgTask bgTask = new BgTask();
+    private Goal goal = new Goal();
+    private Team team = new Team();
 
     /** Run loop / task lifecycle settings. */
     @Data
@@ -466,5 +468,89 @@ public class AgentCoreProperties {
         private int maxListLimit = 200;
         /** Rows examined per sweep tick (bounds one scheduler run). */
         private int sweepLimit = 100;
+    }
+
+    /**
+     * Resident agent team (one per user): the coordinator identity, its
+     * members, and the event bus that wakes them. See
+     * {@code docs/AGENT_TEAM.md}. Off by default until V51 is applied.
+     */
+    @Data
+    public static class Team {
+        private boolean enabled = false;
+        /** Dispatcher tick. */
+        private long sweepMs = 3000;
+        /** Teams examined per tick. */
+        private int batchSize = 20;
+        /** Events delivered in one coordinator/member wake-up. */
+        private int maxEventsPerRun = 10;
+        /** Members allowed per team (coordinator included). */
+        private int maxMembers = 50;
+        /** Delivery attempts per event before it is marked failed. */
+        private int maxEventAttempts = 5;
+        /** Retry backoff base: attempt N waits N * base seconds. */
+        private long eventRetryBackoffSeconds = 15;
+        /** Max characters of one inbound event payload. */
+        private int maxEventPayloadChars = 32000;
+        /** Step budget for a coordinator run. */
+        private int coordinatorMaxSteps = 60;
+        /** Step budget for a member run. */
+        private int memberMaxSteps = 50;
+        /** A member/coordinator run suspended longer than this is cancelled and settled. */
+        private long suspendTimeoutSeconds = 600;
+        /** Stale dispatching claim reclaim window. */
+        private long staleClaimSeconds = 120;
+        /** Pending events kept per team before ingestion is rejected (0 = unlimited). */
+        private int maxPendingEvents = 500;
+    }
+
+    /**
+     * Durable goals (server-scheduled autonomous runs).
+     *
+     * <p>See {@code docs/SUPER_AGENT_ROADMAP.md}. P0 dispatches only
+     * {@code host=server} goals: the run gets backend tools (web/memory/
+     * delegate) and no client catalog, so it needs no open window. The switch
+     * exists so a deployment can ship code before applying V50.
+     */
+    @Data
+    public static class Goal {
+        /**
+         * Master switch for the dispatcher. Off by default: a deployment must
+         * apply V50 before turning it on, or every tick would query a missing
+         * table.
+         */
+        private boolean enabled = false;
+        /** Dispatcher tick. */
+        private long sweepMs = 5000;
+        /** Goals examined per tick (dispatch + settle each). */
+        private int batchSize = 20;
+        /** Non-terminal goals per user (0 = unlimited). */
+        private int maxActivePerUser = 20;
+        /** Default attempts per trigger when the request omits it. */
+        private int defaultMaxAttempts = 3;
+        /** Default step budget for a goal run. */
+        private int defaultMaxSteps = 100;
+        /** A run suspended longer than this is treated as blocked (needs a human). */
+        private long suspendTimeoutSeconds = 600;
+        /** A dispatcher/settler claim older than this is reclaimed after a crash. */
+        private long staleClaimSeconds = 180;
+        /** Judge model for {@code text} criteria; empty = the goal/run model. */
+        private String judgeModel = "";
+        /** Max output tokens for one judge call. */
+        private int judgeMaxTokens = 400;
+        /** Retry backoff base: attempt N waits N * base seconds. */
+        private long retryBackoffSeconds = 30;
+        /** Delay before the first run when the caller does not set nextRunAt. */
+        private long initialDelaySeconds = 5;
+        /** Max characters accepted for one goal's objective. */
+        private int maxObjectiveChars = 8000;
+        /** Max characters accepted for criteria JSON. */
+        private int maxCriteriaChars = 8000;
+        /** Pending events kept per goal before new ones are rejected (0 = unlimited). */
+        private int maxPendingEventsPerGoal = 50;
+        /** Max characters of one event payload (it goes into the prompt). */
+        private int maxEventPayloadChars = 16000;
+        /** Max goals one ingested event may fan out to (bounds one HTTP call). */
+        private int maxEventFanoutGoals = 50;
     }
 }

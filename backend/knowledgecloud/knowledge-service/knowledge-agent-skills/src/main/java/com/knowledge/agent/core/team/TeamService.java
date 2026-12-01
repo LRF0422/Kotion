@@ -1,0 +1,761 @@
+package com.knowledge.agent.core.team;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.knowledge.agent.api.dto.ChatMessage;
+import com.knowledge.agent.core.config.AgentCoreProperties;
+import com.knowledge.agent.core.entity.AgentChatSessionEntity;
+import com.knowledge.agent.core.entity.AgentTeamConnectorEntity;
+import com.knowledge.agent.core.entity.AgentTeamEntity;
+import com.knowledge.agent.core.entity.AgentTeamEventEntity;
+import com.knowledge.agent.core.entity.AgentTeamMemberEntity;
+import com.knowledge.agent.core.entity.AgentTeamRunEntity;
+import com.knowledge.agent.core.run.AgentRun;
+import com.knowledge.agent.core.run.RunStatus;
+import com.knowledge.agent.core.run.RunStore;
+import com.knowledge.agent.core.run.RunView;
+import com.knowledge.agent.core.session.ChatSessionStore;
+import com.knowledge.agent.core.supervisor.CreateRunCommand;
+import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
+import com.knowledge.agent.core.tool.ToolSpec;
+import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.LongSupplier;
+
+/**
+ * Resident team lifecycle: ensure one team per user, ingest events, create
+ * coordinator/member runs, and publish terminal outcomes back to the bus.
+ *
+ * <p>The team is the durable "always on" part; runs are finite workers. A run
+ * finds its team/member through {@code agent_team_run} by runId, so tools need
+ * no extra fields on the run or checkpoint.
+ */
+@Slf4j
+@Service
+public class TeamService {
+
+    private final TeamStore store;
+    private final ChatSessionStore sessions;
+    private final DefaultRunSupervisor supervisor;
+    private final RunStore runStore;
+    private final AgentCoreProperties properties;
+    private final ObjectMapper objectMapper;
+    private final LongSupplier clock;
+
+    @Autowired
+    public TeamService(TeamStore store, ChatSessionStore sessions,
+                       DefaultRunSupervisor supervisor, RunStore runStore,
+                       AgentCoreProperties properties, ObjectMapper objectMapper) {
+        this(store, sessions, supervisor, runStore, properties, objectMapper,
+                System::currentTimeMillis);
+    }
+
+    /** Test seam: deterministic clock. */
+    TeamService(TeamStore store, ChatSessionStore sessions, DefaultRunSupervisor supervisor,
+                RunStore runStore, AgentCoreProperties properties, ObjectMapper objectMapper,
+                LongSupplier clock) {
+        this.store = store;
+        this.sessions = sessions;
+        this.supervisor = supervisor;
+        this.runStore = runStore;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
+    }
+
+    @Data
+    public static class Bootstrap {
+        private AgentTeamEntity team;
+        private boolean created;
+        /** Raw ingest token — returned only when the team is first created. */
+        private String ingestToken;
+
+        public Bootstrap(AgentTeamEntity team, boolean created, String ingestToken) {
+            this.team = team;
+            this.created = created;
+            this.ingestToken = ingestToken;
+        }
+    }
+
+    @Data
+    public static class IngestResult {
+        private String eventId;
+        private boolean queued;
+
+        public IngestResult(String eventId, boolean queued) {
+            this.eventId = eventId;
+            this.queued = queued;
+        }
+    }
+
+    @Data
+    public static class EventInput {
+        private String source;
+        private String type;
+        private String key;
+        private String dedupeKey;
+        private Object payload;
+        /** Which plugin-provided connector produced this event (optional). */
+        private String connectorKey;
+    }
+
+    // ==================== team ====================
+
+    /** One resident team per user; first access creates it (and its token). */
+    public Bootstrap ensureTeam(Long tenantId, Long userId, String requestedName) {
+        return ensureTeam(tenantId, userId, requestedName, null);
+    }
+
+    /**
+     * As above, but binds the team's output conversation to the caller's
+     * conversation (a chat session). Every new chat is a conversation with the
+     * main agent, so event follow-ups land in the same session.
+     */
+    public Bootstrap ensureTeam(Long tenantId, Long userId, String requestedName,
+                                String conversationId) {
+        requireIdentity(tenantId, userId);
+        String requestedConversation = trim(conversationId);
+        AgentTeamEntity existing = store.get(tenantId, userId);
+        if (existing != null) {
+            if (requestedConversation != null
+                    && !requestedConversation.equals(existing.getConversationId())) {
+                store.updateConversation(existing.getTeamId(), requestedConversation,
+                        clock.getAsLong());
+                existing.setConversationId(requestedConversation);
+            }
+            return new Bootstrap(existing, false, null);
+        }
+        long now = clock.getAsLong();
+        String teamId = "t_" + UUID.randomUUID().toString().replace("-", "");
+        String coordinatorId = "m_" + UUID.randomUUID().toString().replace("-", "");
+        String targetConversation = requestedConversation != null
+                ? requestedConversation : "team_" + teamId;
+        String name = trim(requestedName);
+        if (name == null) {
+            name = "主 Agent";
+        }
+        if (requestedConversation == null) {
+            createTeamConversation(targetConversation, tenantId, userId, name, now);
+        }
+        String rawToken = TeamTokens.newToken();
+        AgentTeamEntity team = new AgentTeamEntity();
+        team.setTeamId(teamId);
+        team.setTenantId(tenantId);
+        team.setUserId(userId);
+        team.setName(name);
+        team.setConversationId(targetConversation);
+        team.setCoordinatorMemberId(coordinatorId);
+        team.setStatus(TeamStore.TEAM_ACTIVE);
+        team.setPaused(0);
+        team.setIngestTokenHash(TeamTokens.hash(rawToken));
+        team.setCreateTime(now);
+        team.setUpdateTime(now);
+        AgentTeamMemberEntity coordinator = new AgentTeamMemberEntity();
+        coordinator.setMemberId(coordinatorId);
+        coordinator.setTeamId(teamId);
+        coordinator.setTenantId(tenantId);
+        coordinator.setUserId(userId);
+        coordinator.setRole("coordinator");
+        coordinator.setName("主 Agent");
+        coordinator.setInstructions(TeamPrompts.coordinatorInstructions(team,
+                Collections.<AgentTeamMemberEntity>emptyList()));
+        coordinator.setStatus(TeamStore.MEMBER_ACTIVE);
+        coordinator.setCreateTime(now);
+        coordinator.setUpdateTime(now);
+        // Member first: a team row without its coordinator is unusable, while an
+        // orphan member row (team insert lost a race) is harmless.
+        store.createMember(coordinator);
+        try {
+            store.create(team);
+        } catch (Exception e) {
+            // Lost a race against another request: return the winner.
+            AgentTeamEntity winner = store.get(tenantId, userId);
+            if (winner != null) {
+                return new Bootstrap(winner, false, null);
+            }
+            throw e;
+        }
+        log.info("team created {} owner={}/{} conversation={}", teamId, tenantId, userId,
+                targetConversation);
+        return new Bootstrap(team, true, rawToken);
+    }
+
+    public AgentTeamEntity requireOwned(Long tenantId, Long userId, String teamId) {
+        requireIdentity(tenantId, userId);
+        AgentTeamEntity team = store.byId(teamId);
+        if (team == null || !tenantId.equals(team.getTenantId())
+                || !userId.equals(team.getUserId())) {
+            throw new TeamException("TEAM_NOT_FOUND", "团队不存在或无权限");
+        }
+        return team;
+    }
+
+    public TeamView view(AgentTeamEntity team) {
+        List<AgentTeamMemberEntity> members = store.members(team.getTeamId());
+        int running = 0;
+        for (AgentTeamRunEntity run : store.runs(team.getTeamId(), 100)) {
+            if (TeamStore.RUN_RUNNING.equals(run.getStatus())) {
+                running++;
+            }
+        }
+        return TeamView.of(team, members, store.countPending(team.getTeamId()), running);
+    }
+
+    public TeamView.Timeline timeline(AgentTeamEntity team, long sinceId, int limit) {
+        List<AgentTeamMemberEntity> members = store.members(team.getTeamId());
+        List<AgentTeamEventEntity> events = store.timeline(team.getTeamId(), sinceId, limit);
+        List<AgentTeamRunEntity> runs = store.runs(team.getTeamId(), 50);
+        return new TeamView.Timeline(view(team), members, events, runs);
+    }
+
+    public TeamView pause(Long tenantId, Long userId, String teamId) {
+        AgentTeamEntity team = requireOwned(tenantId, userId, teamId);
+        store.pause(tenantId, userId, teamId, clock.getAsLong());
+        return view(store.byId(team.getTeamId()));
+    }
+
+    public TeamView resume(Long tenantId, Long userId, String teamId) {
+        AgentTeamEntity team = requireOwned(tenantId, userId, teamId);
+        store.resume(tenantId, userId, teamId, clock.getAsLong());
+        return view(store.byId(team.getTeamId()));
+    }
+
+    /** Rotate the ingest token; the raw value is returned once. */
+    public String rotateIngestToken(Long tenantId, Long userId, String teamId) {
+        AgentTeamEntity team = requireOwned(tenantId, userId, teamId);
+        String raw = TeamTokens.newToken();
+        store.updateIngestToken(tenantId, userId, teamId, TeamTokens.hash(raw),
+                clock.getAsLong());
+        log.info("team {} ingest token rotated (owner {}/{})", teamId, tenantId, userId);
+        return raw;
+    }
+
+    public boolean verifyIngestToken(AgentTeamEntity team, String rawToken) {
+        return team != null && TeamTokens.verify(rawToken, team.getIngestTokenHash());
+    }
+
+    /** Webhook path: the team token is the only credential. */
+    public AgentTeamEntity requireByIngestToken(String teamId, String rawToken) {
+        AgentTeamEntity team = store.byId(teamId);
+        if (team == null || !verifyIngestToken(team, rawToken)) {
+            throw new TeamException("TEAM_UNAUTHORIZED", "团队 token 无效");
+        }
+        return team;
+    }
+
+    // ==================== members ====================
+
+    public AgentTeamMemberEntity ensureMember(AgentTeamEntity team, String role, String name) {
+        String normalizedRole = TeamPrompts.normalizeRole(role);
+        String resolvedName = trim(name);
+        if (resolvedName == null) {
+            resolvedName = normalizedRole;
+        }
+        AgentTeamMemberEntity existing = store.memberByName(team.getTeamId(), resolvedName);
+        if (existing != null) {
+            return existing;
+        }
+        int maxMembers = properties.getTeam().getMaxMembers();
+        if (maxMembers > 0 && store.members(team.getTeamId()).size() >= maxMembers) {
+            throw new TeamException("TEAM_MEMBER_LIMIT", "团队成员数量已达上限");
+        }
+        long now = clock.getAsLong();
+        AgentTeamMemberEntity member = new AgentTeamMemberEntity();
+        member.setMemberId("m_" + UUID.randomUUID().toString().replace("-", ""));
+        member.setTeamId(team.getTeamId());
+        member.setTenantId(team.getTenantId());
+        member.setUserId(team.getUserId());
+        member.setRole(normalizedRole);
+        member.setName(resolvedName);
+        member.setInstructions(TeamPrompts.memberInstructions(normalizedRole, resolvedName));
+        member.setStatus(TeamStore.MEMBER_ACTIVE);
+        member.setCreateTime(now);
+        member.setUpdateTime(now);
+        try {
+            store.createMember(member);
+            return member;
+        } catch (Exception e) {
+            AgentTeamMemberEntity winner = store.memberByName(team.getTeamId(), resolvedName);
+            if (winner != null) {
+                return winner;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Make one root run a main-agent run: bind it to the team's coordinator and
+     * expose the team tools. Called for every new conversation/run.
+     */
+    public AgentTeamEntity prepareRootRun(CreateRunCommand cmd) {
+        if (!properties.getTeam().isEnabled() || cmd == null || cmd.isNoTools()
+                || cmd.getTenantId() == null || cmd.getUserId() == null) {
+            return null;
+        }
+        String conversationId = trim(cmd.getConversationId());
+        if (conversationId == null) {
+            return null;
+        }
+        Bootstrap bootstrap = ensureTeam(cmd.getTenantId(), cmd.getUserId(), null,
+                conversationId);
+        AgentTeamEntity team = bootstrap.getTeam();
+        cmd.setTeamRun(true);
+        StringBuilder note = new StringBuilder();
+        note.append("你是常驻主 Agent（团队「").append(team.getName()).append("」）。");
+        note.append("可用 team_spawn / team_publish / team_inbox 协调成员；");
+        List<AgentTeamMemberEntity> members = store.members(team.getTeamId());
+        if (members.size() <= 1) {
+            note.append("需要子任务时用 team_spawn 创建成员。");
+        } else {
+            note.append("成员：");
+            boolean first = true;
+            for (AgentTeamMemberEntity member : members) {
+                if (member.getMemberId().equals(team.getCoordinatorMemberId())) {
+                    continue;
+                }
+                if (!first) {
+                    note.append("、");
+                }
+                note.append(member.getName()).append("(").append(member.getRole()).append(")");
+                first = false;
+            }
+            note.append("。成员结果会以团队事件回到你。");
+        }
+        String existing = cmd.getContextNote();
+        cmd.setContextNote(existing == null || existing.trim().isEmpty()
+                ? note.toString() : existing.trim() + "\n\n" + note);
+        return team;
+    }
+
+    /** Bind the run created for a chat/root turn to the team's coordinator. */
+    public void bindRootRun(AgentTeamEntity team, String runId) {
+        if (team == null || runId == null) {
+            return;
+        }
+        long now = clock.getAsLong();
+        AgentTeamRunEntity binding = new AgentTeamRunEntity();
+        binding.setTeamId(team.getTeamId());
+        binding.setMemberId(team.getCoordinatorMemberId());
+        binding.setRunId(runId);
+        binding.setStatus(TeamStore.RUN_RUNNING);
+        binding.setAnnounced(0);
+        binding.setCreateTime(now);
+        binding.setUpdateTime(now);
+        try {
+            store.bindRun(binding);
+        } catch (Exception e) {
+            log.warn("team {} chat run {} bind failed: {}", team.getTeamId(), runId,
+                    e.toString());
+            return;
+        }
+        AgentRun live = runStore.load(runId);
+        if (live != null && live.statusEnum().isTerminal()) {
+            onRunTerminal(binding, live);
+        }
+    }
+
+    // ==================== ingestion ====================
+
+    public IngestResult ingestExternal(AgentTeamEntity team, EventInput input) {
+        String source = requireField(input.getSource(), "source", 64);
+        String type = requireField(input.getType(), "type", 48);
+        String connectorKey = trim(input.getConnectorKey());
+        if (connectorKey != null) {
+            AgentTeamConnectorEntity connector = store.connector(team.getTeamId(), connectorKey);
+            if (connector == null) {
+                throw new TeamException("TEAM_CONNECTOR_NOT_FOUND", "连接器不存在：" + connectorKey);
+            }
+            if (connector.getEnabled() != null && connector.getEnabled() == 0) {
+                throw new TeamException("TEAM_CONNECTOR_DISABLED", "连接器已停用");
+            }
+        }
+        IngestResult result = addEvent(team, "external:" + source, "coordinator", type,
+                input.getPayload(), input.getKey(), input.getDedupeKey(), true);
+        store.touchConnector(team.getTeamId(), connectorKey, clock.getAsLong());
+        return result;
+    }
+
+    /** Tool path: a team run publishes to a teammate (or the coordinator). */
+    public IngestResult publishAgent(String runId, String to, String type, Object payload,
+                                     String key) {
+        AgentTeamRunEntity binding = store.runByRunId(runId);
+        if (binding == null) {
+            throw new TeamException("TEAM_RUN_NOT_FOUND", "当前 run 不属于任何团队");
+        }
+        AgentTeamEntity team = store.byId(binding.getTeamId());
+        if (team == null) {
+            throw new TeamException("TEAM_NOT_FOUND", "团队不存在");
+        }
+        AgentTeamMemberEntity from = store.member(binding.getMemberId());
+        if (from == null) {
+            throw new TeamException("TEAM_MEMBER_NOT_FOUND", "成员不存在");
+        }
+        String target = resolveTarget(team, to);
+        String eventType = trim(type);
+        if (eventType == null) {
+            eventType = "agent.note";
+        }
+        if (eventType.length() > 48) {
+            throw new TeamException("TEAM_EVENT_INVALID", "事件 type 过长");
+        }
+        return addEvent(team, from.getMemberId(), target, eventType, payload, key, null, true);
+    }
+
+    public IngestResult publishFromTool(String runId, String to, String type, Object payload,
+                                        String key) {
+        return publishAgent(runId, to, type, payload, key);
+    }
+
+    // ==================== runs ====================
+
+    /** Dispatcher wake-up: one batch of bus events for a member. */
+    public RunView startWake(AgentTeamEntity team, AgentTeamMemberEntity member,
+                             List<AgentTeamEventEntity> events, String parentRunId,
+                             int parentDepth) {
+        String roleBlock = TeamPrompts.isCoordinator(member)
+                ? TeamPrompts.coordinatorInstructions(team, store.members(team.getTeamId()))
+                : member.getInstructions();
+        String prompt = roleBlock + "\n\n" + TeamPrompts.wakePrompt(team, member, events);
+        return startRun(team, member, prompt, parentRunId, parentDepth, events, null);
+    }
+
+    /** Tool path: spawn a member for a self-contained task. */
+    public RunView startTask(AgentTeamEntity team, AgentTeamMemberEntity member, String task,
+                             String parentRunId, int parentDepth, Integer maxSteps) {
+        String roleBlock = member.getInstructions();
+        String prompt = roleBlock + "\n\n【主 Agent 委派的任务】\n\n" + task;
+        return startRun(team, member, prompt, parentRunId, parentDepth,
+                Collections.<AgentTeamEventEntity>emptyList(), maxSteps);
+    }
+
+    private RunView startRun(AgentTeamEntity team, AgentTeamMemberEntity member, String prompt,
+                             String parentRunId, int parentDepth,
+                             List<AgentTeamEventEntity> events, Integer maxStepsOverride) {
+        CreateRunCommand cmd = new CreateRunCommand();
+        cmd.setConversationId(team.getConversationId());
+        cmd.setUserId(team.getUserId());
+        cmd.setTenantId(team.getTenantId());
+        cmd.setMode("execute");
+        cmd.setMaxSteps(maxStepsOverride != null ? maxStepsOverride
+                : TeamPrompts.isCoordinator(member)
+                ? properties.getTeam().getCoordinatorMaxSteps()
+                : properties.getTeam().getMemberMaxSteps());
+        cmd.setMessages(new ArrayList<>(Collections.singletonList(
+                ChatMessage.builder().role("user").content(prompt).build())));
+        cmd.setTools(new ArrayList<ToolSpec>());
+        cmd.setSkillTools(new ArrayList<ToolSpec>());
+        cmd.setSkillFragments(new ArrayList<String>());
+        cmd.setSystemPrompt(member.getInstructions());
+        cmd.setContextNote("团队 " + team.getTeamId() + " / 成员 " + member.getName()
+                + "（" + member.getRole() + "）");
+        cmd.setCancelActive(false);
+        cmd.setTeamRun(true);
+
+        RunView view;
+        if (parentRunId == null) {
+            if (TeamPrompts.isCoordinator(member)) {
+                // Root run: projected into the team conversation so the user
+                // sees the coordinator's final answer in chat.
+                view = supervisor.create(cmd);
+            } else {
+                // Member runs are workspace work, not chat turns: createChild
+                // keeps them out of the conversation projection.
+                view = supervisor.createChild(cmd, null, Math.max(1, parentDepth));
+            }
+        } else {
+            view = supervisor.createChild(cmd, parentRunId, parentDepth);
+        }
+
+        long now = clock.getAsLong();
+        AgentTeamRunEntity run = new AgentTeamRunEntity();
+        run.setTeamId(team.getTeamId());
+        run.setMemberId(member.getMemberId());
+        run.setRunId(view.getRunId());
+        run.setTriggerEventId(events != null && !events.isEmpty()
+                ? events.get(0).getEventId() : null);
+        run.setParentRunId(parentRunId);
+        run.setStatus(TeamStore.RUN_RUNNING);
+        run.setAnnounced(0);
+        run.setCreateTime(now);
+        run.setUpdateTime(now);
+        try {
+            store.bindRun(run);
+        } catch (Exception e) {
+            log.warn("team {} run {} bind failed: {}", team.getTeamId(), view.getRunId(),
+                    e.toString());
+            supervisor.cancel(view.getRunId());
+            throw new TeamException("TEAM_RUN_BIND_FAILED", "绑定团队 run 失败");
+        }
+        if (events != null) {
+            for (AgentTeamEventEntity event : events) {
+                store.markProcessing(event.getEventId(), view.getRunId(), now);
+            }
+        }
+        // A very fast run may already be terminal before the binding landed.
+        AgentRun live = runStore.load(view.getRunId());
+        if (live != null && live.statusEnum().isTerminal()) {
+            onRunTerminal(run, live);
+        }
+        return view;
+    }
+
+    /** Publish a member's terminal outcome back to the coordinator. */
+    public void onRunTerminal(AgentTeamRunEntity binding, AgentRun run) {
+        if (binding == null || run == null) {
+            return;
+        }
+        long now = clock.getAsLong();
+        AgentTeamEntity team = store.byId(binding.getTeamId());
+        if (team == null) {
+            return;
+        }
+        RunStatus status = run.statusEnum();
+        boolean completed = status == RunStatus.COMPLETED;
+        String runStatus = completed ? TeamStore.RUN_COMPLETED
+                : status == RunStatus.CANCELLED ? TeamStore.RUN_CANCELLED : TeamStore.RUN_FAILED;
+        String summary = summarize(run);
+        store.finishRun(run.getRunId(), runStatus, summary, now);
+        store.finishEvents(run.getRunId(), completed ? TeamStore.EVENT_DONE : TeamStore.EVENT_FAILED,
+                completed ? null : summary, now);
+
+        if (team.getCoordinatorMemberId().equals(binding.getMemberId())) {
+            return; // the coordinator's final answer lives in the conversation
+        }
+        if (binding.getAnnounced() != null && binding.getAnnounced() != 0) {
+            return;
+        }
+        AgentTeamMemberEntity member = store.member(binding.getMemberId());
+        if (member == null) {
+            return;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("runId", run.getRunId());
+        payload.put("memberId", member.getMemberId());
+        payload.put("member", member.getName());
+        payload.put("role", member.getRole());
+        payload.put("status", runStatus);
+        payload.put("summary", summary);
+        if (!completed && run.getErrorMessage() != null) {
+            payload.put("error", run.getErrorMessage());
+        }
+        String type = completed ? "agent.run.completed" : "agent.run.failed";
+        addEvent(team, member.getMemberId(), "coordinator", type, payload,
+                null, "run:" + run.getRunId() + ":terminal", false);
+        store.markRunAnnounced(run.getRunId(), now);
+        log.info("team {} member {} run {} -> {} (event published)",
+                team.getTeamId(), member.getName(), run.getRunId(), runStatus);
+    }
+
+    /** A hung run is cancelled so its events can settle and the team can move on. */
+    public void cancelStalled(String runId) {
+        try {
+            supervisor.cancel(runId);
+        } catch (Exception e) {
+            log.warn("team run {} cancel failed: {}", runId, e.toString());
+        }
+    }
+
+    // ==================== connectors (plugin-provided) ====================
+
+    @Data
+    public static class ConnectorCommand {
+        private String connectorKey;
+        private String pluginKey;
+        private String name;
+        private Object config;
+    }
+
+    public List<TeamView.ConnectorView> connectors(AgentTeamEntity team) {
+        return TeamView.ConnectorView.of(store.connectors(team.getTeamId()));
+    }
+
+    /** A plugin registers/updates its source config. Secrets stay with the plugin. */
+    public TeamView.ConnectorView registerConnector(AgentTeamEntity team,
+                                                    ConnectorCommand cmd) {
+        if (cmd == null) {
+            throw new TeamException("TEAM_CONNECTOR_INVALID", "连接器配置不能为空");
+        }
+        String key = requireField(cmd.getConnectorKey(), "connectorKey", 64);
+        String pluginKey = requireField(cmd.getPluginKey(), "pluginKey", 128);
+        String name = trim(cmd.getName());
+        if (name == null) {
+            name = key;
+        }
+        if (name.length() > 128) {
+            name = name.substring(0, 128);
+        }
+        String configJson = toJson(cmd.getConfig());
+        if (configJson != null
+                && configJson.length() > properties.getTeam().getMaxEventPayloadChars()) {
+            throw new TeamException("TEAM_CONNECTOR_INVALID", "连接器配置过大");
+        }
+        long now = clock.getAsLong();
+        AgentTeamConnectorEntity connector = new AgentTeamConnectorEntity();
+        connector.setConnectorKey(key);
+        connector.setTeamId(team.getTeamId());
+        connector.setTenantId(team.getTenantId());
+        connector.setUserId(team.getUserId());
+        connector.setPluginKey(pluginKey);
+        connector.setName(name);
+        connector.setEnabled(1);
+        connector.setConfigJson(configJson);
+        connector.setCreateTime(now);
+        connector.setUpdateTime(now);
+        store.upsertConnector(connector);
+        AgentTeamConnectorEntity saved = store.connector(team.getTeamId(), key);
+        return TeamView.ConnectorView.of(saved != null ? saved : connector);
+    }
+
+    public TeamView.ConnectorView setConnectorEnabled(AgentTeamEntity team, String connectorKey,
+                                                      boolean enabled) {
+        long now = clock.getAsLong();
+        if (!store.setConnectorEnabled(team.getTeamId(), connectorKey, enabled, now)) {
+            throw new TeamException("TEAM_CONNECTOR_NOT_FOUND", "连接器不存在");
+        }
+        AgentTeamConnectorEntity saved = store.connector(team.getTeamId(), connectorKey);
+        if (saved == null) {
+            throw new TeamException("TEAM_CONNECTOR_NOT_FOUND", "连接器不存在");
+        }
+        return TeamView.ConnectorView.of(saved);
+    }
+
+    // ==================== internals ====================
+
+    private IngestResult addEvent(AgentTeamEntity team, String from, String to, String type,
+                                  Object payload, String key, String explicitDedupe,
+                                  boolean enforceBacklog) {
+        long now = clock.getAsLong();
+        String payloadJson = toJson(payload);
+        if (payloadJson != null
+                && payloadJson.length() > properties.getTeam().getMaxEventPayloadChars()) {
+            throw new TeamException("TEAM_EVENT_INVALID", "事件 payload 过大");
+        }
+        int maxPending = properties.getTeam().getMaxPendingEvents();
+        if (enforceBacklog && maxPending > 0 && store.countPending(team.getTeamId()) >= maxPending) {
+            throw new TeamException("TEAM_EVENT_BACKLOG", "团队事件队列已满，稍后再试");
+        }
+        String eventId = "ev_" + UUID.randomUUID().toString().replace("-", "");
+        String dedupeKey = explicitDedupe != null
+                ? TeamTokens.hash("k:" + explicitDedupe)
+                : (key != null && !key.trim().isEmpty()
+                ? TeamTokens.hash(from + "|" + to + "|" + type + "|" + key.trim())
+                : "id:" + eventId);
+        AgentTeamEventEntity existing = store.eventByDedupe(team.getTeamId(), dedupeKey);
+        if (existing != null) {
+            return new IngestResult(existing.getEventId(), false);
+        }
+        AgentTeamEventEntity event = new AgentTeamEventEntity();
+        event.setEventId(eventId);
+        event.setTeamId(team.getTeamId());
+        event.setTenantId(team.getTenantId());
+        event.setUserId(team.getUserId());
+        event.setFromMember(from);
+        event.setToMember(to);
+        event.setType(type);
+        event.setEventKey(trim(key));
+        event.setDedupeKey(dedupeKey);
+        event.setPayloadJson(payloadJson);
+        event.setStatus(TeamStore.EVENT_PENDING);
+        event.setAttempts(0);
+        event.setNextAttemptAt(0L);
+        event.setCreatedAt(now);
+        event.setUpdatedAt(now);
+        boolean queued = store.insertEvent(event);
+        return new IngestResult(eventId, queued);
+    }
+
+    private String resolveTarget(AgentTeamEntity team, String to) {
+        String value = trim(to);
+        if (value == null || "coordinator".equalsIgnoreCase(value)) {
+            // Stable role address, not a member id: external events and every
+            // agent can address the coordinator without knowing which row it is.
+            return "coordinator";
+        }
+        if ("*".equals(value) || "broadcast".equalsIgnoreCase(value)
+                || "all".equalsIgnoreCase(value)) {
+            return "*";
+        }
+        AgentTeamMemberEntity member = store.member(value);
+        if (member == null || !team.getTeamId().equals(member.getTeamId())) {
+            member = store.memberByName(team.getTeamId(), value);
+        }
+        if (member == null) {
+            throw new TeamException("TEAM_MEMBER_NOT_FOUND", "找不到成员：" + value);
+        }
+        return member.getMemberId();
+    }
+
+    private void createTeamConversation(String conversationId, Long tenantId, Long userId,
+                                        String name, long now) {
+        AgentChatSessionEntity session = new AgentChatSessionEntity();
+        session.setSessionId(conversationId);
+        session.setTenantId(tenantId);
+        session.setUserId(userId);
+        session.setTitle("Agent Team · " + name);
+        session.setMessageCount(0);
+        session.setCreateTime(now);
+        session.setUpdateTime(now);
+        try {
+            sessions.upsertMeta(session);
+        } catch (Exception e) {
+            log.warn("team conversation {} could not be created: {}", conversationId,
+                    e.toString());
+        }
+    }
+
+    private String summarize(AgentRun run) {
+        String summary = run.getAssistantText();
+        if (summary == null || summary.trim().isEmpty()) {
+            summary = run.getErrorMessage();
+        }
+        if (summary == null) {
+            summary = run.getStatus();
+        }
+        String trimmed = summary.trim();
+        return trimmed.length() <= 2000 ? trimmed : trimmed.substring(0, 2000) + "…";
+    }
+
+    private String toJson(Object payload) {
+        if (payload == null) {
+            return null;
+        }
+        if (payload instanceof String) {
+            String text = ((String) payload).trim();
+            return text.isEmpty() ? null : text;
+        }
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new TeamException("TEAM_EVENT_INVALID", "事件 payload 无法序列化");
+        }
+    }
+
+    private static String requireField(String value, String name, int max) {
+        String trimmed = trim(value);
+        if (trimmed == null) {
+            throw new TeamException("TEAM_EVENT_INVALID", name + " 必填");
+        }
+        if (trimmed.length() > max) {
+            throw new TeamException("TEAM_EVENT_INVALID", name + " 过长");
+        }
+        return trimmed;
+    }
+
+    private static String trim(String value) {
+        return value == null || value.trim().isEmpty() ? null : value.trim();
+    }
+
+    private static void requireIdentity(Long tenantId, Long userId) {
+        if (tenantId == null || userId == null) {
+            throw new TeamException("TEAM_IDENTITY_REQUIRED", "缺少租户或用户身份");
+        }
+    }
+}

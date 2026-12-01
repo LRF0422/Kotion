@@ -157,5 +157,8 @@ public class Checkpoint {
     /** Plan mode gate (false until plan approval in plan mode). */
     private boolean planGateOpen;
 
+    /** True when this run belongs to an agent team (team-only tools allowed). */
+    private boolean teamRun;
+
     private long createTime;
 }

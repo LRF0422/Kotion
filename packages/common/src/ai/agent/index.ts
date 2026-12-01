@@ -9,6 +9,18 @@
 
 export { AgentClient } from './client'
 export type { AgentClientOptions } from './client'
+export type {
+    AgentTeamBootstrap,
+    AgentTeamConnectorInput,
+    AgentTeamConnectorView,
+    AgentTeamEventView,
+    AgentTeamIngestInput,
+    AgentTeamIngestResult,
+    AgentTeamMemberView,
+    AgentTeamRunView,
+    AgentTeamTimeline,
+    AgentTeamView,
+} from './team'
 export {
     acquireAgentStreamSlot,
     agentStreamBudgetSnapshot,

@@ -101,6 +101,21 @@ make clean
   （status=SUSPENDED、suspendReason=`children`）：显式等待，或本轮回答写完但子 agent 结果未交付（挂起→注入→再推理）。
   子 run 超时在每步边界检查；checkpoint 的 `delegations`/`pendingChildWaits` 支持崩溃后补偿等待。
 - **Plan 模式**：read-only 工具门禁 + `present_plan` 拦截 → plan.proposed + suspend(plan_approval)。
+- **持久目标（P0，V50）**：`agent_goal` / `agent_goal_run` / `agent_goal_event` +
+  `com.knowledge.agent.core.goal`：`GoalDispatcher` 每 5s 条件抢占 `active→dispatching`，
+  用 `supervisor.create` 起一个**只带后端工具**的 run（`host=server`，不依赖客户端）；
+  run 终态由调度器轮询验收（`run_completed` / `text`），未过退避重试，上限/超时/超 deadline → `blocked`。
+  **事件驱动**：`POST /api/agent/v1/goals/events` → source/type + `eventFilterJson` 匹配 →
+  `agent_goal_event` 收件箱 → 目标内顺序派发；事件失败只关事件、不退订。
+  API `/api/agent/v1/goals`，`agent.goal.enabled` 开关；goal run `cancelActive=false`，
+  绝不取消用户进行中的对话。详见 `docs/AGENT_GOALS.md`。
+- **常驻 Agent 团队（V51）**：`agent_team` / `agent_team_member` / `agent_team_event` /
+  `agent_team_run` / `agent_team_connector` + `com.knowledge.agent.core.team`。每用户一个团队；
+  `TeamDispatcher` 每 3s 在团队空闲时用 `supervisor.create/createChild` 起有限 run（主 Agent 根 run
+  投影到会话，成员 run 不投影）；团队工具 `team_spawn` / `team_publish` / `team_inbox` 通过
+  `agent_team_run` 按 runId 反查团队身份。**事件源由第三方插件实现**：宿主只存非敏感连接器配置
+  （`agent_team_connector`）并接收标准化事件（`POST /api/agent/v1/teams/{id}/events`，`X-Team-Token`）；
+  没有内置邮件/GitHub/IMAP 适配器，凭证不落服务端。详见 `docs/AGENT_TEAM.md`。
 - **API**：`/api/agent/v1/**`（EditorAgentController，SSE 事件协议 {seq,type,...}）；管理端
   `/admin/ai/**` 用量聚合改读 `agent_run`；模型列表 `/api/v1/models` 不变；远程技能注册
   `/api/v1/skills/*` 契约不变（RemoteSkillController）。
