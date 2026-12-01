@@ -166,6 +166,34 @@ class SessionTranscriptProjectorTest {
     }
 
     @Test
+    void preparedSessionWithZeroAsOfSeqIsNotTreatedAsProjected() throws Exception {
+        // prepareHistory records asOfSeq=0 for the run it just opened. If that
+        // were read as "already projected", the finalize would skip the answer
+        // forever (and a stale hot run copy can report lastSeq=0 too).
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSourceRunId("run-1");
+        existing.setAsOfSeq(0L);
+        existing.setModelMessagesJson("[{\"role\":\"user\",\"content\":\"hi\"}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setInputMessageCount(1);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("answer-1").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        projector.onRunTerminal(run("run-1"));
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(2, model.size());
+        assertEquals("answer-1", model.get(1).path("m").path("content").asText());
+    }
+
+    @Test
     void terminalRunHandlesClientCheckpointWithoutSystemPrompt() throws Exception {
         // Client engine checkpoints (schemaVersion=1) do not store the system
         // prompt. Their boundary is inputMessageCount, not inputMessageCount-1;

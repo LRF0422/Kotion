@@ -234,7 +234,10 @@ public class SessionTranscriptProjector {
                     // Idempotent per run: the cancel path and a live loop's exit can
                     // both project the same terminal run. Provenance records whether
                     // this run's terminal write already landed.
-                    if (alreadyProjectedTerminal(existing, run)) {
+                    // A finalize payload is the host's explicit "project this
+                    // turn" request; the terminal row already makes finalize
+                    // once-only, so the legacy seq guard must not veto it.
+                    if (providedCheckpoint == null && alreadyProjectedTerminal(existing, run)) {
                         return;
                     }
                     State state = readState(existing != null ? existing.getModelMessagesJson() : null);
@@ -1117,6 +1120,10 @@ public class SessionTranscriptProjector {
         return existing != null
                 && run.getRunId().equals(existing.getSourceRunId())
                 && existing.getAsOfSeq() != null
+                // A freshly prepared session records asOfSeq=0 for this run;
+                // treating that as "already projected" skips the answer forever
+                // when the hot run copy also reports lastSeq=0.
+                && existing.getAsOfSeq() > 0
                 && existing.getAsOfSeq() >= run.getLastSeq();
     }
 

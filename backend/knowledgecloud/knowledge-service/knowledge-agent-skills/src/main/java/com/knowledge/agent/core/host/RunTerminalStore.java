@@ -182,6 +182,10 @@ public class RunTerminalStore {
         try {
             AgentRun run = runStore.load(entity.getRunId());
             if (run != null) {
+                // The hot copy may predate event appends (lastSeq=0). The row is
+                // authoritative for status/seq; projection idempotency uses both.
+                run.setStatus(entity.getStatus());
+                run.setLastSeq(HostRuns.lastSeqOf(entity));
                 return run;
             }
         } catch (Exception e) {
