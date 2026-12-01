@@ -47,6 +47,15 @@ public class AgentChatSessionEntity implements Serializable {
      */
     private String groupId;
 
+    /**
+     * Epoch millis when the user archived this conversation; NULL means active.
+     * Client-owned UI metadata (like {@link #groupId}): archiving hides the
+     * chat from the list without deleting the transcript, and is deliberately
+     * not reflected in {@link #updateTime} (that column orders the recency
+     * list; putting a chat away must not promote it when restored).
+     */
+    private Long archivedAt;
+
     /** JSON array of projected UI messages (engine-written display read model). */
     private String messagesJson;
 

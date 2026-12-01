@@ -19,6 +19,11 @@ export interface MergeSessionMeta {
      * needs its own tie-break for it — see {@link mergeSessionMeta}.
      */
     groupId?: string
+    /**
+     * Archive state, another metadata-only write that does not advance
+     * `updatedAt` — same tie-break requirement as `groupId`.
+     */
+    archivedAt?: number
 }
 
 /** The slice of group metadata the merge cares about. */
@@ -37,15 +42,28 @@ export function compareGroups(a: MergeGroupMeta, b: MergeGroupMeta): number {
 }
 
 /**
+ * Whether two copies agree on the CLIENT-OWNED, timestamp-neutral fields.
+ *
+ * These fields do not advance `updatedAt`, so "equal timestamps" alone is not
+ * proof that the two copies agree — and a hydrate must re-upload a local copy
+ * whose archive/group change never reached the server (offline, failed PUT).
+ */
+export function sameSessionClientFields(a: MergeSessionMeta, b: MergeSessionMeta): boolean {
+    return (a.groupId ?? '') === (b.groupId ?? '')
+        && (a.archivedAt ?? 0) === (b.archivedAt ?? 0)
+}
+
+/**
  * Union of remote and local SESSION metadata.
  *
  * The backend list is authoritative on recency, but the local copy still wins
  * two cases:
  *  - it is strictly newer (a metadata PUT that has not been observed yet);
- *  - the timestamps are EQUAL and the group assignment differs. A move never
- *    bumps `updatedAt`, so an equal-timestamp remote row would otherwise undo a
- *    move the client had just saved. This also covers "moved on this device,
- *    then reloaded before the server list refreshed".
+ *  - the timestamps are EQUAL and a client-owned, timestamp-neutral field
+ *    differs (`groupId`, `archivedAt`). Moving a chat into a folder and
+ *    archiving it are metadata-only writes that never bump `updatedAt`, so an
+ *    equal-timestamp remote row would otherwise undo an action the client had
+ *    just saved (and a reload before the server list refreshed would too).
  */
 export function mergeSessionMeta<T extends MergeSessionMeta>(remote: T[], local: T[]): T[] {
     const byId = new Map<string, T>()
@@ -62,10 +80,16 @@ export function mergeSessionMeta<T extends MergeSessionMeta>(remote: T[], local:
             byId.set(session.id, session)
             continue
         }
-        // Only an EXACT tie falls back to the group tie-break: a newer remote row
-        // (moved on another device) must keep its assignment.
-        if (localTime === remoteTime && (session.groupId ?? '') !== (existing.groupId ?? '')) {
-            byId.set(session.id, { ...existing, groupId: session.groupId })
+        // Only an EXACT tie falls back to the client-owned tie-breaks: a newer
+        // remote row (changed on another device) must keep its state.
+        if (localTime === remoteTime
+            && ((session.groupId ?? '') !== (existing.groupId ?? '')
+                || (session.archivedAt ?? 0) !== (existing.archivedAt ?? 0))) {
+            byId.set(session.id, {
+                ...existing,
+                groupId: session.groupId,
+                archivedAt: session.archivedAt,
+            })
         }
     }
     return [...byId.values()]

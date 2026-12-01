@@ -109,6 +109,8 @@ export const ExpandableChatDemo: React.FC<{
         closeTab,
         createSession,
         deleteSession,
+        archiveSession,
+        restoreSession,
         clearSessionMessages,
     } = useChatSessions({
         isSessionRunning: id => {
@@ -163,6 +165,8 @@ export const ExpandableChatDemo: React.FC<{
         handleSelectSession,
         handleCloseTab,
         handleDeleteSession,
+        handleArchiveSession,
+        handleRestoreSession,
     } = useSessionActions({
         activeSessionId,
         surface: 'dock',
@@ -172,6 +176,8 @@ export const ExpandableChatDemo: React.FC<{
         closeTab,
         createSession,
         deleteSession,
+        archiveSession,
+        restoreSession,
     })
 
     const anyRunning = openSessionIds.some(id => {
@@ -298,6 +304,8 @@ export const ExpandableChatDemo: React.FC<{
                     hasMessages={(messageCounts[activeSessionId] ?? 0) > 0}
                     onSwitch={handleSelectSession}
                     onDelete={handleDeleteSession}
+                    onArchive={handleArchiveSession}
+                    onRestore={handleRestoreSession}
                     onClear={handleClearChat}
                     queuedCount={queuedCount}
                 />

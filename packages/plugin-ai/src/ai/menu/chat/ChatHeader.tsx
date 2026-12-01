@@ -19,6 +19,10 @@ interface ChatHeaderProps {
     /** Activate a conversation from the history dropdown (opens its tab). */
     onSwitch: (id: string) => void
     onDelete: (id: string) => void
+    /** Hide a conversation under the archived section (nothing is deleted). */
+    onArchive: (id: string) => void
+    /** Bring an archived conversation back into the main list. */
+    onRestore: (id: string) => void
     onClear: () => void
     /**
      * How many conversations are waiting for a stream slot. The engine caps
@@ -57,6 +61,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     hasMessages,
     onSwitch,
     onDelete,
+    onArchive,
+    onRestore,
     onClear,
     queuedCount = 0,
 }) => {
@@ -83,6 +89,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                 onSwitch={onSwitch}
                 onNewSession={onNewTab}
                 onDelete={onDelete}
+                onArchive={onArchive}
+                onRestore={onRestore}
                 onClear={onClear}
                 onClose={() => chatContext?.toggleChat()}
                 tasksRefreshKey={tasksRefreshKey}

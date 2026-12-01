@@ -22,6 +22,10 @@ export interface ChatHeaderActionsProps {
     onSwitch: (id: string) => void
     onNewSession: () => void
     onDelete: (id: string) => void
+    /** Hide a conversation under the archived section (nothing is deleted). */
+    onArchive: (id: string) => void
+    /** Bring an archived conversation back into the main list. */
+    onRestore: (id: string) => void
     onClear: () => void
     /**
      * Collapse/close the chat. Omitted on a full-page surface, where there is
@@ -64,6 +68,8 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
     onSwitch,
     onNewSession,
     onDelete,
+    onArchive,
+    onRestore,
     onClear,
     onClose,
     showHistory = true,
@@ -112,6 +118,8 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
                             onSwitch={onSwitch}
                             onNewSession={onNewSession}
                             onDelete={onDelete}
+                            onArchive={onArchive}
+                            onRestore={onRestore}
                         />
                     )}
                     <Tooltip>

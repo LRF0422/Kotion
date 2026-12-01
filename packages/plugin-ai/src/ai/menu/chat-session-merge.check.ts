@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import {
     mergeGroupMeta,
     mergeSessionMeta,
+    sameSessionClientFields,
     type MergeGroupMeta,
     type MergeSessionMeta,
 } from './chat-session-merge'
@@ -19,7 +20,8 @@ const session = (
     id: string,
     updatedAt: number,
     groupId?: string,
-): MergeSessionMeta => ({ id, updatedAt, groupId })
+    archivedAt?: number,
+): MergeSessionMeta => ({ id, updatedAt, groupId, archivedAt })
 
 const group = (
     id: string,
@@ -49,6 +51,40 @@ assert.equal(ungroupedLocally.find(item => item.id === 'moved')?.groupId, undefi
 // 3. Local-only rows survive (offline-created session / group).
 const union = mergeSessionMeta([session('remote', 1)], [session('local', 2, 'g1')])
 assert.deepEqual(union.map(item => item.id).sort(), ['local', 'remote'])
+
+// 3b. Archiving is also a timestamp-neutral metadata write: on an exact tie the
+//     local archive (or restore) is the action the user just performed.
+assert.equal(
+    mergeSessionMeta([session('chat', 50)], [session('chat', 50, undefined, 99)])
+        .find(item => item.id === 'chat')?.archivedAt,
+    99,
+)
+assert.equal(
+    mergeSessionMeta([session('chat', 50, undefined, 99)], [session('chat', 50)])
+        .find(item => item.id === 'chat')?.archivedAt,
+    undefined,
+)
+// A NEWER remote row still wins, including its archive state.
+assert.equal(
+    mergeSessionMeta([session('chat', 60, undefined, 99)], [session('chat', 50)])
+        .find(item => item.id === 'chat')?.archivedAt,
+    99,
+)
+// Group and archive are independent client-owned fields on the same tie.
+const both = mergeSessionMeta(
+    [session('chat', 50, 'old', 10)],
+    [session('chat', 50, 'new', 20)],
+).find(item => item.id === 'chat')
+assert.equal(both?.groupId, 'new')
+assert.equal(both?.archivedAt, 20)
+
+// 3c. Client-owned fields drive whether a hydrate must re-upload: equal
+//     timestamps with a differing archive/group state means the local change
+//     never reached the server.
+assert.equal(sameSessionClientFields(session('a', 1, 'g1'), session('b', 2, 'g1')), true)
+assert.equal(sameSessionClientFields(session('a', 1, 'g1'), session('a', 1)), false)
+assert.equal(sameSessionClientFields(session('a', 1, undefined, 9), session('a', 1, undefined, 9)), true)
+assert.equal(sameSessionClientFields(session('a', 1, undefined, 9), session('a', 1)), false)
 
 // 4. Groups: remote order, local-only kept, newer local rename wins.
 const groups = mergeGroupMeta(

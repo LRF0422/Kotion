@@ -22,10 +22,13 @@ import java.util.List;
 public interface AgentChatSessionMapper extends BaseMapper<AgentChatSessionEntity> {
 
     @Select("SELECT id, session_id, tenant_id, user_id, title, target_page_json, bound_page_json, "
-            + "group_id, message_count, schema_version, source_run_id, as_of_seq, create_time, update_time "
+            + "group_id, archived_at, message_count, schema_version, source_run_id, as_of_seq, "
+            + "create_time, update_time "
             + "FROM agent_chat_session "
             + "WHERE tenant_id = #{tenantId} AND user_id = #{userId} "
-            + "ORDER BY update_time DESC, session_id ASC LIMIT #{limit}")
+            // Active sessions first: the index is limit-bounded, and a long
+            // archive must not push recent conversations out of it.
+            + "ORDER BY (archived_at IS NOT NULL) ASC, update_time DESC, session_id ASC LIMIT #{limit}")
     List<AgentChatSessionEntity> selectOwnedIndex(@Param("tenantId") Long tenantId,
                                                    @Param("userId") Long userId,
                                                    @Param("limit") int limit);
@@ -41,15 +44,19 @@ public interface AgentChatSessionMapper extends BaseMapper<AgentChatSessionEntit
      * bindings / update_time). Existing projected messages are preserved.
      */
     @Insert("INSERT INTO agent_chat_session (session_id, tenant_id, user_id, title, target_page_json, "
-            + "bound_page_json, group_id, messages_json, message_count, schema_version, source_run_id, as_of_seq, "
-            + "create_time, update_time) "
+            + "bound_page_json, group_id, archived_at, messages_json, message_count, schema_version, "
+            + "source_run_id, as_of_seq, create_time, update_time) "
             + "VALUES (#{sessionId}, #{tenantId}, #{userId}, #{title}, #{targetPageJson}, #{boundPageJson}, "
-            + "#{groupId}, #{messagesJson}, #{messageCount}, 1, #{sourceRunId}, 0, #{createTime}, #{updateTime}) "
+            + "#{groupId}, #{archivedAt}, #{messagesJson}, #{messageCount}, 1, #{sourceRunId}, 0, "
+            + "#{createTime}, #{updateTime}) "
             + "ON DUPLICATE KEY UPDATE "
             + "title = VALUES(title), "
             + "target_page_json = VALUES(target_page_json), "
             + "bound_page_json = VALUES(bound_page_json), "
             + "group_id = VALUES(group_id), "
+            // NULL restores: the client always sends the current archive state
+            // (same contract as group_id), so VALUES() is the intended value.
+            + "archived_at = VALUES(archived_at), "
             + "update_time = VALUES(update_time)")
     void upsertMeta(AgentChatSessionEntity entity);
 

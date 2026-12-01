@@ -23,6 +23,9 @@ public class ChatSessionView {
     /** Conversation group id; absent when the session is ungrouped. */
     private String groupId;
 
+    /** Epoch millis when archived; absent when the session is active. */
+    private Long archivedAt;
+
     private JsonNode messages;
 
     private int messageCount;
@@ -42,6 +45,7 @@ public class ChatSessionView {
         view.setTargetPage(read(mapper, entity.getTargetPageJson()));
         view.setBoundPage(read(mapper, entity.getBoundPageJson()));
         view.setGroupId(entity.getGroupId());
+        view.setArchivedAt(entity.getArchivedAt());
         view.setMessageCount(entity.getMessageCount() != null ? entity.getMessageCount() : 0);
         view.setCreatedAt(entity.getCreateTime());
         view.setUpdatedAt(entity.getUpdateTime());

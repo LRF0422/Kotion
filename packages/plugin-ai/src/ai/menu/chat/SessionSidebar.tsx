@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from '@kn/common'
 import {
+    Archive,
+    ArchiveRestore,
     AtSign,
     Check,
     ChevronRight,
@@ -35,10 +37,20 @@ import {
     cn,
 } from '@kn/ui'
 import type { ChatSessionGroup, ChatSessionMeta } from '../chat-sessions'
-import { loadCollapsedGroups, saveCollapsedGroups } from '../chat-sessions'
+import {
+    loadArchivedCollapsed,
+    loadCollapsedGroups,
+    saveArchivedCollapsed,
+    saveCollapsedGroups,
+} from '../chat-sessions'
 import type { ChatTabStatus } from './ChatTabs'
 import { ChatTabStatusLight } from './ChatTabs'
-import { partitionSessionsByGroup, sessionPageTitle } from './session-list'
+import {
+    isSessionArchived,
+    partitionSessionsByGroup,
+    sessionPageTitle,
+    splitArchivedSessions,
+} from './session-list'
 
 export interface SessionSidebarProps {
     /** Every known conversation, any order (the list sorts by recency itself). */
@@ -53,6 +65,10 @@ export interface SessionSidebarProps {
     onNewSessionInGroup: (groupId: string) => void
     /** Delete one conversation for good. */
     onDelete: (id: string) => void
+    /** Hide a conversation under the archived section (nothing is deleted). */
+    onArchive: (id: string) => void
+    /** Bring an archived conversation back into the main list. */
+    onRestore: (id: string) => void
     /** User-created conversation folders, already in display order. */
     groups: ChatSessionGroup[]
     /** Create a folder; returns its id (null when the name is blank / capped). */
@@ -92,17 +108,35 @@ const SessionRow: React.FC<{
     isActive: boolean
     status: ChatTabStatus
     groups: ChatSessionGroup[]
+    /** Rendered inside the archived section: dimmed, restore instead of archive. */
+    archived?: boolean
     onSelect: () => void
     onDelete: () => void
+    onArchive: () => void
+    onRestore: () => void
     onMove: (groupId: string | null) => void
     rowRef?: React.Ref<HTMLDivElement>
-}> = ({ session, isActive, status, groups, onSelect, onDelete, onMove, rowRef }) => {
+}> = ({
+    session,
+    isActive,
+    status,
+    groups,
+    archived = false,
+    onSelect,
+    onDelete,
+    onArchive,
+    onRestore,
+    onMove,
+    rowRef,
+}) => {
     const { t } = useTranslation()
     const title = session.title || t('ai.chat.newChat')
     const pageTitle = sessionPageTitle(session)
     const statusKey = STATUS_LABEL_KEY[status]
     const deleteLabel = t('ai.chat.deleteChat', { title })
     const moveLabel = t('ai.chat.sessions.groups.moveTo')
+    const archiveLabel = t('ai.chat.sessions.archiveChat', { title })
+    const restoreLabel = t('ai.chat.sessions.restoreChat', { title })
     // Row actions stay out of the way on a mouse, but a touch screen has no
     // hover: there they are always visible (max-md = the mobile sheet).
     const actionVisibility = cn(
@@ -122,6 +156,9 @@ const SessionRow: React.FC<{
                 isActive
                     ? 'bg-muted/80 text-foreground'
                     : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                // Archived rows stay readable but recede: they are history, not
+                // part of the working set.
+                archived && !isActive && 'opacity-70 hover:opacity-100',
             )}
         >
             {/* Active marker: a quiet accent rather than a heavier fill, so the
@@ -159,52 +196,70 @@ const SessionRow: React.FC<{
                 </span>
             </button>
             <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-                <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                        <button
-                            type="button"
-                            aria-label={moveLabel}
-                            title={moveLabel}
-                            className={actionClass}
-                        >
-                            <FolderInput className="h-3 w-3" />
-                        </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuLabel className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
-                            {moveLabel}
-                        </DropdownMenuLabel>
-                        <DropdownMenuItem
-                            disabled={!session.groupId}
-                            onSelect={() => onMove(null)}
-                            className="text-xs"
-                        >
-                            <X className="mr-1.5 h-3 w-3 opacity-60" />
-                            {t('ai.chat.sessions.groups.ungroup')}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        {groups.length === 0 ? (
-                            <div className="px-2 py-1.5 text-[11px] leading-4 text-muted-foreground/70">
-                                {t('ai.chat.sessions.groups.noGroups')}
-                            </div>
-                        ) : (
-                            groups.map(group => (
-                                <DropdownMenuItem
-                                    key={group.id}
-                                    onSelect={() => onMove(group.id)}
-                                    className="text-xs"
-                                >
-                                    {session.groupId === group.id ? (
-                                        <Check className="mr-1.5 h-3 w-3 shrink-0" />
-                                    ) : (
-                                        <FolderClosed className="mr-1.5 h-3 w-3 shrink-0 opacity-60" />
-                                    )}
-                                    <span className="min-w-0 flex-1 truncate">{group.name}</span>
-                                </DropdownMenuItem>
-                            ))
-                        )}
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                {/* Folder membership is a main-list concern: an archived row
+                    keeps its `groupId` untouched but is not moved from here. */}
+                {!archived && (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                            <button
+                                type="button"
+                                aria-label={moveLabel}
+                                title={moveLabel}
+                                className={actionClass}
+                            >
+                                <FolderInput className="h-3 w-3" />
+                            </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuLabel className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+                                {moveLabel}
+                            </DropdownMenuLabel>
+                            <DropdownMenuItem
+                                disabled={!session.groupId}
+                                onSelect={() => onMove(null)}
+                                className="text-xs"
+                            >
+                                <X className="mr-1.5 h-3 w-3 opacity-60" />
+                                {t('ai.chat.sessions.groups.ungroup')}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            {groups.length === 0 ? (
+                                <div className="px-2 py-1.5 text-[11px] leading-4 text-muted-foreground/70">
+                                    {t('ai.chat.sessions.groups.noGroups')}
+                                </div>
+                            ) : (
+                                groups.map(group => (
+                                    <DropdownMenuItem
+                                        key={group.id}
+                                        onSelect={() => onMove(group.id)}
+                                        className="text-xs"
+                                    >
+                                        {session.groupId === group.id ? (
+                                            <Check className="mr-1.5 h-3 w-3 shrink-0" />
+                                        ) : (
+                                            <FolderClosed className="mr-1.5 h-3 w-3 shrink-0 opacity-60" />
+                                        )}
+                                        <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                                    </DropdownMenuItem>
+                                ))
+                            )}
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
+                <button
+                    type="button"
+                    aria-label={archived ? restoreLabel : archiveLabel}
+                    title={archived ? restoreLabel : archiveLabel}
+                    onClick={(event) => {
+                        event.stopPropagation()
+                        event.preventDefault()
+                        if (archived) onRestore()
+                        else onArchive()
+                    }}
+                    className={actionClass}
+                >
+                    {archived ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+                </button>
                 <button
                     type="button"
                     aria-label={deleteLabel}
@@ -313,6 +368,10 @@ const GroupNameDialog: React.FC<{
  * the background / failed). Selecting a conversation focuses it; conversations
  * that were opened before stay mounted, so a background run keeps going.
  *
+ * Archived conversations are NOT in those lists: they sit in a foldable
+ * "Archived" section at the bottom (hidden by default), where they can be
+ * opened, restored or deleted. Archiving is a view state — nothing is lost.
+ *
  * It is intentionally the same component in two containers:
  *  - inline column on desktop/tablet (`w-[232px]`, see `KernelHomePage`);
  *  - the content of a left sheet on mobile, where a column would eat the chat.
@@ -325,6 +384,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
     onNewSession,
     onNewSessionInGroup,
     onDelete,
+    onArchive,
+    onRestore,
     groups,
     onCreateGroup,
     onRenameGroup,
@@ -335,12 +396,19 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
     className,
 }) => {
     const { t } = useTranslation()
+    // Archived conversations are listed separately: archiving takes a chat out
+    // of the main list (folders + recency buckets) without touching its data.
+    const { active: activeSessions, archived } = useMemo(
+        () => splitArchivedSessions(sessions),
+        [sessions],
+    )
     const { groups: folderSections, ungrouped } = useMemo(
-        () => partitionSessionsByGroup(sessions, groups),
-        [sessions, groups],
+        () => partitionSessionsByGroup(activeSessions, groups),
+        [activeSessions, groups],
     )
     const activeRowRef = useRef<HTMLDivElement | null>(null)
     const [collapsedGroups, setCollapsedGroups] = useState<string[]>(() => loadCollapsedGroups())
+    const [archivedCollapsed, setArchivedCollapsed] = useState<boolean>(() => loadArchivedCollapsed())
     const [dialog, setDialog] = useState<GroupDialogState | null>(null)
     const [deleteTarget, setDeleteTarget] = useState<ChatSessionGroup | null>(null)
 
@@ -365,6 +433,30 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
             return next
         })
     }, [activeGroupId])
+
+    // The focused conversation may be an ARCHIVED one (opened from the archived
+    // section, or restored/continued elsewhere): expand that section so the
+    // row it highlights is actually visible.
+    const activeIsArchived = useMemo(
+        () => {
+            const session = sessions.find(item => item.id === activeSessionId)
+            return session ? isSessionArchived(session) : false
+        },
+        [sessions, activeSessionId],
+    )
+    useEffect(() => {
+        if (!activeIsArchived || !archivedCollapsed) return
+        setArchivedCollapsed(false)
+        saveArchivedCollapsed(false)
+    }, [activeIsArchived, archivedCollapsed])
+
+    const toggleArchived = () => {
+        setArchivedCollapsed(prev => {
+            const next = !prev
+            saveArchivedCollapsed(next)
+            return next
+        })
+    }
 
     const toggleGroup = (id: string) => {
         setCollapsedGroups(prev => {
@@ -414,9 +506,9 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                     <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {t('ai.chat.sessions.title')}
                     </span>
-                    {sessions.length > 0 && (
+                    {activeSessions.length > 0 && (
                         <span className="shrink-0 rounded-full bg-muted px-1.5 text-[9px] font-medium leading-4 tabular-nums text-muted-foreground/70">
-                            {sessions.length}
+                            {activeSessions.length}
                         </span>
                     )}
                 </div>
@@ -577,6 +669,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                                                     groups={groups}
                                                     onSelect={() => handleSelect(session.id)}
                                                     onDelete={() => onDelete(session.id)}
+                                                    onArchive={() => onArchive(session.id)}
+                                                    onRestore={() => onRestore(session.id)}
                                                     onMove={(groupId) => onMoveSession(session.id, groupId)}
                                                 />
                                             ))
@@ -611,6 +705,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                                         groups={groups}
                                         onSelect={() => handleSelect(session.id)}
                                         onDelete={() => onDelete(session.id)}
+                                        onArchive={() => onArchive(session.id)}
+                                        onRestore={() => onRestore(session.id)}
                                         onMove={(groupId) => onMoveSession(session.id, groupId)}
                                     />
                                 ))}
@@ -618,7 +714,60 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                         </div>
                     ))}
 
-                    {ungrouped.length === 0 && groups.length === 0 && (
+                    {/* Archived conversations: out of the working list, never
+                        gone. The section is folded by default (a view
+                        preference, per device) and expands automatically when
+                        the focused conversation is an archived one. */}
+                    {archived.length > 0 && (
+                        <div className="mt-3 border-t border-border/40 pt-1">
+                            <button
+                                type="button"
+                                onClick={toggleArchived}
+                                aria-expanded={!archivedCollapsed}
+                                aria-label={t('ai.chat.sessions.archived')}
+                                title={t('ai.chat.sessions.archivedHint')}
+                                className="group/archived flex w-full items-center gap-1.5 rounded-lg px-1 py-1.5 text-left transition-colors hover:bg-muted/50"
+                            >
+                                <ChevronRight
+                                    className={cn(
+                                        'h-3 w-3 shrink-0 text-muted-foreground/60 transition-transform',
+                                        !archivedCollapsed && 'rotate-90',
+                                    )}
+                                />
+                                <Archive className="h-3.5 w-3.5 shrink-0 text-muted-foreground/80" />
+                                <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-foreground/80 transition-colors group-hover/archived:text-foreground">
+                                    {t('ai.chat.sessions.archived')}
+                                </span>
+                                <span className="shrink-0 rounded-full bg-muted px-1.5 text-[9px] font-medium leading-4 tabular-nums text-muted-foreground/70">
+                                    {archived.length}
+                                </span>
+                            </button>
+                            {!archivedCollapsed && (
+                                <div className="mt-0.5 flex flex-col gap-px">
+                                    {archived.map(session => (
+                                        <SessionRow
+                                            key={session.id}
+                                            rowRef={session.id === activeSessionId ? activeRowRef : undefined}
+                                            session={session}
+                                            isActive={session.id === activeSessionId}
+                                            status={runStatus[session.id] ?? 'idle'}
+                                            groups={groups}
+                                            archived
+                                            onSelect={() => handleSelect(session.id)}
+                                            onDelete={() => onDelete(session.id)}
+                                            onArchive={() => onArchive(session.id)}
+                                            onRestore={() => onRestore(session.id)}
+                                            // Folder membership is preserved but not
+                                            // editable from the archived section.
+                                            onMove={() => undefined}
+                                        />
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {ungrouped.length === 0 && groups.length === 0 && archived.length === 0 && (
                         <div className="px-2 py-6 text-center text-[11px] text-muted-foreground/70">
                             {t('ai.chat.sessions.empty')}
                         </div>

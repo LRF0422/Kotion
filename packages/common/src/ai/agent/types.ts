@@ -193,6 +193,12 @@ export interface AgentChatSession {
     boundPage?: unknown
     /** Conversation group id; absent when the session is ungrouped. */
     groupId?: string
+    /**
+     * Epoch millis when the user archived the conversation; absent when active.
+     * Archiving only hides the chat from the main list — the transcript and all
+     * metadata are kept and it can be restored at any time.
+     */
+    archivedAt?: number
     /** Present only on the detail endpoint, never on the index list. */
     messages?: unknown
     messageCount?: number
@@ -233,6 +239,12 @@ export interface SaveAgentChatSessionInput {
     boundPage?: unknown
     /** Conversation group id; `null` ungroups the session. */
     groupId?: string | null
+    /**
+     * Archive state: `null` restores the session, a timestamp archives it.
+     * The client always sends this field on a metadata write, mirroring
+     * `groupId`'s "null clears" contract.
+     */
+    archivedAt?: number | null
     createdAt?: number
     updatedAt?: number
 }

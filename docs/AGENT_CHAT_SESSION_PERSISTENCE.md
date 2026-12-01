@@ -90,6 +90,9 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 | DELETE | `/api/agent/v1/sessions/{id}/transcript` | 清空对话 |
 | DELETE | `/api/agent/v1/sessions/{id}` | 删除（幂等） |
 
+会话的**归档**（`archivedAt`）是 UI 元数据，走同一个 `PUT /sessions/{id}`：时间戳归档、`null` 恢复，
+不删除 transcript、不推进 `update_time`。详见 **[docs/AGENT_SESSION_ARCHIVE.md](AGENT_SESSION_ARCHIVE.md)**。
+
 ## 会话任务清单（todos）单独持久化
 
 任务清单（`update_todos`）在 transcript 里只是"某轮回复的附属数据"，且只有 run 到终态才落投影——

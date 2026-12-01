@@ -23,8 +23,9 @@ import {
     setActiveId,
     sortGroups,
 } from './chat-sessions'
-import { mergeGroupMeta, mergeSessionMeta } from './chat-session-merge'
+import { mergeGroupMeta, mergeSessionMeta, sameSessionClientFields } from './chat-session-merge'
 import { planOpenTab } from './chat/tab-eviction'
+import { isSessionArchived } from './chat/session-list'
 import {
     clearRemoteSession,
     deleteRemoteSession,
@@ -74,6 +75,14 @@ export interface UseChatSessionsResult {
     createSession: (boundPage?: ChatTargetPage, groupId?: string) => string
     /** Delete a conversation and close its tab. */
     deleteSession: (id: string) => void
+    /**
+     * Archive a conversation: hide it from the main list (and close its tab)
+     * without deleting anything. Its transcript/metadata stay, and it can be
+     * restored from the sidebar's archived section.
+     */
+    archiveSession: (id: string) => void
+    /** Restore an archived conversation and focus it (opening its tab). */
+    restoreSession: (id: string) => void
     /** Manually rename a session. */
     renameSession: (id: string, title: string) => void
     /** Auto-title / touch one session from its own transcript activity. */
@@ -108,6 +117,21 @@ function withoutGroup<T extends { groupId?: string }>(session: T): T {
 function createMeta(id: string, boundPage?: ChatTargetPage, groupId?: string): ChatSessionMeta {
     const now = Date.now()
     return { id, title: 'New chat', createdAt: now, updatedAt: now, boundPage, groupId }
+}
+
+/**
+ * Which conversation should be focused after a (re)load.
+ *
+ * Only an ACTIVE conversation can be the opening focus: an archived chat that
+ * the server reports as last-used (archived on another device) must not leave
+ * the user staring at a hidden conversation with an empty main list. When the
+ * current id is archived (or gone), the most recently updated active chat wins;
+ * an empty result means the caller should create a fresh conversation.
+ */
+function pickActiveSessionId(sessions: ChatSessionMeta[], current: string): string {
+    const active = sessions.filter(session => !isSessionArchived(session))
+    if (current && active.some(session => session.id === current)) return current
+    return active[0]?.id ?? ''
 }
 
 /**
@@ -146,17 +170,13 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     if (initial.current === null) {
         migrateLegacy()
         let index = loadIndex()
-        let activeId = getActiveId() || ''
-        if (!activeId || !index.some(s => s.id === activeId)) {
-            if (index.length > 0) {
-                activeId = index[0].id
-            } else {
-                activeId = generateSessionId()
-                index = [createMeta(activeId)]
-                saveIndex(index)
-            }
-            setActiveId(activeId)
+        let activeId = pickActiveSessionId(index, getActiveId() || '')
+        if (!activeId) {
+            activeId = generateSessionId()
+            index = [createMeta(activeId), ...index]
+            saveIndex(index)
         }
+        setActiveId(activeId)
         const tabs = loadOpenTabs().filter(id => index.some(s => s.id === id))
         if (!tabs.includes(activeId)) tabs.unshift(activeId)
         initial.current = { sessions: index, activeId, tabs }
@@ -256,11 +276,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
                 markSessionApiUnavailable()
             }
             const merged = mergeSessions(remote, loadIndex())
-            let nextActive = getActiveId() || ''
-            if (!nextActive || !merged.some(s => s.id === nextActive)) {
-                nextActive = merged[0]?.id || activeIdRef.current
-            }
-            if (!merged.some(s => s.id === nextActive)) {
+            let nextActive = pickActiveSessionId(merged, getActiveId() || '')
+            if (!nextActive) {
                 const fresh = createMeta(generateSessionId())
                 merged.push(fresh)
                 nextActive = fresh.id
@@ -281,7 +298,18 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             const remoteById = new Map(remote.map(s => [s.id, s]))
             for (const meta of merged) {
                 const known = remoteById.get(meta.id)
-                if (known && (meta.updatedAt || 0) <= (known.updatedAt || 0)) continue
+                if (known) {
+                    const remoteIsNewer = (meta.updatedAt || 0) < (known.updatedAt || 0)
+                    // Client-owned fields do not advance `updatedAt`, so an
+                    // equal-timestamp row can still be a local change that has
+                    // never reached the server (a failed PUT, an offline move or
+                    // archive). Compare them too — otherwise that change keeps
+                    // winning locally and never syncs.
+                    const sameClientFields = sameSessionClientFields(meta, known)
+                    if (remoteIsNewer || ((meta.updatedAt || 0) === (known.updatedAt || 0) && sameClientFields)) {
+                        continue
+                    }
+                }
                 void upsertRemoteSession(meta).catch(() => markSessionApiUnavailable())
             }
 
@@ -410,6 +438,40 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     }, [updateMeta])
 
     /**
+     * Hide one conversation under the sidebar's "Archived" section.
+     *
+     * Archiving is explicitly NOT a delete: only `archivedAt` is written, and
+     * the column is deliberately not part of `updatedAt`, so a later restore
+     * puts the chat back at its old place in the recency list instead of at the
+     * top. The tab is closed because an archived conversation is out of the
+     * working set; `closeTab` already moves focus to a neighbour (or starts a
+     * fresh chat when this was the last tab).
+     */
+    const archiveSession = useCallback((id: string) => {
+        if (!id) return
+        const target = sessionsRef.current.find(session => session.id === id)
+        if (!target || isSessionArchived(target)) return
+        updateMeta(id, session => ({ ...session, archivedAt: Date.now() }))
+        closeTab(id)
+    }, [closeTab, updateMeta])
+
+    /**
+     * Bring an archived conversation back into the main list and focus it.
+     * A chat that was archived while a tab was open (or opened from the
+     * archived section) must not end up with two tabs, so activation is the
+     * shared `activateSession`.
+     */
+    const restoreSession = useCallback((id: string) => {
+        if (!id) return
+        const target = sessionsRef.current.find(session => session.id === id)
+        if (!target) return
+        if (isSessionArchived(target)) {
+            updateMeta(id, session => ({ ...session, archivedAt: undefined }))
+        }
+        activateSession(id)
+    }, [activateSession, updateMeta])
+
+    /**
      * Reflect a conversation's transcript activity: derive the auto title on the
      * first user turn and keep "most recent" ordering honest. Called by the tab
      * panel that owns the transcript, so a busy background conversation also
@@ -430,16 +492,26 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         const shouldAutoTitle = !current.title || current.title === 'New chat'
         const title = shouldAutoTitle ? deriveTitle(messages) : current.title
         const titleChanged = title !== current.title
+        // Continuing an archived conversation un-archives it: otherwise the
+        // chat the user just wrote into would stay hidden from the main list.
+        const wasArchived = isSessionArchived(current)
+        const unarchived = isActivity && wasArchived
         if (!isActivity && !titleChanged) return
         updateMeta(
             id,
             // Only an APPENDED turn advances the clock: a title derived while
             // LOADING an imported/foreign transcript is a metadata fix, not
             // activity, and must not move the chat to "today".
-            session => ({ ...session, title, updatedAt: isActivity ? Date.now() : session.updatedAt }),
-            // A derived title is a real metadata change and is synced; a pure
-            // recency bump stays local (the engine owns the server timestamp).
-            { syncRemote: titleChanged },
+            session => ({
+                ...session,
+                title,
+                archivedAt: isActivity ? undefined : session.archivedAt,
+                updatedAt: isActivity ? Date.now() : session.updatedAt,
+            }),
+            // A derived title and the auto-restore are real metadata changes and
+            // are synced; a pure recency bump stays local (the engine owns the
+            // server timestamp).
+            { syncRemote: titleChanged || unarchived },
         )
     }, [updateMeta])
 
@@ -540,6 +612,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         closeTab,
         createSession,
         deleteSession,
+        archiveSession,
+        restoreSession,
         renameSession,
         noteSessionMessages,
         clearSessionMessages,

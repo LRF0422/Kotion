@@ -110,6 +110,8 @@ export const KernelHomePage: React.FC = () => {
         closeTab,
         createSession,
         deleteSession,
+        archiveSession,
+        restoreSession,
         clearSessionMessages,
         groups: sessionGroups,
         createGroup,
@@ -323,6 +325,8 @@ export const KernelHomePage: React.FC = () => {
         handleNewSession,
         handleSelectSession,
         handleDeleteSession,
+        handleArchiveSession,
+        handleRestoreSession,
     } = useSessionActions({
         activeSessionId,
         surface: 'kernel',
@@ -332,6 +336,8 @@ export const KernelHomePage: React.FC = () => {
         closeTab,
         createSession,
         deleteSession,
+        archiveSession,
+        restoreSession,
     })
 
     const handleClear = useCallback(async () => {
@@ -435,6 +441,8 @@ export const KernelHomePage: React.FC = () => {
                             onNewSession={handleNewSession}
                             onNewSessionInGroup={handleNewSessionInGroup}
                             onDelete={handleDeleteSession}
+                            onArchive={handleArchiveSession}
+                            onRestore={handleRestoreSession}
                             groups={sessionGroups}
                             onCreateGroup={createGroup}
                             onRenameGroup={renameGroup}
@@ -463,6 +471,8 @@ export const KernelHomePage: React.FC = () => {
                             onNewSession={handleNewSession}
                             onNewSessionInGroup={handleNewSessionInGroup}
                             onDelete={handleDeleteSession}
+                            onArchive={handleArchiveSession}
+                            onRestore={handleRestoreSession}
                             groups={sessionGroups}
                             onCreateGroup={createGroup}
                             onRenameGroup={renameGroup}
@@ -546,6 +556,8 @@ export const KernelHomePage: React.FC = () => {
                         onSwitch={handleSelectSession}
                         onNewSession={handleNewSession}
                         onDelete={handleDeleteSession}
+                        onArchive={handleArchiveSession}
+                        onRestore={handleRestoreSession}
                         onClear={handleClear}
                         showHistory={false}
                         tasksRefreshKey={tasksRefreshKey}

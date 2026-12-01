@@ -4,6 +4,7 @@ import {
     groupSessionsByDate,
     sessionDateBucket,
     sessionPageTitle,
+    splitArchivedSessions,
     type SessionListMeta,
 } from './session-list'
 
@@ -98,5 +99,29 @@ assert.equal(
 assert.equal(sessionPageTitle(session('s', NOW, { targetPage: { title: '产品复盘' } })), '产品复盘')
 assert.equal(sessionPageTitle(session('s', NOW)), undefined)
 assert.equal(sessionPageTitle(undefined), undefined)
+
+// 7. Archive split: archived rows leave the main list (recency + folders) but
+//    are still returned, newest-archived first. Archiving is not a group: a
+//    row keeps its `groupId` and `updatedAt` untouched.
+const archiveSplit = splitArchivedSessions([
+    session('active-old', NOW - 5 * DAY),
+    session('archived-early', NOW - 3 * DAY, { archivedAt: NOW - 2 * DAY, groupId: 'g1' }),
+    session('active-new', NOW),
+    session('archived-late', NOW - 4 * DAY, { archivedAt: NOW - DAY }),
+])
+assert.deepEqual(archiveSplit.active.map(item => item.id), ['active-old', 'active-new'])
+assert.deepEqual(archiveSplit.archived.map(item => item.id), ['archived-late', 'archived-early'])
+assert.equal(archiveSplit.archived.find(item => item.id === 'archived-early')?.groupId, 'g1')
+// A broken archive timestamp sorts last, never first, and the row is not lost.
+const brokenArchive = splitArchivedSessions([
+    { id: 'broken', updatedAt: NOW, archivedAt: Number.NaN } as unknown as SessionListMeta,
+    session('fine', NOW, { archivedAt: NOW - DAY }),
+])
+assert.deepEqual(brokenArchive.archived.map(item => item.id), ['fine', 'broken'])
+assert.deepEqual(
+    groupSessionsByDate(archiveSplit.active, NOW).flatMap(group => group.sessions.map(item => item.id)),
+    ['active-new', 'active-old'],
+)
+assert.deepEqual(splitArchivedSessions([]), { active: [], archived: [] })
 
 console.log('session-list.check: ok')

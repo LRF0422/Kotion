@@ -22,6 +22,8 @@ const SESSION_MSG_PREFIX = 'kn-ai-chat-session:'
 const GROUPS_KEY = 'kn-ai-chat-session-groups'
 /** Folded group ids — a per-device view preference, never synced. */
 const COLLAPSED_GROUPS_KEY = 'kn-ai-chat-session-group-collapsed'
+/** Folded "archived" section — same kind of view preference. */
+const ARCHIVED_COLLAPSED_KEY = 'kn-ai-chat-session-archived-collapsed'
 
 // Legacy keys (single-session era) — migrated on first load.
 const LEGACY_MESSAGES_KEY = 'kn-ai-chat-messages'
@@ -32,7 +34,14 @@ const LEGACY_CONVERSATION_KEY = 'agent-conversation-id'
 // ─── Limits ────────────────────────────────────────────────────────
 /** Cap applied only when seeding the pre-migration import copy. */
 export const MAX_MESSAGES_PER_SESSION = 100
+/** Cap on ACTIVE conversations kept in the boot cache. */
 export const MAX_SESSIONS = 50
+/**
+ * Cap on ARCHIVED conversations kept in the boot cache. Archived rows are out
+ * of the way but must survive an offline reload (and a restore), so they get
+ * their own budget instead of competing with the active list.
+ */
+export const MAX_ARCHIVED_SESSIONS = 100
 /**
  * Ceiling on OPEN tabs. Every open tab keeps its own live agent run, so this is
  * also a ceiling on concurrent streams the panel will drive. Kept at the
@@ -89,6 +98,16 @@ export interface ChatSessionMeta {
      * disappears from the list when no groups exist.
      */
     groupId?: string
+    /**
+     * Epoch millis when the user archived the conversation; absent = active.
+     *
+     * Archiving is a *view* state, not a delete: the transcript, title, group
+     * membership and working target all stay, and the chat is listed under the
+     * sidebar's "Archived" section where it can be restored or deleted.
+     * Deliberately does NOT advance `updatedAt` — hiding a chat must not move
+     * it to the top of the list when it comes back.
+     */
+    archivedAt?: number
 }
 
 /**
@@ -200,6 +219,23 @@ export function saveCollapsedGroups(ids: string[]): void {
     safeWrite(COLLAPSED_GROUPS_KEY, JSON.stringify([...new Set(ids.filter(Boolean))]))
 }
 
+/**
+ * Whether the sidebar's "Archived" section is folded (per-device view state).
+ * Folded by default: archives are out of the way until the user looks for them.
+ */
+export function loadArchivedCollapsed(): boolean {
+    try {
+        const stored = localStorage.getItem(ARCHIVED_COLLAPSED_KEY)
+        return stored === null ? true : stored === '1'
+    } catch {
+        return true
+    }
+}
+
+export function saveArchivedCollapsed(collapsed: boolean): void {
+    safeWrite(ARCHIVED_COLLAPSED_KEY, collapsed ? '1' : '0')
+}
+
 export function deriveTitle(messages: Message[]): string {
     const firstUser = messages.find(m => m.sender === 'user')
     if (!firstUser) return 'New chat'
@@ -217,10 +253,12 @@ export function loadIndex(): ChatSessionMeta[] {
 }
 
 export function saveIndex(list: ChatSessionMeta[]): void {
-    const trimmed = [...list]
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .slice(0, MAX_SESSIONS)
-    safeWrite(INDEX_KEY, JSON.stringify(trimmed))
+    const sorted = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    // Active and archived rows have separate budgets: archiving a chat must not
+    // push an active conversation out of the boot cache (and vice versa).
+    const active = sorted.filter(session => !session.archivedAt).slice(0, MAX_SESSIONS)
+    const archived = sorted.filter(session => !!session.archivedAt).slice(0, MAX_ARCHIVED_SESSIONS)
+    safeWrite(INDEX_KEY, JSON.stringify([...active, ...archived]))
 }
 
 export function getActiveId(): string | null {

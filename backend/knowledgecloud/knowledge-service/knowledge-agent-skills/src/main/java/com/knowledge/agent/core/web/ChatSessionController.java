@@ -41,8 +41,9 @@ import java.util.Map;
  *
  * <p>The transcript is <b>engine-written</b> (see
  * {@code SessionTranscriptProjector}) — the client may only read it. The
- * client-owned {@code PUT} exists for UI-only metadata and for creating the row
- * of an empty session that has no run yet.
+ * client-owned {@code PUT} exists for UI-only metadata (title, @-page bindings,
+ * conversation group, archive flag) and for creating the row of an empty
+ * session that has no run yet.
  */
 @Api(tags = "Agent Chat Sessions")
 @Slf4j
@@ -130,6 +131,7 @@ public class ChatSessionController {
             entity.setTargetPageJson(writeJson(request.getTargetPage()));
             entity.setBoundPageJson(writeJson(request.getBoundPage()));
             entity.setGroupId(truncate(request.getGroupId(), MAX_GROUP_ID_LENGTH));
+            entity.setArchivedAt(normalizeArchivedAt(request.getArchivedAt()));
             entity.setCreateTime(request.getCreatedAt());
             entity.setUpdateTime(request.getUpdatedAt());
             // A client-supplied transcript is intentionally ignored: the engine
@@ -309,6 +311,18 @@ public class ChatSessionController {
             return null;
         }
         return trimmed.length() > max ? trimmed.substring(0, max) : trimmed;
+    }
+
+    /**
+     * Archive timestamps are epoch millis; a non-positive value means "no
+     * archive" (restore), which is stored as SQL NULL. Null stays null — the
+     * upsert then writes NULL exactly like the client's "restore" verb.
+     */
+    private Long normalizeArchivedAt(Long archivedAt) {
+        if (archivedAt == null || archivedAt <= 0) {
+            return null;
+        }
+        return archivedAt;
     }
 
     private Identity identity() {

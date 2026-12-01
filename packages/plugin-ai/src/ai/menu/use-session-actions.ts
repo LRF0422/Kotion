@@ -44,6 +44,10 @@ export interface UseSessionActionsOptions {
     createSession: () => string
     /** Delete a conversation for good. */
     deleteSession: (id: string) => void
+    /** Hide a conversation under the archived section (nothing is deleted). */
+    archiveSession: (id: string) => void
+    /** Bring an archived conversation back and focus it. */
+    restoreSession: (id: string) => void
 }
 
 export interface UseSessionActionsApi {
@@ -52,12 +56,15 @@ export interface UseSessionActionsApi {
     handleSelectSession: (id: string) => void
     handleCloseTab: (id: string) => void
     handleDeleteSession: (id: string) => void
+    handleArchiveSession: (id: string) => void
+    handleRestoreSession: (id: string) => void
 }
 
 export function useSessionActions(options: UseSessionActionsOptions): UseSessionActionsApi {
     const {
         activeSessionId, surface, controlsRef, clearSessionMessages,
         activateSession, closeTab, createSession, deleteSession,
+        archiveSession, restoreSession,
     } = options
 
     /**
@@ -115,11 +122,29 @@ export function useSessionActions(options: UseSessionActionsOptions): UseSession
         forgetLoadedSkills(id)
     }, [cancelSession, deleteSession, ownsConversation])
 
+    /**
+     * Archiving must stop a live run first, exactly like closing the tab:
+     * `archiveSession` closes the tab, and unmounting a running panel would
+     * otherwise strand the backend run waiting for a frontend tool result.
+     */
+    const handleArchiveSession = useCallback((id: string) => {
+        if (!ownsConversation(id)) return
+        cancelSession(id)
+        archiveSession(id)
+    }, [archiveSession, cancelSession, ownsConversation])
+
+    const handleRestoreSession = useCallback((id: string) => {
+        if (!ownsConversation(id)) return
+        restoreSession(id)
+    }, [ownsConversation, restoreSession])
+
     return {
         handleClearChat,
         handleNewSession,
         handleSelectSession,
         handleCloseTab,
         handleDeleteSession,
+        handleArchiveSession,
+        handleRestoreSession,
     }
 }

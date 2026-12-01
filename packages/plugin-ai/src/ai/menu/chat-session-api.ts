@@ -59,6 +59,10 @@ function toMeta(session: AgentChatSession): ChatSessionMeta {
         targetPage: asTargetPage(session.targetPage),
         boundPage: asTargetPage(session.boundPage),
         groupId: typeof session.groupId === 'string' && session.groupId ? session.groupId : undefined,
+        // `0` / absent both mean "active": the column is a nullable epoch millis.
+        archivedAt: typeof session.archivedAt === 'number' && session.archivedAt > 0
+            ? session.archivedAt
+            : undefined,
     }
 }
 
@@ -103,6 +107,8 @@ export async function upsertRemoteSession(meta: ChatSessionMeta): Promise<void> 
         // `null` (not `undefined`) is what ungroups the session on the backend:
         // the server maps an explicit null to a NULL group_id column.
         groupId: meta.groupId ?? null,
+        // Same contract for archiving: `null` restores, a timestamp archives.
+        archivedAt: meta.archivedAt ?? null,
         createdAt: meta.createdAt,
         updatedAt: meta.updatedAt,
     })

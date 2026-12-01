@@ -20,6 +20,8 @@ export interface SessionListMeta {
     targetPage?: { title?: string }
     /** User-created group; absent = falls into the recency buckets. */
     groupId?: string
+    /** Epoch millis of the archive action; absent = active. */
+    archivedAt?: number
 }
 
 /** The slice of a group this module needs; `ChatSessionGroup` matches it. */
@@ -118,6 +120,50 @@ export function groupSessionsByDate<T extends SessionListMeta>(
     return SESSION_DATE_BUCKET_ORDER
         .filter(bucket => (buckets.get(bucket)?.length ?? 0) > 0)
         .map(bucket => ({ bucket, sessions: buckets.get(bucket) as T[] }))
+}
+
+/**
+ * Whether a conversation is archived.
+ *
+ * The field is a nullable epoch millis: `undefined`/`0` mean active. A corrupt
+ * value (a broken timestamp is still `NaN`, not absent) counts as ARCHIVED so a
+ * hand-edited/corrupt cache cannot silently bring a hidden chat back into the
+ * working list; the row still renders (in the archived section) either way.
+ */
+export function isSessionArchived(session: Pick<SessionListMeta, 'archivedAt'>): boolean {
+    const value = session.archivedAt
+    return value !== undefined && value !== null && value !== 0
+}
+
+/**
+ * Split the conversation index into the main list and the sidebar's
+ * "Archived" section.
+ *
+ * Archiving only hides a chat: it is not a group, it does not change the
+ * conversation's `updatedAt`, and an archived chat that also belongs to a
+ * folder keeps that membership (restoring it returns it to the folder). The
+ * archived section is ordered by when the user archived each chat, newest
+ * first, so "the one I just put away" is at the top; a broken/missing
+ * archiving timestamp sorts last rather than making a row jump around.
+ */
+export function splitArchivedSessions<T extends SessionListMeta>(sessions: T[]): {
+    active: T[]
+    archived: T[]
+} {
+    const active: T[] = []
+    const archived: T[] = []
+    for (const session of sessions) {
+        if (isSessionArchived(session)) archived.push(session)
+        else active.push(session)
+    }
+    archived.sort((a, b) => {
+        const left = toEpochMs(a.archivedAt)
+        const right = toEpochMs(b.archivedAt)
+        const leftKey = Number.isFinite(left) ? left : Number.NEGATIVE_INFINITY
+        const rightKey = Number.isFinite(right) ? right : Number.NEGATIVE_INFINITY
+        return rightKey - leftKey || a.id.localeCompare(b.id)
+    })
+    return { active, archived }
 }
 
 /**
