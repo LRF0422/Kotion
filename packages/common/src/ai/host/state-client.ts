@@ -100,6 +100,20 @@ export interface AgentActiveRun {
  *   must be called **after** the resulting events are durable, or a crash
  *   between the two would drop the turn.
  */
+export interface AgentFinalizeProjection {
+    inputMessageCount: number
+    messages: import('../agent/types').AgentChatMessage[]
+    schemaVersion?: number
+}
+
+export interface AgentFinalizeResult {
+    finalized?: boolean
+    projected?: boolean
+    reason?: string
+    status?: string
+    terminalSeq?: number
+}
+
 export interface AgentHostStateApi {
     /** Record-only create: freezes the envelope and projects the history. */
     createRun(request: AgentRunCreateRequest): Promise<AgentRunCreateResult>
@@ -119,7 +133,17 @@ export interface AgentHostStateApi {
      * writes `agent_chat_session`), then summarizes the thread off-thread.
      * Idempotent: a retried finalize must not project twice.
      */
-    finalizeRun(runId: string, fence: AgentFence): Promise<void>
+    /**
+     * Terminal hand-off. The optional projection is the client's final
+     * transcript slice, so the server does not have to re-read/parse the
+     * checkpoint to project the turn (and cannot miss it if the checkpoint
+     * write was refused).
+     */
+    finalizeRun(
+        runId: string,
+        fence: AgentFence,
+        projection?: AgentFinalizeProjection
+    ): Promise<AgentFinalizeResult>
 
     getRunState(runId: string): Promise<AgentRunStateSnapshot>
     /** Durable replay: events with `seq > afterSeq`, oldest first. */

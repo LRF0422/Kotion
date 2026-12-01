@@ -48,6 +48,7 @@ export interface InMemoryRun {
     inputs: AgentRunInputRecord[]
     cancelRequested: boolean
     finalized: boolean
+    finalProjection?: import('../state-client').AgentFinalizeProjection
     todos: AgentTodoItem[]
 }
 
@@ -229,10 +230,16 @@ export class InMemoryAgentState implements AgentHostStateApi {
         run.checkpoint = { ...checkpoint, runId, updatedAt: this.clock() }
     }
 
-    async finalizeRun(runId: string, fence: AgentFence): Promise<void> {
+    async finalizeRun(
+        runId: string,
+        fence: AgentFence,
+        projection?: import('../state-client').AgentFinalizeProjection
+    ): Promise<import('../state-client').AgentFinalizeResult> {
         const run = this.must(runId)
         this.assertFence(run, fence, false)
+        if (projection) run.finalProjection = projection
         run.finalized = true
+        return { finalized: true, projected: true, status: run.status }
     }
 
     async getRunState(runId: string): Promise<AgentRunStateSnapshot> {

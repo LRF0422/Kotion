@@ -265,8 +265,17 @@ public class AgentHostController {
             @RequestBody(required = false) AgentHostDtos.FinalizeRequest request) {
         AgentStateIdentity.Identity identity = AgentStateIdentity.require();
         AgentRunEntity run = hostRuns.require(identity.tenantId, identity.userId, runId);
+        Checkpoint projection = null;
+        if (request != null && request.getMessages() != null
+                && !request.getMessages().isEmpty()) {
+            projection = new Checkpoint();
+            projection.setMessages(request.getMessages());
+            projection.setInputMessageCount(request.getInputMessageCount() == null
+                    ? 0 : request.getInputMessageCount().intValue());
+            projection.setSchemaVersion(request.getSchemaVersion());
+        }
         RunTerminalStore.FinalizeOutcome outcome = terminalStore.finalizeRun(run,
-                request == null ? null : request.getBaseSeq());
+                request == null ? null : request.getBaseSeq(), projection);
 
         AgentHostDtos.FinalizeResponse response = new AgentHostDtos.FinalizeResponse();
         response.setFinalized(outcome.isFinalized());

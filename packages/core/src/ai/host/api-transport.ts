@@ -19,6 +19,8 @@ import {
     type AgentEventAppendRequest,
     type AgentEventAppendResult,
     type AgentFence,
+    type AgentFinalizeProjection,
+    type AgentFinalizeResult,
     type AgentHeartbeatResult,
     type AgentHostStateApi,
     type AgentRunCheckpoint,
@@ -195,8 +197,22 @@ export function createAgentStateApi(): AgentHostStateApi {
             return requestJson<void>(AGENT_HOST_APIS.PUT_CHECKPOINT, { runId }, { ...fence, ...checkpoint })
         },
 
-        finalizeRun(runId: string, fence: AgentFence): Promise<void> {
-            return requestJson<void>(AGENT_HOST_APIS.FINALIZE_RUN, { runId }, fence)
+        async finalizeRun(
+            runId: string,
+            fence: AgentFence,
+            projection?: AgentFinalizeProjection
+        ): Promise<AgentFinalizeResult> {
+            const body: Record<string, unknown> = { ...fence }
+            if (projection) {
+                body.messages = projection.messages
+                body.inputMessageCount = projection.inputMessageCount
+                body.schemaVersion = projection.schemaVersion
+            }
+            return await requestJson<AgentFinalizeResult>(
+                AGENT_HOST_APIS.FINALIZE_RUN,
+                { runId },
+                body
+            )
         },
 
         async getRunState(runId: string): Promise<AgentRunStateSnapshot> {

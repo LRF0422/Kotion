@@ -63,6 +63,15 @@ public class RunTerminalStore {
      * {@code finalized=true, projected=false, reason=already_finalized}.
      */
     public FinalizeOutcome finalizeRun(AgentRunEntity run, Long baseSeq) {
+        return finalizeRun(run, baseSeq, null);
+    }
+
+    /**
+     * Finalize with the client's own projection payload. When present it wins
+     * over the stored checkpoint: the answer must project even if the last
+     * checkpoint write was refused.
+     */
+    public FinalizeOutcome finalizeRun(AgentRunEntity run, Long baseSeq, Checkpoint projection) {
         if (!properties.getHost().isEnabled()) {
             throw new HostException(HostException.HOST_DISABLED, 503,
                     "client-host state API is disabled (agent.host.enabled=false)");
@@ -112,7 +121,7 @@ public class RunTerminalStore {
             log.warn("Finalize: clearActive failed for {}: {}", fresh.getRunId(), e.getMessage());
         }
 
-        project(fresh, outcome);
+        project(fresh, outcome, projection);
         return outcome;
     }
 
@@ -132,15 +141,17 @@ public class RunTerminalStore {
      * stays as the client left it, and this method is a no-op — never a wrong
      * write.
      */
-    private void project(AgentRunEntity fresh, FinalizeOutcome outcome) {
-        Checkpoint checkpoint;
-        try {
-            checkpoint = checkpointStore.load(fresh.getRunId());
-        } catch (Exception e) {
+    private void project(AgentRunEntity fresh, FinalizeOutcome outcome, Checkpoint provided) {
+        Checkpoint checkpoint = provided;
+        if (checkpoint == null) {
+            try {
+                checkpoint = checkpointStore.load(fresh.getRunId());
+            } catch (Exception e) {
             log.warn("Finalize: checkpoint read failed for {}: {}", fresh.getRunId(), e.toString());
             outcome.setProjected(false);
-            outcome.setReason("checkpoint_unreadable");
-            return;
+                outcome.setReason("checkpoint_unreadable");
+                return;
+            }
         }
         if (checkpoint == null || checkpoint.getMessages() == null
                 || checkpoint.getMessages().isEmpty()) {
@@ -156,7 +167,7 @@ public class RunTerminalStore {
             return;
         }
         try {
-            transcriptProjector.onRunTerminal(agentRunOf(fresh));
+            transcriptProjector.onRunTerminal(agentRunOf(fresh), checkpoint);
             outcome.setProjected(true);
         } catch (Exception e) {
             log.warn("Finalize: transcript projection failed for {}: {}",

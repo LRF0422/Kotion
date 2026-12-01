@@ -1,5 +1,6 @@
 package com.knowledge.agent.core.checkpoint;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
@@ -13,7 +14,11 @@ public class CheckpointCodec {
     private final ObjectMapper objectMapper;
 
     public CheckpointCodec(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+        // Client engine snapshots carry fields the Java Checkpoint does not
+        // know (appliedInputIds, usage, plan gate…). Reading them must not fail:
+        // a failed read means finalize cannot project the answer.
+        this.objectMapper = objectMapper.copy()
+                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
     public String toJson(Checkpoint checkpoint) {

@@ -212,6 +212,17 @@ public class SessionTranscriptProjector {
 
     /** Insert the assistant/tool turns produced by a terminal run. */
     public void onRunTerminal(AgentRun run) {
+        onRunTerminal(run, null);
+    }
+
+    /**
+     * Same, with the final snapshot supplied by the finalize request.
+     *
+     * <p>The checkpoint write is best-effort (a refused/stale snapshot must not
+     * lose the answer); the client sends the same {@code messages} +
+     * {@code inputMessageCount} in finalize, and projection uses that copy.
+     */
+    public void onRunTerminal(AgentRun run, Checkpoint providedCheckpoint) {
         if (!eligible(run)) {
             return;
         }
@@ -228,7 +239,9 @@ public class SessionTranscriptProjector {
                     }
                     State state = readState(existing != null ? existing.getModelMessagesJson() : null);
 
-                    Checkpoint checkpoint = checkpointStore.load(run.getRunId());
+                    Checkpoint checkpoint = providedCheckpoint != null
+                            ? providedCheckpoint
+                            : checkpointStore.load(run.getRunId());
                     if (checkpoint != null && checkpoint.getMessages() != null) {
                         int size = checkpoint.getMessages().size();
                         int from = Math.min(Math.max(checkpoint.getInputMessageCount(), 0), size);

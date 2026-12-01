@@ -773,7 +773,13 @@ export class AgentRunEngine {
         // once the run row is terminal (the append transaction marks it), and
         // finalize/projection needs the final messages. The terminal event is
         // then the only thing after the snapshot, which finalize does not need.
-        await this.saveCheckpoint()
+        try {
+            await this.saveCheckpoint()
+        } catch (error) {
+            // A rejected snapshot must not cost the answer: the terminal event
+            // still ends the run, and finalize carries the projection payload.
+            this.options.onWarning?.('final checkpoint failed; projecting from finalize payload', error)
+        }
         this.journal!.append({ type: 'run.completed', finishReason, usage: this.runState!.usage })
         await this.journal!.flush()
         await this.finalize()
@@ -827,8 +833,25 @@ export class AgentRunEngine {
     }
 
     private async finalize(): Promise<void> {
+        const state = this.runState
+        const projection = state
+            ? {
+                inputMessageCount: state.inputMessageCount,
+                messages: state.messages.slice(),
+                schemaVersion: AGENT_RUN_STATE_VERSION,
+            }
+            : undefined
         try {
-            await this.options.state.finalizeRun(this.envelope!.runId, this.fence!)
+            const result = await this.options.state.finalizeRun(
+                this.envelope!.runId,
+                this.fence!,
+                projection
+            )
+            if (result && result.projected === false && result.reason !== 'already_finalized') {
+                this.options.onWarning?.(
+                    'transcript projection skipped: ' + (result.reason ?? 'unknown')
+                )
+            }
         } catch (error) {
             // The run is already terminal and checkpointed; finalize only
             // projects the transcript. A retry is safe (idempotent), so warn

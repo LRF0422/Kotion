@@ -1,5 +1,6 @@
 package com.knowledge.agent.core.web.dto;
 
+import com.knowledge.agent.api.dto.ChatMessage;
 import com.knowledge.agent.core.host.HostLeaseStore;
 import lombok.Data;
 
@@ -134,6 +135,13 @@ public final class AgentHostDtos {
     @Data
     public static class FinalizeRequest {
         private Long baseSeq;
+        /**
+         * The client's final transcript slice. When present the projector uses
+         * it directly, so a refused/stale checkpoint cannot lose the answer.
+         */
+        private List<ChatMessage> messages;
+        private Integer inputMessageCount;
+        private Integer schemaVersion;
     }
 
     @Data

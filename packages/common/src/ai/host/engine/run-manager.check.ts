@@ -101,6 +101,12 @@ async function main(): Promise<void> {
         check('the run was finalized exactly once', state.runs.get(view.runId)!.finalized)
         check('the checkpoint is written before the terminal event',
             state.runs.get(view.runId)!.checkpoint?.seq === state.runs.get(view.runId)!.lastSeq - 1)
+        const projection = state.runs.get(view.runId)!.finalProjection
+        check('finalize carries the final messages, so projection cannot miss the answer',
+            !!projection &&
+            projection.messages.some(message => message.role === 'assistant' && message.content === 'hello') &&
+            projection.inputMessageCount === 2,
+            projection)
     }
 
     // ========================================================================
