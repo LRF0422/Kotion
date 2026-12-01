@@ -1,6 +1,5 @@
 package com.knowledge.agent.core.web;
 
-import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.entity.AgentTeamEntity;
 import com.knowledge.agent.core.entity.AgentTeamEventEntity;
 import com.knowledge.agent.core.entity.AgentTeamMemberEntity;
@@ -74,7 +73,6 @@ public class TeamController {
             if (runId == null || tool == null) {
                 return R.fail("TEAM_TOOL_INVALID: runId and tool are required");
             }
-            AgentRunEntity row = runStore.loadEntity(runId);
             AgentRun run = runStore.load(runId);
             if (run == null) {
                 return R.fail("TEAM_RUN_NOT_FOUND: 当前 run 不存在");
