@@ -723,6 +723,21 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                 // the event log (and its re-render). Paused runs need the
                 // run.suspended/plan.proposed events to rebuild their state, so
                 // they still replay from 0.
+                const restorePending = () => {
+                    const pending = view.pendingTools ?? []
+                    if (pending.length === 0) return
+                    dispatch({
+                        type: 'restore-pending',
+                        records: pending.map(tool => ({
+                            callId: tool.callId,
+                            tool: tool.tool,
+                            args: parseToolArgs(tool.argsJson),
+                            status: 'running' as const,
+                            subRunId: tool.subRunId,
+                            startedSeq: view.lastSeq || undefined,
+                        })),
+                    })
+                }
                 if (view.status === 'RUNNING' && view.lastSeq > 0) {
                     attachReplayThroughRef.current = view.lastSeq
                     dispatch({
@@ -732,6 +747,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         text: view.assistantText ?? '',
                         phase: 'streaming',
                     })
+                    restorePending()
                     startStream(view.runId, view.lastSeq, generation)
                 } else {
                     attachReplayThroughRef.current = Math.max(view.lastSeq, view.replayThroughSeq)
@@ -742,6 +758,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         text: '',
                         phase: 'streaming',
                     })
+                    restorePending()
                     startStream(view.runId, 0, generation)
                 }
                 followingRef.current = true

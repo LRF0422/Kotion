@@ -777,6 +777,15 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                 answerStepId: resolveAnswerStepId(next),
                 finishReason: event.finishReason ?? 'stop',
                 usage: event.usage ?? next.usage,
+                // A call still running when the run completes will never get
+                // its `tool.completed`; leaving it on the tape made the card
+                // spin forever in history.
+                pendingToolIds: [],
+                toolCalls: finishRunningCalls(
+                    next.toolCalls,
+                    undefined,
+                    '运行已结束，未返回该工具结果'
+                ),
             }
         case 'run.failed':
             return {

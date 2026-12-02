@@ -99,6 +99,8 @@ async function main(): Promise<void> {
             events.some(event => event.type === 'run.completed'))
         check('the view ends terminal', manager.getView(view.runId)?.status === 'COMPLETED')
         check('the run was finalized exactly once', state.runs.get(view.runId)!.finalized)
+        const lateMessage = await manager.sendMessage(view.runId, { content: 'late' })
+        check('a completed run refuses another message instead of dropping it', lateMessage === false)
         check('the checkpoint is written before the terminal event',
             state.runs.get(view.runId)!.checkpoint?.seq === state.runs.get(view.runId)!.lastSeq - 1)
         const projection = state.runs.get(view.runId)!.finalProjection
@@ -181,6 +183,11 @@ async function main(): Promise<void> {
         check('a second manager rebuilds the parked run from the checkpoint',
             recovered?.status === 'WAITING_TOOLS' && recovered?.pendingTools.length === 1,
             recovered)
+        const replayIterator = second.streamEvents(view.runId, 0)[Symbol.asyncIterator]()
+        const replayed = await replayIterator.next()
+        await replayIterator.return?.(undefined)
+        check('a paused attach replays the durable log instead of only the live tail',
+            replayed.value?.type === 'run.created', replayed.value)
 
         await collect(
             await second.resume(view.runId, {
@@ -190,6 +197,25 @@ async function main(): Promise<void> {
             () => second.getView(view.runId)?.status === 'COMPLETED'
         )
         check('the recovered manager completes the run', second.getView(view.runId)?.status === 'COMPLETED')
+    }
+
+    // ========================================================================
+    console.log('\nlease loss')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const llm = new ScriptedLlm([textScript('lost')])
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await waitFor(() => manager.getView(view.runId)?.status === 'RUNNING')
+        const stolen = state.stealLease(view.runId)
+        await manager.heartbeatAll()
+        check('a stolen lease does not leave a stale local RUNNING view',
+            manager.getView(view.runId) === null, { stolen, view: manager.getView(view.runId) })
     }
 
     // ========================================================================

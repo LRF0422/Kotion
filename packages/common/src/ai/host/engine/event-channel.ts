@@ -16,6 +16,8 @@ import type { AgentEvent } from '../../agent/types'
 export class AgentEventChannel {
     private buffer: AgentEvent[] = []
     private closed = false
+    /** Set when the channel stopped for a reason the subscriber must see. */
+    private failure: Error | null = null
     private waiters = new Set<() => void>()
 
     constructor(private readonly maxBuffered = 4000) {}
@@ -38,6 +40,19 @@ export class AgentEventChannel {
         this.wake()
     }
 
+    /**
+     * Close with an error the subscriber can act on. A normal `close()` means
+     * "the run reached a terminal state"; this one means "this host stopped
+     * driving the run" (lease lost, engine crash), so the UI must not mistake
+     * the silent end for completion.
+     */
+    fail(error: Error): void {
+        if (this.closed) return
+        this.failure = error
+        this.closed = true
+        this.wake()
+    }
+
     /** Events after `afterSeq`, then live ones, until closed or aborted. */
     async *iterate(afterSeq: number, signal?: AbortSignal): AsyncGenerator<AgentEvent> {
         let cursor = afterSeq
@@ -49,7 +64,10 @@ export class AgentEventChannel {
                 yield next
                 continue
             }
-            if (this.closed) return
+            if (this.closed) {
+                if (this.failure) throw this.failure
+                return
+            }
             await new Promise<void>(resolve => {
                 const wake = () => {
                     this.waiters.delete(wake)

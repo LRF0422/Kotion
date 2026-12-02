@@ -81,9 +81,10 @@ export class HostedAgentClient extends AgentClient {
     async getRun(runId: string): Promise<RunView> {
         const local = this.manager.getView(runId)
         if (local) return local
-        // Recovery path: a refresh/reload has no local engines; claiming here
-        // rebuilds from the checkpoint and pending inputs.
-        return this.manager.attach(runId)
+        // Read-only on purpose: getRun is called by watchdogs and other surfaces,
+        // and claiming/attaching here could steal the lease or run a second
+        // engine. Adoption belongs to streamEvents()/recoverOrphanedRuns().
+        return super.getRun(runId)
     }
 
     async *streamEvents(

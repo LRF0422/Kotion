@@ -140,7 +140,11 @@ export class AgentRunManager {
 
     getView(runId: string): RunView | null {
         const run = this.runs.get(runId)
-        return run ? this.viewOf(run) : null
+        // A run this host stopped driving (lease lost / engine crash) is not a
+        // valid local view: the caller must read the durable state instead of
+        // believing the stale RUNNING snapshot. Terminal runs keep their view.
+        if (!run || (run.closed && !isTerminalStatus(run.status))) return null
+        return this.viewOf(run)
     }
 
     async *streamEvents(
@@ -169,6 +173,10 @@ export class AgentRunManager {
 
     async sendMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
         const run = await this.ensure(runId)
+        // A terminal/closed run cannot be driven by this manager; returning true
+        // here made the caller mark the message as steered while `enqueue`
+        // dropped it. Let the caller start a new turn instead.
+        if (run.closed || isTerminalStatus(run.status)) return false
         const content = input.content ?? ''
         if (!content.trim()) return false
         const record = await this.options.state.appendInput(
@@ -241,7 +249,12 @@ export class AgentRunManager {
 
     private ensure(runId: string): Promise<ManagedRun> {
         const existing = this.runs.get(runId)
-        if (existing) return Promise.resolve(existing)
+        if (existing) {
+            // Re-open a run this host stopped driving; a terminal run is final
+            // and its view is still the right answer.
+            if (!existing.closed || isTerminalStatus(existing.status)) return Promise.resolve(existing)
+            this.runs.delete(runId)
+        }
         const opening = this.opening.get(runId)
         if (opening) return opening
         const pending = this.open(runId).finally(() => this.opening.delete(runId))
@@ -266,13 +279,20 @@ export class AgentRunManager {
         return this.attachClaim(claim)
     }
 
-    private attachClaim(claim: AgentRunClaimResult): ManagedRun {
+    private async attachClaim(claim: AgentRunClaimResult): Promise<ManagedRun> {
         if (!claim.envelope.noTools) {
             claim.envelope.toolCatalog = claim.envelope.teamRun
                 ? withTeamTools(withNativeTools(claim.envelope.toolCatalog))
                 : withNativeTools(claim.envelope.toolCatalog)
         }
         const channel = new AgentEventChannel()
+        // A newly attached run has no local buffer: hydrate the durable log
+        // before the engine appends its next event, otherwise a refresh sees
+        // only the future (and loses steps/todos/sub.spawned that happened
+        // before it attached).
+        const replay = claim.status === 'RUNNING'
+            ? []
+            : await this.replayEvents(claim.envelope.runId, claim.lastSeq)
         const run: ManagedRun = {
             runId: claim.envelope.runId,
             conversationId: claim.envelope.conversationId,
@@ -316,6 +336,7 @@ export class AgentRunManager {
         // state (pending tools / assistant text); then drive in the background.
         run.engine.prepare(claim)
         run.status = run.engine.runStatus
+        for (const event of replay) channel.push(event)
         this.runs.set(run.runId, run)
         this.enqueue(run, () => run.engine.run(claim))
         if (this.timerEnabled) {
@@ -365,7 +386,12 @@ export class AgentRunManager {
                 }
             })
             .catch(error => {
-                this.close(run)
+                // An engine crash is not a successful end. Keep the failure
+                // visible to the subscriber so it can re-attach or surface it.
+                this.close(
+                    run,
+                    isTerminalStatus(run.status) ? undefined : asError(error, 'run stopped unexpectedly')
+                )
                 this.options.onWarning?.('run ' + run.runId + ' stopped', error)
             })
     }
@@ -377,7 +403,10 @@ export class AgentRunManager {
             const heartbeat = await this.options.state.heartbeat(run.runId, fenceOf(run))
             run.lease = heartbeat.lease
             if (heartbeat.terminal) {
-                this.close(run)
+                // Another host finished the run (or finalize did). Read the
+                // durable status once so the local view/outcome are not stale.
+                await this.syncTerminalStatus(run)
+                this.close(run, new Error('运行已在其他客户端结束，请重新打开会话'))
                 return
             }
             if (heartbeat.cancelRequested) {
@@ -390,27 +419,63 @@ export class AgentRunManager {
                 if (inputs.length > 0) this.enqueue(run, () => run.engine.resume(inputs))
             }
         } catch (error) {
-            if (isLeaseLost(error)) this.close(run)
+            if (isLeaseLost(error)) {
+                this.close(run, asError(error, '运行租约已失效'))
+            } else {
+                this.options.onWarning?.('run ' + run.runId + ' heartbeat failed', error)
+            }
         } finally {
             run.heartbeating = false
         }
     }
 
-    private close(run: ManagedRun): void {
+    private close(run: ManagedRun, failure?: Error): void {
         if (run.closed) return
         if (!run.finishedDone) {
             run.resolveFinished({
                 runId: run.runId,
                 status: run.status,
-                reason: run.status === 'COMPLETED' || run.status === 'FAILED' || run.status === 'CANCELLED'
-                    ? 'terminal'
-                    : 'lease_lost',
+                reason: isTerminalStatus(run.status) ? 'terminal' : 'lease_lost',
             })
         }
         run.closed = true
         if (run.timer) clearInterval(run.timer)
         run.timer = null
-        run.channel.close()
+        if (failure) run.channel.fail(failure)
+        else run.channel.close()
+    }
+
+    private async syncTerminalStatus(run: ManagedRun): Promise<void> {
+        try {
+            const snapshot = await this.options.state.getRunState(run.runId)
+            run.status = snapshot.status
+        } catch {
+            // The terminal flag is authoritative enough; a failed status read
+            // must not turn into a second failure for the user.
+        }
+    }
+
+    /** Durable events this run already has, oldest first, bounded by `lastSeq`. */
+    private async replayEvents(runId: string, lastSeq: number): Promise<AgentEvent[]> {
+        if (lastSeq <= 0) return []
+        const events: AgentEvent[] = []
+        let cursor = 0
+        // A page stop is a protocol/read failure, not a reason to refuse the
+        // attach; the caller still gets the live tail.
+        try {
+            for (let page = 0; page < 40 && cursor < lastSeq; page++) {
+                const batch = await this.options.state.readEvents(runId, cursor, 500)
+                if (!batch.length) break
+                for (const event of batch) {
+                    if (event.seq <= lastSeq) events.push(event)
+                    if (event.seq > cursor) cursor = event.seq
+                }
+                if (batch.length < 500) break
+            }
+        } catch (error) {
+            this.options.onWarning?.('could not replay run ' + runId, error)
+        }
+        return events
     }
 
     private async spawnSubAgent(
@@ -501,6 +566,14 @@ function fenceOf(run: ManagedRun) {
 
 function isLeaseLost(error: unknown): boolean {
     return error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.LEASE_LOST
+}
+
+function isTerminalStatus(status: RunStatus): boolean {
+    return status === 'COMPLETED' || status === 'FAILED' || status === 'CANCELLED'
+}
+
+function asError(error: unknown, fallback: string): Error {
+    return error instanceof Error ? error : new Error(fallback)
 }
 
 export function toRunInput(runId: string, payload: ResumePayload): { input: AgentRunInput; key: string } {
