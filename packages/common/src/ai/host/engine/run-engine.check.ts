@@ -711,6 +711,22 @@ console.log('\nprompt assembly')
     }
     const messages = buildAgentPrompt({ envelope: env, state })
     const systemContent = messages[0]?.content ?? ''
+    {
+        const ownSystem = envelope({
+            parentRunId: 'parent-run',
+            messages: [
+                { role: 'system', content: 'child persona' },
+                { role: 'user', content: 'task' },
+            ],
+        })
+        const messages = buildAgentPrompt({
+            envelope: ownSystem,
+            state: { messages: ownSystem.messages } as any,
+        })
+        check('a child run keeps its frozen system message instead of adding a second one',
+            messages.length === 2 && messages[0].role === 'system' && messages[0].content === 'child persona')
+    }
+
     check('the agent prompt is message index 0', messages[0]?.role === 'system' &&
         systemContent === buildAgentSystemPrompt(['readPage', 'editPage']))
     check('the prompt only advertises tools this run actually has',

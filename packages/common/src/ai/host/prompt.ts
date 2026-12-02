@@ -119,6 +119,13 @@ export function buildAgentSystemPrompt(toolNames: Iterable<string>): string {
  */
 export function buildAgentPrompt(context: { envelope: AgentRunEnvelope; state: AgentRunState }): AgentChatMessage[] {
     const { envelope, state } = context
+    // Delegated/team runs are created with a frozen system message in their
+    // history (persona, team role, or a plain-text instruction). Prepending a
+    // second system message produced two system turns for every child run —
+    // some providers reject it, and it also buried the child's own persona.
+    const hasOwnSystem = envelope.parentRunId != null
+        && state.messages.length > 0 && state.messages[0]?.role === 'system'
+    if (hasOwnSystem) return state.messages.slice()
     if (envelope.noTools && envelope.instruction && envelope.instruction.trim().length > 0) {
         return [{ role: 'system', content: envelope.instruction }, ...state.messages]
     }

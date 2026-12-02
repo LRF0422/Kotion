@@ -434,15 +434,37 @@ function applySubRunEvent(state: EditorAgentState, subRunId: string, event: Agen
         // "running" forever.
         case 'run.completed':
         case 'run.failed':
-        case 'run.cancelled':
+        case 'run.cancelled': {
+            // The child's terminal frame is the authority for its card. Waiting
+            // for the parent's `sub.completed` (only emitted by
+            // wait_for_children) left every card stuck at "Thinking" when the
+            // parent ran without waiting or ended first.
+            const status = event.type === 'run.completed'
+                ? 'completed' as const
+                : event.type === 'run.failed' ? 'failed' as const : 'cancelled' as const
+            const error = event.type === 'run.failed'
+                ? (event.error ?? event.code ?? '子 agent 运行失败')
+                : event.type === 'run.cancelled' ? '子 agent 已取消' : undefined
             return {
                 ...next,
+                subRuns: next.subRuns.map(sub =>
+                    sub.subRunId === subRunId
+                        ? {
+                            ...sub,
+                            status,
+                            error,
+                            answerStepId: sub.answerStepId
+                                ?? [...sub.steps].reverse().find(step => step.text.trim())?.id,
+                        }
+                        : sub
+                ),
                 toolCalls: finishRunningCalls(
                     next.toolCalls,
                     subRunId,
                     event.type === 'run.cancelled' ? '子 agent 已取消' : '子 agent 运行结束，未返回该工具结果'
                 ),
             }
+        }
         default:
             return next
     }
