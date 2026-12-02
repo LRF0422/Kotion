@@ -19,6 +19,20 @@ import { applyDocumentTitle, asTitleEditor, titleBoundary } from "./document-tit
 
 const BRIDGE_MISSING = '页面服务不可用（当前可能不在页面编辑器中）'
 
+/** Bound a page-side await so a stuck bridge can never eat the tool's whole
+ * 180s budget. The underlying work is still expected to settle on its own
+ * (the off-screen session manager bounds acquisition); this only turns a
+ * silent hang into a precise, actionable error. */
+const withDeadline = <T>(work: Promise<T>, ms: number, message: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms)
+    })
+    return Promise.race([work, deadline]).finally(() => {
+        if (timer) clearTimeout(timer)
+    })
+}
+
 /**
  * Map a successful `createSpace` result to a renderable artifact.
  *
@@ -609,7 +623,11 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
             let spaceId: string | undefined
             let pageType: string | undefined
             try {
-                const meta = await readMetadata(id)
+                const meta = await withDeadline(
+                    readMetadata(id),
+                    15_000,
+                    `读取页面 ${id} 的元数据超时（15s）。页面服务可能仍在加载；不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
+                )
                 title = meta.title
                 spaceId = meta.spaceId == null ? undefined : String(meta.spaceId)
                 // Passed to the surface so it can refuse a page that has no
@@ -620,6 +638,41 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
                 return { error: `无法读取页面 ${id}: ${error instanceof Error ? error.message : '未知错误'}` }
             }
 
+            // A page whose space was deleted can never produce a collaboration
+            // session: the off-screen editor waits for a room that will never
+            // sync, then every later tool call piles up behind it. Detect it here
+            // and fail fast with an actionable reason instead of burning 30s.
+            if (spaceId) {
+                try {
+                    const space = await withDeadline(
+                        resolveService('spacePageService').spaces.getSpace(spaceId),
+                        5_000,
+                        'space lookup timed out',
+                    )
+                    if (!space) {
+                        return {
+                            error: `页面 ${id} 所属空间 ${spaceId} 不存在或已被删除，无法建立编辑会话。请把页面移动到正常空间，或新建一个页面后再编辑。`,
+                        }
+                    }
+                } catch (error) {
+                    const known = error as { status?: number; code?: number | string } | null
+                    const message = error instanceof Error ? error.message : String(error)
+                    // The gateway may express "missing space" as HTTP 404, a
+                    // business code, or a localized 400. All three mean the same
+                    // thing here: no collaboration room can ever be created.
+                    const missing = known?.status === 404
+                        || String(known?.code) === '404'
+                        || /不存在|not\s*found|NOT_FOUND/i.test(message)
+                    if (missing) {
+                        return {
+                            error: `页面 ${id} 所属空间 ${spaceId} 不存在或已被删除，无法建立编辑会话。请把页面移动到正常空间，或新建一个页面后再编辑。`,
+                        }
+                    }
+                    // Space lookup is a guard, not a prerequisite: a transient
+                    // failure must not block a page that may still be editable.
+                }
+            }
+
             const binding = context?.sessionBinding ?? getSessionPageBinding()
             const owner = context?.owner ?? null
 
@@ -627,7 +680,11 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
             // its own document, so parallel agents stop fighting over one target.
             if (owner && binding?.editPageFor) {
                 try {
-                    const target = await binding.editPageFor(owner, { pageId: id, title, spaceId, pageType })
+                    const target = await withDeadline(
+                        binding.editPageFor(owner, { pageId: id, title, spaceId, pageType }),
+                        30_000,
+                        `切换子 agent 编辑目标超时（30s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
+                    )
                     return {
                         success: true,
                         pageId: id,
@@ -642,7 +699,11 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
 
             if (binding?.editPage) {
                 try {
-                    const target = await binding.editPage({ pageId: id, title, spaceId, pageType })
+                    const target = await withDeadline(
+                        binding.editPage({ pageId: id, title, spaceId, pageType }),
+                        30_000,
+                        `切换编辑目标超时（30s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
+                    )
                     return {
                         success: true,
                         pageId: id,

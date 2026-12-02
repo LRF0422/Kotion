@@ -51,6 +51,21 @@ async function checkExecutorSingleFlight(): Promise<void> {
     assert.equal(executions, 1, 'completed callId executions must use the cache')
 }
 
+async function checkInBandErrorIsFailure(): Promise<void> {
+    const executor = new EditorToolExecutor({
+        resolveTools: () => ({
+            brokenBridge: {
+                description: 'test',
+                inputSchema: {},
+                execute: async () => ({ error: '页面服务不可用' }),
+            },
+        }),
+    })
+    const outcome = await executor.execute('call-in-band', 'brokenBridge', {})
+    assert.equal(outcome.ok, false, 'an in-band error result must not be recorded as success')
+    assert.match(outcome.error ?? '', /页面服务不可用/)
+}
+
 function checkToolBatchSnapshot(): void {
     const ids = ['call-a', 'call-b']
     const batch = createPendingToolBatch('run-1', ids)
@@ -907,6 +922,7 @@ async function checkExecutorHonorsToolAllowList(): Promise<void> {
 
 async function main(): Promise<void> {
     await checkExecutorSingleFlight()
+    await checkInBandErrorIsFailure()
     checkToolBatchSnapshot()
     checkPendingAckDecision()
     checkWatchdogReachesItsForcePass()

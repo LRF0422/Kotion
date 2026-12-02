@@ -42,12 +42,31 @@ const IDLE_TIMEOUT_MS = 60_000
 let maxSessions = 6
 /** Acquire wait cap — readiness must arrive within this window or the caller errors. */
 let acquireTimeoutMs = 15_000
+/**
+ * How long a closing session may spend in its final flush.
+ *
+ * A save that never settles (offline room, stuck network, deleted space) used
+ * to keep the record in `closing` forever: every later acquire for that page
+ * awaited `record.closed` and hung until the tool's 180s deadline. The page
+ * then looked "permanently broken" to the model, which retried the same call.
+ * After this window the editor is dropped anyway (its server-side doc is the
+ * source of truth for the next mount).
+ */
+let flushTimeoutMs = 10_000
 
 /** Adjust the acquire wait cap (tests / hosts with very slow rooms). */
 export function setAcquireTimeoutMs(ms: number): void {
     if (!Number.isFinite(ms) || ms <= 0) return
     acquireTimeoutMs = Math.floor(ms)
 }
+
+/** Adjust the closing-flush cap (tests / hosts with slow persistence). */
+export function setFlushTimeoutMs(ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0) return
+    flushTimeoutMs = Math.floor(ms)
+}
+
+const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 /** Generation source: monotonic across the app so a reset never reuses a key. */
 let nextGeneration = 1
 
@@ -139,8 +158,20 @@ const destroySession = async (pageId: string): Promise<void> => {
     // re-acquire during the flush installed a NEW record whose refCount was
     // then decremented by the old handle's release — a refCount leak.
     try {
-        await record.flush?.()
-    } catch { /* stays dirty server-side; the collab doc still has the edits */ }
+        await Promise.race([
+            record.flush?.() ?? Promise.resolve(),
+            sleep(flushTimeoutMs).then(() => {
+                throw new Error(`flush timed out after ${flushTimeoutMs}ms`)
+            }),
+        ])
+    } catch (error) {
+        // Stays dirty server-side; the collab doc still has the edits. Never
+        // let a stuck save wedge every future acquire for this page.
+        console.warn('[agent] offscreen session flush did not finish; dropping it', {
+            pageId,
+            error: error instanceof Error ? error.message : String(error),
+        })
+    }
     // Only drop when the map still holds THIS record (re-acquire race guard).
     if (sessions.get(pageId) === record) {
         sessions.delete(pageId)
@@ -262,8 +293,22 @@ async function acquireSession(id: string): Promise<OffscreenSessionHandle> {
     for (;;) {
         let record = sessions.get(id)
         if (record?.status === 'closing') {
-            // Never hand out the editor that is currently being destroyed.
-            await record.closed
+            // Never hand out the editor that is currently being destroyed. The
+            // wait is bounded even if a foreign host never resolves `closed`.
+            const closed = await Promise.race([
+                (record.closed ?? Promise.resolve()).then(() => true),
+                sleep(acquireTimeoutMs).then(() => false),
+            ])
+            if (!closed) {
+                console.warn('[agent] closing session did not finish in time; replacing it', {
+                    pageId: id,
+                    generation: record.generation,
+                })
+                if (sessions.get(id) === record) {
+                    sessions.delete(id)
+                    notify()
+                }
+            }
             continue
         }
         if (record && (record.status === 'error'

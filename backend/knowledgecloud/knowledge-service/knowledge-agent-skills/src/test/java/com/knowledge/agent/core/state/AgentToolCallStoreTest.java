@@ -67,6 +67,7 @@ class AgentToolCallStoreTest {
         assertEquals(CALL, captor.getValue().getCallId());
         assertEquals(RUN, captor.getValue().getRunId());
         assertEquals("editPage", captor.getValue().getToolName());
+        assertEquals(Integer.valueOf(0), captor.getValue().getResultTruncated());
     }
 
     @Test

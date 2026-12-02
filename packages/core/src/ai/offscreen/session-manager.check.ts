@@ -13,6 +13,7 @@
 import {
     offscreenSessionManager as manager,
     setAcquireTimeoutMs,
+    setFlushTimeoutMs,
 } from './session-manager'
 
 const assert = (condition: unknown, message: string): void => {
@@ -150,6 +151,29 @@ async function checkClosingRecordIsNotHandedOut(): Promise<void> {
     handle.release()
 }
 
+async function checkStuckFlushDoesNotWedgeAcquire(): Promise<void> {
+    setFlushTimeoutMs(80)
+    const first = manager.acquire('g')
+    manager.markReady('g', {
+        editor: live('g1'),
+        // A save that never settles (offline room, stuck HTTP, deleted space).
+        flush: () => new Promise<void>(() => { /* never */ }),
+    })
+    const handle = await first
+    handle.release()
+    manager.destroyIdle('g')
+
+    // Acquire in the closing window: it must not wait forever on `closed`.
+    const next = manager.acquire('g')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    const generation = generationOf('g')
+    assert(typeof generation === 'number', 'a stuck flush is dropped and replaced')
+    manager.markReady('g', { editor: live('g2'), flush }, generation)
+    const replacement = await next
+    assert(replacement.editor?.id === 'g2', 'the fresh session is handed out after a stuck flush')
+    replacement.release()
+}
+
 async function main(): Promise<void> {
     setAcquireTimeoutMs(1_500)
     await checkPendingResolvesOnReady()
@@ -158,6 +182,7 @@ async function main(): Promise<void> {
     await checkStaleHandleDoesNotStealRef()
     await checkMarkErrorFailsWaitersAndAllowsRetry()
     await checkClosingRecordIsNotHandedOut()
+    await checkStuckFlushDoesNotWedgeAcquire()
     await manager.destroyAll()
     console.log('offscreen session-manager checks passed')
 }

@@ -61,7 +61,8 @@ public class AgentToolCallEntity implements Serializable {
 
     private String resultJson;
 
-    private Integer resultTruncated;
+    /** 0/1; always non-null because agent_tool_call.result_truncated is NOT NULL. */
+    private Integer resultTruncated = 0;
 
     private String error;
 

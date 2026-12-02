@@ -91,7 +91,20 @@ function raceToolDeadline<T>(
     meta: { tool: string; callId: string; owner: string | null; mutating: boolean; documentId: string | null },
 ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+        const startedAt = Date.now()
+        // Heartbeat: a hung tool used to leave no trace until the deadline, so
+        // the only symptom was "Working…" for three minutes. These lines let a
+        // devtools/log capture identify the stuck phase (acquire, save, HTTP).
+        const heartbeat = setInterval(() => {
+            console.warn('[agent] tool still running', {
+                ...meta,
+                displayName,
+                elapsedMs: Date.now() - startedAt,
+                deadlineMs: ms,
+            })
+        }, 20_000)
         const timer = setTimeout(() => {
+            clearInterval(heartbeat)
             console.warn('[agent] tool execution deadline hit', { ...meta, timeoutMs: ms })
             reject(new Error(
                 `工具执行超时（${Math.round(ms / 1000)}s）：${displayName} 未返回结果。`
@@ -99,8 +112,8 @@ function raceToolDeadline<T>(
             ))
         }, ms)
         promise.then(
-            value => { clearTimeout(timer); resolve(value) },
-            error => { clearTimeout(timer); reject(error) },
+            value => { clearTimeout(timer); clearInterval(heartbeat); resolve(value) },
+            error => { clearTimeout(timer); clearInterval(heartbeat); reject(error) },
         )
     })
 }
@@ -308,14 +321,41 @@ export class EditorToolExecutor {
                     error: '当前页面为只读，无法执行修改操作（只读协作邀请或只读页面）。如需编辑，请让邀请人授予编辑权限后重新进入。',
                 }
             } else {
-            const tools = await this.resolveTools(owner, {
+            // Resolving tools may acquire an editor for the target page. That
+            // path had no deadline of its own: a stuck off-screen flush or a
+            // room that never synced left the call pending forever, so the
+            // model saw neither a result nor the 90s/180s tool deadline. Bound
+            // it here, before the tool-level deadline starts.
+            const resolvedTools = this.resolveTools(owner, {
                 mutating,
-                // Unknown tools stay editor-bound (conservative): acquiring the
-                // target is how we avoid running a document tool against the
-                // wrong page, and the resolver reports a missing target clearly.
+                // Unknown tools stay editor-bound (conservative): acquiring
+                // the target is how we avoid running a document tool against
+                // the wrong page, and the resolver reports a missing target
+                // clearly.
                 requiresEditor: this.needsEditor ? this.needsEditor(toolName) : true,
                 toolName,
             })
+            // Keep the synchronous path synchronous: adding a Promise.race
+            // there changes microtask timing that the single-flight contract
+            // (two calls in the same tick) depends on.
+            let tools: ToolsRecord
+            if (resolvedTools && typeof (resolvedTools as Promise<ToolsRecord>).then === 'function') {
+                let resolveTimer: ReturnType<typeof setTimeout> | undefined
+                tools = await Promise.race([
+                    resolvedTools as Promise<ToolsRecord>,
+                    new Promise<never>((_, reject) => {
+                        resolveTimer = setTimeout(() => reject(new Error(
+                            `编辑目标准备超时（15s）：${toolName} 需要的页面编辑器尚未就绪。`
+                            + '页面可能仍在打开或同步；不要用相同参数立即重试，'
+                            + '先确认页面可正常打开，或告知用户该操作暂时不可用。'
+                        )), 15_000)
+                    }),
+                ]).finally(() => {
+                    if (resolveTimer) clearTimeout(resolveTimer)
+                })
+            } else {
+                tools = resolvedTools as ToolsRecord
+            }
             // The backend routes names loosely (a namespaced plugin tool may
             // arrive by its bare local name, or with an invented namespace), so
             // resolve the same way before declaring the tool unavailable.
@@ -363,7 +403,17 @@ export class EditorToolExecutor {
                         documentId,
                     })
                     : await work
-                outcome = { ok: true, result }
+                // Tools that report failure in-band (e.g. `{ error: '…' }`)
+                // must not be recorded as success: the model and the grounding
+                // ledger otherwise treat a broken bridge as a completed step.
+                const inBandError = result && typeof result === 'object'
+                    ? (result as { error?: unknown }).error
+                    : undefined
+                if (typeof inBandError === 'string' && inBandError.length > 0) {
+                    outcome = { ok: false, error: inBandError }
+                } else {
+                    outcome = { ok: true, result }
+                }
             }
             }
         } catch (error: any) {

@@ -51,7 +51,7 @@ public interface AgentToolCallMapper extends BaseMapper<AgentToolCallEntity> {
             + "VALUES (#{callId}, #{runId}, #{conversationId,jdbcType=VARCHAR}, #{tenantId}, #{userId}, "
             + "#{toolName}, #{argsHash}, #{argsJson,jdbcType=LONGVARCHAR}, #{status}, "
             + "#{approvalJson,jdbcType=LONGVARCHAR}, #{approvalExpiresAt,jdbcType=BIGINT}, "
-            + "#{approvalNote,jdbcType=VARCHAR}, #{resultJson,jdbcType=LONGVARCHAR}, #{resultTruncated}, "
+            + "#{approvalNote,jdbcType=VARCHAR}, #{resultJson,jdbcType=LONGVARCHAR}, COALESCE(#{resultTruncated,jdbcType=INTEGER}, 0), "
             + "#{error,jdbcType=VARCHAR}, #{idempotencyKey}, #{attempt}, "
             + "#{startedAt,jdbcType=BIGINT}, #{finishedAt,jdbcType=BIGINT}, #{createTime}, #{updateTime})")
     int insertCall(AgentToolCallEntity entity);
@@ -77,7 +77,7 @@ public interface AgentToolCallMapper extends BaseMapper<AgentToolCallEntity> {
 
     /** started/approved -> completed/failed. A completed row keeps its first result. */
     @Update("UPDATE agent_tool_call SET status = #{status}, "
-            + "result_json = #{resultJson,jdbcType=LONGVARCHAR}, result_truncated = #{resultTruncated}, "
+            + "result_json = #{resultJson,jdbcType=LONGVARCHAR}, result_truncated = COALESCE(#{resultTruncated,jdbcType=INTEGER}, 0), "
             + "error = #{error,jdbcType=VARCHAR}, finished_at = #{now}, update_time = #{now} "
             + "WHERE run_id = #{runId} AND call_id = #{callId} "
             + "AND tenant_id = #{tenantId} AND user_id = #{userId} "
