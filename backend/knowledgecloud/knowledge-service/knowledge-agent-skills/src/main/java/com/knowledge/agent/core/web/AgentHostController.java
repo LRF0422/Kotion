@@ -457,8 +457,16 @@ public class AgentHostController {
         AgentHostDtos.CheckpointView view = new AgentHostDtos.CheckpointView();
         view.setRunId(runId);
         view.setSeq(entity.getSeq() == null ? 0L : entity.getSeq().longValue());
-        view.setSchemaVersion(1);
-        view.setState(parseJson(entity.getStateJson()));
+        Object state = parseJson(entity.getStateJson());
+        int schemaVersion = 1;
+        if (state instanceof Map) {
+            Object version = ((Map<?, ?>) state).get("schemaVersion");
+            if (version instanceof Number) {
+                schemaVersion = ((Number) version).intValue();
+            }
+        }
+        view.setSchemaVersion(schemaVersion);
+        view.setState(state);
         view.setUpdatedAt(entity.getCreateTime());
         return view;
     }

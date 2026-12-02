@@ -98,6 +98,12 @@ public class HostCheckpointStore {
         }
 
         String json = normalizeState(run.getRunId(), seq, cmd.getState());
+        int maxBytes = properties.getHost().getMaxCheckpointBytes();
+        if (maxBytes > 0 && json != null
+                && json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes) {
+            throw HostException.badRequest("checkpoint state exceeds " + maxBytes
+                    + " bytes; compact the transcript before saving");
+        }
         long now = System.currentTimeMillis();
 
         int updated = checkpointMapper.updateIfNotNewer(run.getRunId(), seq, json, now);

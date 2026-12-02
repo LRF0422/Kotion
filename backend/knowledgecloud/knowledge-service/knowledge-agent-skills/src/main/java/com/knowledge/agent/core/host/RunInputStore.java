@@ -85,6 +85,7 @@ public class RunInputStore {
                     + " (expected user_message|tool_results|plan_decision|budget_decision)");
         }
         String idempotencyKey = HostRuns.requireText(cmd.getIdempotencyKey(), 128, "idempotencyKey");
+        validatePayload(kind, cmd.getPayload());
         String inputId = HostRuns.trimToNull(cmd.getInputId(), 64);
         if (inputId == null) {
             inputId = "in_" + UUID.randomUUID().toString().replace("-", "");
@@ -97,7 +98,12 @@ public class RunInputStore {
         entity.setTenantId(run.getTenantId());
         entity.setUserId(run.getUserId());
         entity.setKind(kind);
-        entity.setPayloadJson(payloadJson(kind, cmd.getPayload()));
+        String json = payloadJson(kind, cmd.getPayload());
+        int maxPayload = properties.getHost().getMaxInputPayloadChars();
+        if (maxPayload > 0 && json != null && json.length() > maxPayload) {
+            throw HostException.badRequest("input payload exceeds " + maxPayload + " characters");
+        }
+        entity.setPayloadJson(json);
         entity.setIdempotencyKey(idempotencyKey);
         entity.setStatus(STATUS_PENDING);
         entity.setCreateTime(now);
@@ -177,6 +183,63 @@ public class RunInputStore {
         }
         leaseStore.renewOrThrow(run, hostId, cmd.getFencingToken().longValue(), cmd.getTtlMs());
         return inputMapper.ack(run.getRunId(), ids, System.currentTimeMillis());
+    }
+
+    /**
+     * Reject a malformed union member at the boundary. The engine parses this
+     * payload as an {@code AgentRunInput}; a missing {@code content}/{@code results}
+     * or a stringly-typed flag would otherwise fail the loop after the client
+     * already got a 200.
+     */
+    private void validatePayload(String kind, Object payload) {
+        if (payload == null) {
+            throw HostException.badRequest("input payload is required for " + kind);
+        }
+        if (!(payload instanceof Map)) {
+            throw HostException.badRequest("input payload must be an object");
+        }
+        Map<?, ?> body = (Map<?, ?>) payload;
+        if (KIND_USER_MESSAGE.equals(kind)) {
+            if (!(body.get("content") instanceof String)) {
+                throw HostException.badRequest("user_message.content must be a string");
+            }
+            return;
+        }
+        if (KIND_TOOL_RESULTS.equals(kind)) {
+            Object raw = body.get("results");
+            if (!(raw instanceof List) || ((List<?>) raw).isEmpty()) {
+                throw HostException.badRequest("tool_results.results must be a non-empty array");
+            }
+            List<?> results = (List<?>) raw;
+            if (results.size() > 200) {
+                throw HostException.badRequest("tool_results.results accepts at most 200 items");
+            }
+            for (int i = 0; i < results.size(); i++) {
+                Object item = results.get(i);
+                if (!(item instanceof Map)) {
+                    throw HostException.badRequest("tool_results.results[" + i + "] must be an object");
+                }
+                Map<?, ?> result = (Map<?, ?>) item;
+                if (HostRuns.isBlank(result.get("callId") == null ? null : String.valueOf(result.get("callId")))) {
+                    throw HostException.badRequest("tool_results.results[" + i + "].callId is required");
+                }
+                if (!(result.get("ok") instanceof Boolean)) {
+                    throw HostException.badRequest("tool_results.results[" + i + "].ok must be a boolean");
+                }
+            }
+            return;
+        }
+        if (KIND_PLAN_DECISION.equals(kind)) {
+            if (!(body.get("approved") instanceof Boolean)) {
+                throw HostException.badRequest("plan_decision.approved must be a boolean");
+            }
+            return;
+        }
+        if (KIND_BUDGET_DECISION.equals(kind)) {
+            if (!(body.get("granted") instanceof Boolean)) {
+                throw HostException.badRequest("budget_decision.granted must be a boolean");
+            }
+        }
     }
 
     /**

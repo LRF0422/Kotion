@@ -589,6 +589,10 @@ public class AgentCoreProperties {
          * {@code max_allowed_packet} in a single INSERT.
          */
         private int maxBatchBytes = 3_000_000;
+        /** Maximum characters of one input payload (user message / tool results). */
+        private int maxInputPayloadChars = 1_000_000;
+        /** Maximum UTF-8 bytes of one checkpoint state (one INSERT packet). */
+        private int maxCheckpointBytes = 8_000_000;
         /** Maximum characters of one event payload (LONGTEXT, so this is a sanity cap). */
         private int maxEventPayloadChars = 4_000_000;
         /** Maximum pending inputs returned by claim / the pending-inputs list. */
