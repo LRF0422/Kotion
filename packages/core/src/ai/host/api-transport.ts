@@ -104,7 +104,7 @@ async function requestJson<T>(
         if (controller.signal.aborted) {
             throw new AgentStateError(
                 'AGENT_STATE_TIMEOUT',
-                'Agent state request timed out after ' + STATE_REQUEST_TIMEOUT_MS + 'ms: ' + api.name
+                'Agent state request timed out after ' + STATE_REQUEST_TIMEOUT_MS + 'ms: ' + api.method + ' ' + api.url
             )
         }
         throw error

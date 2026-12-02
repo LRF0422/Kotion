@@ -426,7 +426,16 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
                 let boundToSession = false
                 let bindError: string | undefined
                 if (bindToSession) {
-                    const bound = await resolveEditorForPage(editor, created.pageId, active.pageId, context?.sessionBinding)
+                    // Binding is a convenience, not part of creating the page. A
+                    // missing off-screen editor used to await forever, so the
+                    // executor killed the whole call at 180s and the page (already
+                    // created) looked like a failure. Bound it and report the
+                    // binding error in the result instead.
+                    const bound = await withTimeout(
+                        resolveEditorForPage(editor, created.pageId, active.pageId, context?.sessionBinding),
+                        BIND_EDITOR_TIMEOUT_MS,
+                        { editor: null, switched: false, error: '绑定编辑器超时（10s），页面已创建但未设为编辑目标' }
+                    )
                     // Only claim the page became the edit target when the switch
                     // actually happened (hosts without the binding cannot).
                     boundToSession = bound.switched
@@ -748,6 +757,24 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
  * here was a real target-loss bug (the conversation silently followed whichever
  * page a cross-page tool touched).
  */
+const BIND_EDITOR_TIMEOUT_MS = 10_000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    return new Promise<T>(resolve => {
+        const timer = setTimeout(() => resolve(fallback), timeoutMs)
+        promise.then(
+            value => {
+                clearTimeout(timer)
+                resolve(value)
+            },
+            () => {
+                clearTimeout(timer)
+                resolve(fallback)
+            }
+        )
+    })
+}
+
 const resolveEditorForPage = async (
     currentEditor: Editor,
     pageId: string | undefined,
