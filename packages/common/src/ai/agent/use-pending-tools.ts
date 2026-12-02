@@ -16,11 +16,11 @@ import { decideToolExecution } from './tool-ledger'
 import {
     createPendingToolBatch,
     decidePendingAck,
+    executablePendingCalls,
     matchesPendingToolBatch,
     PENDING_ACK_FORCE_ATTEMPT,
     pendingAckBackoffMs,
     pendingAckForcesExecution,
-    pendingBatchIsEditorIndependent,
     pendingCallIdCandidates,
     type PendingToolBatch,
 } from './tool-batch'
@@ -62,7 +62,7 @@ export interface UsePendingToolExecutionOptions {
 }
 
 export interface UsePendingToolExecutionApi {
-    executePendingTools: () => Promise<void>
+    executePendingTools: (options?: { includeEditorBound?: boolean }) => Promise<void>
     /** Force a re-submit of the current pending batch (manual retry). */
     retryPendingTools: () => void
     /** Clear the batch + retry timers (new turn / cancel / reset). */
@@ -145,28 +145,23 @@ export function usePendingToolExecution(
         ackAttemptsRef.current = 0
     }, [])
 
-    const executePendingTools = useCallback(async () => {
+    const executePendingTools = useCallback(async (options?: { includeEditorBound?: boolean }) => {
         const current = stateRef.current
         const generation = generationRef.current
         // Candidates come from BOTH sources: the run.suspended payload and the
         // tape. A lost suspend frame leaves the tape showing calls as running
         // while `pendingToolIds` stays empty — keying the batch on the latter
         // alone left such a run with spinners and no execution at all.
-        const callIds = pendingCallIdCandidates(current.pendingToolIds, current.toolCalls)
-        if (!current.runId || callIds.length === 0) return
-        const retryKey = current.runId + ':' + callIds.join(',')
-        if (toolRetryKeyRef.current !== retryKey) {
-            toolRetryKeyRef.current = retryKey
-            toolRetryAttemptRef.current = 0
-        }
-        if (matchesPendingToolBatch(toolBatchRef.current, current.runId, callIds)) {
-            return
-        }
-        toolBatchRef.current = createPendingToolBatch(current.runId, callIds)
+        const allCallIds = pendingCallIdCandidates(current.pendingToolIds, current.toolCalls)
+        if (!current.runId || allCallIds.length === 0) return
+
         submittingRef.current = true
 
         try {
-            const missing = callIds.filter(callId =>
+            // Missing tape records have no tool name, so they cannot be classified
+            // as editor-free. Hydrate from the run view first; the next effect pass
+            // then executes the subset it can.
+            const missing = allCallIds.filter(callId =>
                 !stateRef.current.toolCalls.some(call => call.callId === callId)
             )
             if (missing.length > 0) {
@@ -187,10 +182,43 @@ export function usePendingToolExecution(
                 return
             }
 
+            // A mixed batch must not freeze its editor-free calls behind a missing
+            // edit target. Execute that subset now and resume; the editor-bound
+            // remainder stays pending until the target is ready (or the watchdog
+            // forces the whole batch after its bounded wait).
+            const byCallId = new Map(stateRef.current.toolCalls.map(call => [call.callId, call.tool]))
+            const includeEditorBound = options?.includeEditorBound === true
+                || autoExecuteTools
+                || !needsEditor
+            const callIds = executablePendingCalls(
+                allCallIds,
+                callId => byCallId.get(callId),
+                needsEditor ?? (() => false),
+                includeEditorBound,
+            )
+            if (callIds.length === 0) return
+            const retryKey = current.runId + ':' + callIds.join(',')
+            if (toolRetryKeyRef.current !== retryKey) {
+                toolRetryKeyRef.current = retryKey
+                toolRetryAttemptRef.current = 0
+            }
+            if (matchesPendingToolBatch(toolBatchRef.current, current.runId, callIds)) {
+                return
+            }
+            toolBatchRef.current = createPendingToolBatch(current.runId, callIds)
+            if (callIds.length < allCallIds.length) {
+                console.info('[agent] executing the editor-free subset of a mixed batch', {
+                    runId: current.runId,
+                    callIds,
+                    deferred: allCallIds.filter(callId => !callIds.includes(callId)),
+                })
+            }
             console.log('[agent] executing pending frontend tools', {
                 runId: current.runId,
                 callIds,
+                pendingCallIds: allCallIds,
                 autoExecuteTools,
+                includeEditorBound,
             })
             const results: { callId: string; ok: boolean; result?: unknown; error?: string }[] = []
             for (const callId of callIds) {
@@ -332,7 +360,7 @@ export function usePendingToolExecution(
         } finally {
             submittingRef.current = false
         }
-    }, [client, executor, resumeWith, store])
+    }, [autoExecuteTools, needsEditor, client, executor, resumeWith, store])
 
     // Release a submitted batch only after every result is acknowledged by the
     // backend's durable tool.completed events.
@@ -384,26 +412,27 @@ export function usePendingToolExecution(
     )
 
     /**
-     * True when every pending call can run without a live editor (file / studio /
-     * host tools). Those are executed even while the edit target is not ready: the
-     * readiness gate protects document tools from a half-switched editor, it must
-     * not freeze an entire batch behind it — that is what left the main agent's
-     * `writePluginProjectFile` batch unexecuted until the server's tool timeout.
+     * Calls that can run now: everything when the edit target is ready, otherwise
+     * only the editor-free subset. A mixed batch executes that subset immediately
+     * and leaves the document calls pending instead of freezing the whole batch
+     * for the watchdog's ~21s.
      */
-    const editorIndependentBatch = useMemo(() => {
-        if (!needsEditor || pendingCandidates.length === 0) return false
+    const hasRunnablePending = useMemo(() => {
+        if (pendingCandidates.length === 0) return false
+        if (autoExecuteTools || !needsEditor) return true
         const byCallId = new Map(state.toolCalls.map(call => [call.callId, call.tool]))
-        return pendingBatchIsEditorIndependent(
+        return executablePendingCalls(
             pendingCandidates,
             callId => byCallId.get(callId),
             needsEditor,
-        )
-    }, [needsEditor, pendingCandidates, state.toolCalls])
+            false,
+        ).length > 0
+    }, [autoExecuteTools, needsEditor, pendingCandidates, state.toolCalls])
 
     // Auto-execute frontend tools when the run pauses for them.
     const gateSkipLoggedRef = useRef<string>('')
     useEffect(() => {
-        const gateOpen = autoExecuteTools || editorIndependentBatch
+        const gateOpen = autoExecuteTools || hasRunnablePending
         if ((!gateOpen && pendingCandidates.length > 0)
             || (pendingCandidates.length > 0 && state.phase !== 'waiting-tools')) {
             // A pending batch the client knows about but cannot run yet: explain
@@ -420,7 +449,7 @@ export function usePendingToolExecution(
                 })
             }
         }
-        if ((!autoExecuteTools && !editorIndependentBatch)
+        if ((!autoExecuteTools && !hasRunnablePending)
             || state.phase !== 'waiting-tools'
             || pendingCandidates.length === 0
             || state.lastSeq < attachReplayThroughRef.current) {
@@ -428,7 +457,7 @@ export function usePendingToolExecution(
         }
         void executePendingTools()
     }, [
-        autoExecuteTools, editorIndependentBatch, pendingCandidates, state.phase,
+        autoExecuteTools, hasRunnablePending, pendingCandidates, state.phase,
         state.lastSeq, state.toolRetryToken, executePendingTools,
     ])
 
@@ -462,6 +491,27 @@ export function usePendingToolExecution(
         if (!mountedRef.current || !current.runId) return
         const candidates = pendingCallIdCandidates(current.pendingToolIds, current.toolCalls)
         if (candidates.length === 0) return
+        // A mixed batch leaves its editor-bound calls pending after the
+        // editor-free subset has been submitted. The server keeps saying
+        // WAITING_TOOLS for those, which is not a dropped resume: do not
+        // re-submit (and do not force an editor tool onto a half-switched
+        // target) before the same bounded wait the batch gate uses.
+        const byCallId = new Map(current.toolCalls.map(call => [call.callId, call.tool]))
+        const runnableNow = needsEditor && !autoExecuteTools
+            ? executablePendingCalls(
+                candidates,
+                callId => byCallId.get(callId),
+                needsEditor,
+                false,
+            )
+            : candidates
+        if (runnableNow.length < candidates.length
+            && ackAttemptsRef.current < PENDING_ACK_FORCE_ATTEMPT) {
+            const waitPasses = ackAttemptsRef.current
+            ackAttemptsRef.current = waitPasses + 1
+            scheduleAckPass(pendingAckBackoffMs(waitPasses))
+            return
+        }
         if (submittingRef.current) {
             // An execution is mid-flight; look again after the next backoff so a
             // submit the server silently drops is still retried.
@@ -566,11 +616,13 @@ export function usePendingToolExecution(
             )
         }
         toolBatchRef.current = null
-        void executePendingTools()
+        // Past the bounded wait, run even editor-bound calls: their own error is
+        // actionable, a silent park is not.
+        void executePendingTools({ includeEditorBound: true })
         // The POST can be accepted and still dropped: stay armed so the batch is
         // re-submitted rather than left spinning with no further events.
         scheduleAckPass(pendingAckBackoffMs(ackAttemptsRef.current))
-    }, [autoExecuteTools, client, dispatch, executePendingTools, scheduleAckPass])
+    }, [autoExecuteTools, needsEditor, client, dispatch, executePendingTools, scheduleAckPass])
     // The re-arm chain reads the latest check through a ref: the timer cannot
     // depend on a callback that depends on it.
     checkPendingAckRef.current = checkPendingAck

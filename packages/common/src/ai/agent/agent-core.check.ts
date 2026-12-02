@@ -11,6 +11,7 @@ import {
     matchesPendingToolBatch,
     pendingAckBackoffMs,
     pendingAckForcesExecution,
+    executablePendingCalls,
     pendingBatchIsEditorIndependent,
     pendingCallIdCandidates,
 } from './tool-batch'
@@ -754,6 +755,21 @@ function checkEditorIndependentBatchRunsWithoutGate(): void {
         pendingBatchIsEditorIndependent([], toolOf, () => false),
         false,
         'an empty batch is not "independent"'
+    )
+    assert.deepEqual(
+        executablePendingCalls(['c1', 'c2', 'c3'], toolOf, fileTool, false),
+        ['c1', 'c2'],
+        'a mixed batch runs its file/studio calls immediately and keeps the editor-bound one pending'
+    )
+    assert.deepEqual(
+        executablePendingCalls(['c1', 'c2', 'c3'], toolOf, fileTool, true),
+        ['c1', 'c2', 'c3'],
+        'the forced pass includes editor-bound calls'
+    )
+    assert.deepEqual(
+        executablePendingCalls(['unknown'], toolOf, fileTool, false),
+        [],
+        'an unknown call is never selected by the safe subset'
     )
 }
 

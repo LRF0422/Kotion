@@ -75,6 +75,29 @@ export function pendingBatchIsEditorIndependent(
 }
 
 /**
+ * The subset of a pending batch that can run right now.
+ *
+ * A mixed batch (for example `createPage` + `writePluginProjectFile` + a
+ * document edit) must not make the editor-free calls wait for a missing
+ * editor. This selects the editor-independent calls so the hook can execute and
+ * resume that subset; the editor-bound remainder stays pending and runs when
+ * the target becomes ready (or on the watchdog's forced pass). Unknown tools
+ * stay with the editor-bound side; a wrong document is worse than a short wait.
+ */
+export function executablePendingCalls(
+    callIds: string[],
+    toolOf: (callId: string) => string | undefined,
+    needsEditor: (toolName: string) => boolean,
+    includeEditorBound: boolean,
+): string[] {
+    if (includeEditorBound) return [...callIds]
+    return callIds.filter(callId => {
+        const tool = toolOf(callId)
+        return tool !== undefined && tool !== '' && needsEditor(tool) === false
+    })
+}
+
+/**
  * Decide from the run view whether an unacknowledged batch must be re-submitted.
  *
  * A batch is delivered only when the server acknowledges it (durable
