@@ -582,6 +582,13 @@ public class AgentCoreProperties {
         private int protocolVersion = 1;
         /** Maximum events accepted in one append batch. */
         private int maxEventsPerBatch = 500;
+        /**
+         * Maximum UTF-8 bytes of event payloads accepted in one append batch.
+         * The client chunks at a lower ceiling (2.5 MB); this is the server's
+         * backstop against a hand-written or older client exceeding
+         * {@code max_allowed_packet} in a single INSERT.
+         */
+        private int maxBatchBytes = 3_000_000;
         /** Maximum characters of one event payload (LONGTEXT, so this is a sanity cap). */
         private int maxEventPayloadChars = 4_000_000;
         /** Maximum pending inputs returned by claim / the pending-inputs list. */

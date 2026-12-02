@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.knowledge.agent.core.checkpoint.Checkpoint;
 import com.knowledge.agent.core.config.AgentCoreProperties;
+import com.knowledge.agent.core.entity.AgentHostLeaseEntity;
 import com.knowledge.agent.core.entity.AgentRunCheckpointEntity;
 import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.entity.AgentRunEnvelopeEntity;
@@ -265,6 +266,20 @@ public class AgentHostController {
             @RequestBody(required = false) AgentHostDtos.FinalizeRequest request) {
         AgentStateIdentity.Identity identity = AgentStateIdentity.require();
         AgentRunEntity run = hostRuns.require(identity.tenantId, identity.userId, runId);
+        // A stale device must not project its own transcript over the canonical
+        // session log. If a lease exists, the caller must still own it. A run
+        // whose lease already expired (no row) may still finalize its terminal
+        // event, so cleanup is never blocked.
+        AgentHostLeaseEntity lease = leaseStore.current(runId);
+        if (lease != null) {
+            if (request == null || request.getHostId() == null
+                    || request.getFencingToken() == null
+                    || !request.getHostId().equals(lease.getHostId())
+                    || request.getFencingToken().longValue() != lease.getFencingToken()) {
+                throw new HostException(HostException.LEASE_LOST, 409,
+                        "lease fence does not match the current owner of run " + runId);
+            }
+        }
         Checkpoint projection = null;
         if (request != null && request.getMessages() != null
                 && !request.getMessages().isEmpty()) {

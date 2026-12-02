@@ -17,6 +17,7 @@
 import type { AgentEvent } from '../../agent/types'
 import {
     AGENT_HOST_ERRORS,
+    AGENT_HOST_MAX_BATCH_BYTES,
     AGENT_HOST_MAX_EVENTS_PER_BATCH,
     type AgentEventDraft,
     type AgentFence,
@@ -83,12 +84,25 @@ export class AgentEventJournal {
         return this.flushing
     }
 
+    /** Count- and byte-bounded prefix; always at least one event. */
+    private nextBatch(): AgentEventDraft[] {
+        let bytes = 0
+        let count = 0
+        while (count < this.queue.length && count < AGENT_HOST_MAX_EVENTS_PER_BATCH) {
+            const size = utf8Length(JSON.stringify(this.queue[count]))
+            if (count > 0 && bytes + size > AGENT_HOST_MAX_BATCH_BYTES) break
+            bytes += size
+            count += 1
+        }
+        return this.queue.slice(0, Math.max(1, count))
+    }
+
     private async flushOnce(): Promise<void> {
         // One model turn can emit thousands of deltas between flushes. Send
         // them in server-sized chunks instead of failing the whole batch (and
         // stranding the run with no terminal event).
         while (this.queue.length > 0) {
-            const events = this.queue.slice(0, AGENT_HOST_MAX_EVENTS_PER_BATCH)
+            const events = this.nextBatch()
             const baseSeq = this.committed
             const batchId = this.options.newId()
             let attempt = 0
@@ -115,15 +129,15 @@ export class AgentEventJournal {
                         await new Promise(resolve => setTimeout(resolve, 200 * attempt))
                         continue
                     }
-                    if (error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT) {
-                    // The batch landed but the response was lost: the server tells
-                    // us the new lastSeq, which equals this batch's end. Accept it
-                    // instead of renumbering (renumbering would duplicate events).
-                        if (error.lastSeq === baseSeq + events.length) {
-                            this.queue.splice(0, events.length)
-                            this.committed = error.lastSeq
-                            break
-                        }
+                    if (error instanceof AgentStateError
+                        && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT
+                        && error.lastSeq === baseSeq + events.length) {
+                        // The batch landed but the response was lost: the server
+                        // tells us the new lastSeq, which equals this batch's end.
+                        // Accept it instead of renumbering (which would duplicate).
+                        this.queue.splice(0, events.length)
+                        this.committed = error.lastSeq
+                        break
                     }
                     // Lease lost / terminal / real conflict: keep the queue so a
                     // caller can inspect it, but never retry blindly into a fence
@@ -135,6 +149,7 @@ export class AgentEventJournal {
         }
     }
 }
+
 /**
  * Transient transport/5xx failures are safe to retry because the batch id is
  * stable. Fence and sequence errors are not: retrying them fights the server.
@@ -144,4 +159,11 @@ function isRetryableAppendError(error: unknown): boolean {
     if (error.code === 'AGENT_STATE_TIMEOUT') return true
     if (error.code.startsWith('AGENT_STATE_5')) return true
     return error.code === 'AGENT_STATE_429'
+}
+
+function utf8Length(text: string): number {
+    // TextEncoder is available in browsers and Node 18+; the fallback is a
+    // conservative upper bound for older runtimes.
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+    return text.length * 3
 }

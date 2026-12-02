@@ -19,6 +19,7 @@
 import type { AgentEvent, AgentToolSpec } from '../../agent/types'
 import type { LlmStreamEvent } from '../llm'
 import type { AgentRunEnvelope } from '../protocol'
+import { AGENT_HOST_MAX_BATCH_BYTES } from '../protocol'
 import { AgentRunEngine } from './run-engine'
 import { InMemoryAgentState } from './in-memory-state'
 import { ScriptedLlm } from './scripted-llm'
@@ -665,6 +666,42 @@ console.log('\nevent journal chunking')
         sizes.length === 3 && sizes.every(size => size <= 500), sizes)
     check('chunked batches advance the committed cursor to the last event',
         journal.committedSeq === 1201 && journal.pendingCount === 0,
+        { committed: journal.committedSeq, pending: journal.pendingCount })
+}
+
+// A count-only limit is not enough: 500 large tool results can exceed the
+// server's INSERT packet ceiling. The journal must also bound UTF-8 bytes.
+{
+    const sizes: number[] = []
+    const fakeState = {
+        appendEvents: async (_runId: string, request: any) => {
+            sizes.push(request.events.length)
+            return {
+                firstSeq: request.baseSeq + 1,
+                lastSeq: request.baseSeq + request.events.length,
+                accepted: request.events.length,
+            }
+        },
+    } as any
+    const journal = new AgentEventJournal({
+        runId: 'run-bytes',
+        fence: { runId: 'run-bytes', hostId: 'host-a', fencingToken: 1 },
+        state: fakeState,
+        startSeq: 0,
+        newId: (() => {
+            let id = 0
+            return () => 'bytes-' + ++id
+        })(),
+    })
+    const half = Math.floor(AGENT_HOST_MAX_BATCH_BYTES / 2) - 10_000
+    for (let index = 0; index < 3; index++) {
+        journal.append({ type: 'text.delta', content: 'x'.repeat(half) })
+    }
+    await journal.flush()
+    check('large events are split by the byte ceiling',
+        sizes.length === 2 && sizes[0] === 2 && sizes[1] === 1, sizes)
+    check('byte-chunked batches still advance the cursor',
+        journal.committedSeq === 3 && journal.pendingCount === 0,
         { committed: journal.committedSeq, pending: journal.pendingCount })
 }
 

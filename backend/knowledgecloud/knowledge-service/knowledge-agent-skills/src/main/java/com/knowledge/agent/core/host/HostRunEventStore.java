@@ -14,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -129,6 +130,8 @@ public class HostRunEventStore {
         }
 
         long now = System.currentTimeMillis();
+        int maxBatchBytes = properties.getHost().getMaxBatchBytes();
+        long batchBytes = 0L;
         List<AgentRunEventEntity> rows = new ArrayList<AgentRunEventEntity>(count);
         RunEventAppendTx.TerminalSignal terminal = null;
         for (int i = 0; i < count; i++) {
@@ -162,6 +165,13 @@ public class HostRunEventStore {
             if (maxPayload > 0 && payload != null && payload.length() > maxPayload) {
                 throw HostException.badRequest("event " + i + " payload exceeds "
                         + maxPayload + " characters");
+            }
+            if (payload != null) {
+                batchBytes += payload.getBytes(StandardCharsets.UTF_8).length;
+                if (maxBatchBytes > 0 && batchBytes > maxBatchBytes) {
+                    throw HostException.badRequest("event batch exceeds "
+                            + maxBatchBytes + " bytes; split it into smaller batches");
+                }
             }
             AgentRunEventEntity row = new AgentRunEventEntity();
             row.setRunId(run.getRunId());

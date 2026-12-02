@@ -64,6 +64,13 @@ export const AGENT_HOST_PROTOCOL_VERSION = 1
  */
 export const AGENT_HOST_MAX_EVENTS_PER_BATCH = 500
 
+/**
+ * Byte ceiling for one event batch. A batch of 500 large tool results can exceed
+ * MySQL's `max_allowed_packet`; the count limit alone does not protect the
+ * append. Kept below the server's limit so the client chunks first.
+ */
+export const AGENT_HOST_MAX_BATCH_BYTES = 2_500_000
+
 /** Who is allowed to execute a run. Stored on the run record. */
 export type AgentHostKind = 'client' | 'server'
 

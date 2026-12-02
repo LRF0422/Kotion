@@ -117,12 +117,16 @@ export function useSessionTranscript({
                 return
             }
             if (cancelled) return
-            if (remote && remote.length > 0 && local.length <= remote.length) {
+            if (remote && remote.length > 0) {
+                // The engine-owned session log is authoritative even when it is
+                // shorter than the local cache: the cache can contain a turn the
+                // run never finalized, and importing it would overwrite the
+                // canonical transcript (the exact "old questions come back" bug).
                 settle(remote)
             } else if (local.length > 0) {
-                // Engine has no transcript (or a shorter, window-seeded one):
-                // migrate the richer local history once. The backend accepts a
-                // strictly longer import and reports whether it used it.
+                // No engine transcript at all (legacy session): migrate the local
+                // history once. The backend accepts a strictly longer import and
+                // reports whether it used it.
                 const current = metaRef.current
                 if (current) {
                     void importRemoteSession(current, local)

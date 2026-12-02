@@ -134,6 +134,9 @@ public final class AgentHostDtos {
 
     @Data
     public static class FinalizeRequest {
+        /** Present on current clients; lets the server reject a fenced-off owner. */
+        private String hostId;
+        private Long fencingToken;
         private Long baseSeq;
         /**
          * The client's final transcript slice. When present the projector uses
