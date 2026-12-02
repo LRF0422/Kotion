@@ -201,8 +201,10 @@ public class HostRunEventStore {
             if (raced != null) {
                 return raced;
             }
-            throw HostException.badRequest("events for seq " + (baseSeq + 1) + ".."
-                    + (baseSeq + count) + " already exist on run " + run.getRunId());
+            // A different batch already owns this range. That is a lost CAS,
+            // not a malformed request: report the current lastSeq so the client
+            // can re-read, renumber and retry instead of retrying a 400 forever.
+            throw diagnose(run.getRunId(), hostId, fencingToken, baseSeq, count);
         }
 
         // Write-through renewal: a busy host renews by writing, which is the only

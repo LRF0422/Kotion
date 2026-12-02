@@ -345,6 +345,33 @@ console.log('\ncheckpoint validity')
 }
 
 // ============================================================================
+console.log('\nfinalize retry')
+// ============================================================================
+
+{
+    class FlakyFinalizeState extends InMemoryAgentState {
+        attempts = 0
+        async finalizeRun(
+            runId: string,
+            fence: import('../protocol').AgentFence,
+            projection?: import('../state-client').AgentFinalizeProjection
+        ): Promise<import('../state-client').AgentFinalizeResult> {
+            this.attempts++
+            if (this.attempts < 3) throw new Error('temporary finalize outage')
+            return super.finalizeRun(runId, fence, projection)
+        }
+    }
+    const state = new FlakyFinalizeState({ envelope: envelope() })
+    const engine = engineFor(state, new ScriptedLlm([textScript('done')]))
+    const outcome = await start(state, engine)
+    check('a transient finalize failure is retried instead of losing the transcript',
+        outcome.status === 'COMPLETED' && state.attempts === 3, {
+            status: outcome.status,
+            attempts: state.attempts,
+        })
+}
+
+// ============================================================================
 console.log('\nnative run-state tools')
 // ============================================================================
 

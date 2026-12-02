@@ -81,6 +81,12 @@ public class HostLeaseStore {
     @Transactional(rollbackFor = Exception.class)
     public Lease claim(AgentRunEntity run, ClaimCommand cmd) {
         requireEnabled();
+        if (cmd != null && cmd.getProtocolVersion() != null
+                && cmd.getProtocolVersion().intValue() != properties.getHost().getProtocolVersion()) {
+            throw new HostException(HostException.PROTOCOL_UNSUPPORTED, 409,
+                    "client speaks protocol " + cmd.getProtocolVersion()
+                            + " but this server speaks " + properties.getHost().getProtocolVersion());
+        }
         long now = System.currentTimeMillis();
         if (HostRuns.terminal(run)) {
             throw HostException.runTerminal(run.getRunId(), run.getStatus());

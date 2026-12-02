@@ -848,24 +848,35 @@ export class AgentRunEngine {
                 schemaVersion: AGENT_RUN_STATE_VERSION,
             }
             : undefined
-        try {
-            const result = await this.options.state.finalizeRun(
-                this.envelope!.runId,
-                this.fence!,
-                projection
-            )
-            if (result && result.projected === false && result.reason !== 'already_finalized') {
-                this.options.onWarning?.(
-                    'transcript projection skipped: ' + (result.reason ?? 'unknown')
+        let lastError: unknown
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const result = await this.options.state.finalizeRun(
+                    this.envelope!.runId,
+                    this.fence!,
+                    projection
                 )
+                if (result && result.projected === false && result.reason !== 'already_finalized') {
+                    this.options.onWarning?.(
+                        'transcript projection skipped: ' + (result.reason ?? 'unknown')
+                    )
+                }
+                return
+            } catch (error) {
+                lastError = error
+                // The run is already terminal and checkpointed; finalize only
+                // projects the transcript. A retry is safe (the server clears a
+                // failed finalize row), so warn instead of failing the run.
+                if (isLeaseLost(error)) {
+                    this.leaseLost = true
+                    break
+                }
+                if (attempt < 2) {
+                    await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)))
+                }
             }
-        } catch (error) {
-            // The run is already terminal and checkpointed; finalize only
-            // projects the transcript. A retry is safe (idempotent), so warn
-            // instead of turning a finished run into a failure.
-            if (isLeaseLost(error)) this.leaseLost = true
-            this.options.onWarning?.('Agent run finalize failed', error)
         }
+        this.options.onWarning?.('Agent run finalize failed', lastError)
     }
 
     // ------------------------------------------------------------------

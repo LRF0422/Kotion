@@ -30,16 +30,15 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             "parent_run_id = VALUES(parent_run_id), " +
             "space_id = VALUES(space_id), " +
             "page_id = VALUES(page_id), " +
-            "status = VALUES(status), " +
-            "finish_reason = VALUES(finish_reason), " +
-            "suspend_reason = VALUES(suspend_reason), " +
-            "error_code = VALUES(error_code), " +
-            "error_message = VALUES(error_message), " +
-            "last_seq = VALUES(last_seq), " +
-            "prompt_tokens = VALUES(prompt_tokens), " +
-            "completion_tokens = VALUES(completion_tokens), " +
-            "cached_prompt_tokens = VALUES(cached_prompt_tokens), " +
-            "update_time = VALUES(update_time)")
+            // `persist` is a cold mirror used by create and background analyzers,
+            // never by the client's lifecycle writers. A stale analyzer copy must
+            // not roll status/last_seq back (the event append CAS would then
+            // reject a host that is ahead); only monotonic counters move here.
+            "last_seq = GREATEST(COALESCE(last_seq, 0), VALUES(last_seq)), " +
+            "prompt_tokens = GREATEST(COALESCE(prompt_tokens, 0), VALUES(prompt_tokens)), " +
+            "completion_tokens = GREATEST(COALESCE(completion_tokens, 0), VALUES(completion_tokens)), " +
+            "cached_prompt_tokens = GREATEST(COALESCE(cached_prompt_tokens, 0), VALUES(cached_prompt_tokens)), " +
+            "update_time = GREATEST(COALESCE(update_time, 0), VALUES(update_time))")
     void upsertByRunId(AgentRunEntity entity);
 
     @Select("SELECT * FROM agent_run WHERE run_id = #{runId}")

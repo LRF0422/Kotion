@@ -270,6 +270,20 @@ export class AgentRunManager {
             availableTools: this.options.availableTools,
             takeover: true,
         })
+        if (claim.protocolVersion !== AGENT_HOST_PROTOCOL_VERSION) {
+            // Refuse to interpret a checkpoint/event stream we do not understand.
+            // Release immediately so the run can be claimed by a compatible host.
+            try {
+                await this.options.state.releaseRun(runId, claim.lease)
+            } catch {
+                // best effort; the lease expires on its own
+            }
+            throw new AgentStateError(
+                AGENT_HOST_ERRORS.PROTOCOL_UNSUPPORTED,
+                'Run ' + runId + ' speaks protocol ' + claim.protocolVersion
+                    + ', this client speaks ' + AGENT_HOST_PROTOCOL_VERSION
+            )
+        }
         if (claim.envelope.host !== 'client') {
             throw new AgentStateError(
                 'AGENT_HOST_NOT_ENABLED',

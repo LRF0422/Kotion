@@ -27,6 +27,8 @@ public class HostException extends RuntimeException {
     public static final String PROTOCOL_UNSUPPORTED = "AGENT_PROTOCOL_UNSUPPORTED";
     public static final String HOST_DISABLED = "AGENT_HOST_DISABLED";
     public static final String RUN_NOT_TERMINAL = "AGENT_RUN_NOT_TERMINAL";
+    /** Finalize recorded the terminal but transcript projection threw; retryable. */
+    public static final String PROJECTION_FAILED = "AGENT_PROJECTION_FAILED";
     public static final String RUN_NOT_FOUND = "RUN_NOT_FOUND";
     public static final String BAD_REQUEST = "AGENT_HOST_BAD_REQUEST";
 

@@ -1,6 +1,7 @@
 package com.knowledge.agent.core.mapper;
 
 import com.knowledge.agent.core.entity.AgentRunTerminalEntity;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -24,4 +25,8 @@ public interface AgentRunTerminalMapper {
 
     @Select("SELECT * FROM agent_run_terminal WHERE run_id = #{runId}")
     AgentRunTerminalEntity selectByRunId(@Param("runId") String runId);
+
+    /** Roll back a finalize claim whose projection failed, so a retry can try again. */
+    @Delete("DELETE FROM agent_run_terminal WHERE run_id = #{runId}")
+    int deleteByRunId(@Param("runId") String runId);
 }

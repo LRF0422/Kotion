@@ -72,7 +72,15 @@ public class DefaultRunStore implements RunStore {
         if (runId == null || runId.isEmpty()) {
             return null;
         }
-        AgentRun run = null;
+        // JDBC is authoritative for client-hosted runs: the host writes status,
+        // lastSeq and usage straight to MySQL, while the Redis blob is only
+        // refreshed at create/suspend boundaries. Reading Redis first made
+        // schedulers (goals, teams) see a permanently QUEUED run.
+        AgentRun run = loadJdbc(runId);
+        if (run != null) {
+            saveHot(run);
+            return run;
+        }
         try {
             String json = redis.opsForValue().get(HOT_KEY_PREFIX + runId);
             if (json != null && !json.isEmpty()) {
@@ -81,20 +89,19 @@ public class DefaultRunStore implements RunStore {
         } catch (Exception e) {
             log.warn("RunStore Redis load failed for {}: {}", runId, e.getMessage());
         }
-        if (run != null) {
-            return run;
-        }
+        return run;
+    }
+
+    private AgentRun loadJdbc(String runId) {
         try {
             AgentRunEntity entity = runMapper.selectOne(
                     new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AgentRunEntity>()
                             .eq(AgentRunEntity::getRunId, runId));
-            if (entity != null) {
-                run = fromEntity(entity);
-            }
+            return entity != null ? fromEntity(entity) : null;
         } catch (Exception e) {
             log.warn("RunStore JDBC load failed for {}: {}", runId, e.getMessage());
+            return null;
         }
-        return run;
     }
 
     private AgentRunEntity toEntity(AgentRun run) {

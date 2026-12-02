@@ -121,7 +121,15 @@ public class RunTerminalStore {
             log.warn("Finalize: clearActive failed for {}: {}", fresh.getRunId(), e.getMessage());
         }
 
-        project(fresh, outcome, projection);
+        try {
+            project(fresh, outcome, projection);
+        } catch (RuntimeException e) {
+            // Do not leave the idempotency row behind: a retry must be able to
+            // project again, otherwise one transient projector failure means a
+            // permanently missing assistant turn.
+            terminalMapper.deleteByRunId(fresh.getRunId());
+            throw e;
+        }
         log.info("Finalize {} status={} projected={} reason={} terminalSeq={}",
                 fresh.getRunId(), outcome.getStatus(), outcome.isProjected(),
                 outcome.getReason(), outcome.getTerminalSeq());
@@ -177,6 +185,8 @@ public class RunTerminalStore {
                     fresh.getRunId(), e.toString());
             outcome.setProjected(false);
             outcome.setReason("projection_failed");
+            throw new HostException(HostException.PROJECTION_FAILED, 500,
+                    "transcript projection failed for " + fresh.getRunId());
         }
     }
 

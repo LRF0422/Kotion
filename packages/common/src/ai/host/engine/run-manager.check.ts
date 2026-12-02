@@ -219,6 +219,28 @@ async function main(): Promise<void> {
     }
 
     // ========================================================================
+    console.log('\nprotocol version')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState({ envelope: envelope() })
+        const llm = new ScriptedLlm([textScript('done')])
+        const manager = managerFor(state, llm)
+        const claim = state.claimRun.bind(state)
+        state.claimRun = async (runId: string, request: any) => {
+            const result = await claim(runId, request)
+            return { ...result, protocolVersion: 99 }
+        }
+        let code = ''
+        try {
+            await manager.attach('run-1')
+        } catch (error) {
+            code = error instanceof Error && 'code' in error ? String((error as any).code) : ''
+        }
+        check('a host refuses a protocol revision it does not understand',
+            code === 'AGENT_PROTOCOL_UNSUPPORTED', code)
+    }
+
+    // ========================================================================
     console.log('\ncancel')
     // ========================================================================
     {
