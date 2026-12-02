@@ -945,7 +945,11 @@ export class AgentClient {
                 headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
             })
             if (!response.ok) {
-                throw new Error('Agent API error (' + response.status + ')')
+                // Keep the server's message: endpoints report the actionable
+                // reason ("no such run", "lease lost") in the body, and losing
+                // it leaves the UI with a bare status it cannot explain.
+                const body = (await response.json().catch(() => null)) as { msg?: string } | null
+                throw new Error(body?.msg || 'Agent API error (' + response.status + ')')
             }
             const json = (await response.json().catch(() => ({}))) as ApiResponse<T>
             if (json.success === false || (json.code != null && json.code !== 200 && json.code !== 0)) {

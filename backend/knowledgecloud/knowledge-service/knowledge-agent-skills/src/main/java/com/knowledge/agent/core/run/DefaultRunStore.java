@@ -62,8 +62,13 @@ public class DefaultRunStore implements RunStore {
         }
         try {
             runMapper.upsertByRunId(toEntity(run));
-        } catch (Exception e) {
-            log.warn("RunStore JDBC save failed for {}: {}", run.getRunId(), e.getMessage());
+        } catch (RuntimeException e) {
+            // Never let a phantom run escape: the caller would return a run id
+            // that /claim (which reads the row) cannot find, surfacing as
+            // "no such run" on the very next request.
+            log.error("RunStore JDBC save failed for {}: {}", run.getRunId(), e.getMessage());
+            throw new IllegalStateException(
+                    "run row not persisted for " + run.getRunId() + ": " + e.getMessage(), e);
         }
     }
 

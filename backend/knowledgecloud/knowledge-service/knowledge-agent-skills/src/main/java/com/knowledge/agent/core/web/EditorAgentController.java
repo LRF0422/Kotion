@@ -6,6 +6,7 @@ import com.knowledge.agent.core.memory.MemoryScope;
 import com.knowledge.agent.core.memory.MemoryStore;
 import com.knowledge.agent.core.entity.AgentTeamEntity;
 import com.knowledge.agent.core.run.AgentRun;
+import com.knowledge.agent.core.run.RunStatus;
 import com.knowledge.agent.core.run.RunView;
 import com.knowledge.agent.core.supervisor.CreateRunCommand;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
@@ -279,7 +280,40 @@ public class EditorAgentController {
         if (!userOk || !tenantOk) {
             return R.fail("会话不存在");
         }
+        clearStaleActiveRun(entity);
         return R.data(ThreadView.of(entity));
+    }
+
+    /**
+     * A thread pointer is a convenience index, not the run itself. If the row
+     * is gone (retention purge, database reset, another deployment) the client
+     * would attach to a 404 forever and every new turn would look broken.
+     * Clear the pointer when the run is missing or already terminal.
+     */
+    void clearStaleActiveRun(com.knowledge.agent.core.entity.AgentThreadEntity entity) {
+        String activeRunId = entity.getActiveRunId();
+        if (activeRunId == null || activeRunId.trim().isEmpty()) {
+            return;
+        }
+        RunView active;
+        try {
+            active = supervisor.get(activeRunId);
+        } catch (RuntimeException e) {
+            log.warn("getThread: active run lookup failed for {}: {}", activeRunId, e.getMessage());
+            return;
+        }
+        boolean terminal = false;
+        if (active != null && active.getStatus() != null) {
+            try {
+                terminal = RunStatus.valueOf(active.getStatus()).isTerminal();
+            } catch (IllegalArgumentException ignored) {
+                // Unknown status: leave the pointer alone rather than guessing.
+            }
+        }
+        if (active == null || terminal) {
+            threadStore.clearActive(entity.getThreadId(), activeRunId);
+            entity.setActiveRunId(null);
+        }
     }
 
     // ==================== memory ====================

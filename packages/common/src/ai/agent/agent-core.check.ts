@@ -21,6 +21,7 @@ import { EditorToolExecutor, ensureSerializableToolResult } from './tool-executo
 import { resetDocumentWriteLocks, withDocumentWrite } from './document-write-lock'
 import { SubRunWorker } from './sub-run-worker'
 import { mergeAgentDocument } from './document-merge'
+import { isMissingRunError } from './retry-policy'
 import type { AgentEvent } from './types'
 
 async function checkExecutorSingleFlight(): Promise<void> {
@@ -262,6 +263,15 @@ async function checkExecutorOwnerAndWriteLease(): Promise<void> {
     assert.match(String(invented.error), /tool catalog|Closest available/, 'the error must tell the model what to do')
 
     resetDocumentWriteLocks()
+}
+
+
+function checkMissingRunIsRecognised(): void {
+    assert.equal(isMissingRunError(new Error('no such run: 4361bb12')), true)
+    assert.equal(isMissingRunError(new AgentControlError('RUN_NOT_FOUND', 'gone')), true)
+    assert.equal(isMissingRunError(new Error('Agent API error (404)')), true)
+    assert.equal(isMissingRunError(new Error('Agent API error (500)')), false)
+    assert.equal(isMissingRunError(new Error('该会话正在另一个窗口')), false)
 }
 
 function checkMergeRefusesToClobber(): void {
@@ -919,6 +929,7 @@ async function main(): Promise<void> {
     await checkParkedChildWatchdogRecovers()
     await checkSettledChildIsNotRedriven()
     await checkLostSuspendFrameStillServes()
+    checkMissingRunIsRecognised()
     checkMergeRefusesToClobber()
     console.log('agent-core checks passed')
 }

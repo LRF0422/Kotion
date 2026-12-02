@@ -19,3 +19,15 @@ export function isPermanentTransportError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error)
     return /\((400|401|403|404)\)/.test(message)
 }
+
+/**
+ * The durable run behind a saved handle is gone (DB reset, retention purge,
+ * or a thread pointer left over from another deployment). Retrying cannot
+ * bring it back; the caller must drop the handle and let the next turn create
+ * a fresh run.
+ */
+export function isMissingRunError(error: unknown): boolean {
+    if (error instanceof AgentControlError) return error.code === 'RUN_NOT_FOUND'
+    const message = error instanceof Error ? error.message : String(error)
+    return /no such run|RUN_NOT_FOUND|\(404\)/i.test(message)
+}

@@ -12,7 +12,7 @@ import type { Dispatch, MutableRefObject } from 'react'
 import type { AgentClient } from './client'
 import type { AgentRunStore } from './persistence'
 import { TERMINAL_EVENT_TYPES, type ResumePayload } from './types'
-import { isPermanentTransportError } from './retry-policy'
+import { isMissingRunError, isPermanentTransportError } from './retry-policy'
 import { resumeTimeoutMeansApplied } from './resume-timeout'
 import type { Action, EditorAgentState } from './editor-agent-state'
 
@@ -100,6 +100,18 @@ export function useAgentStream(options: UseAgentStreamOptions): UseAgentStreamAp
                     }
                 } catch (error: any) {
                     if (controller.signal.aborted || generation !== generationRef.current) return
+                    if (isMissingRunError(error)) {
+                        // The durable run vanished while we were following it.
+                        // Reconnecting can only produce the same 404, so settle
+                        // the surface and let the next turn create a new run.
+                        if (persist) store.clear(conversationId)
+                        dispatch({ type: 'reset' })
+                        dispatch({
+                            type: 'transport-error',
+                            error: '该会话的运行已不存在（可能已被清理），已重置，请重新发送',
+                        })
+                        return
+                    }
                     const message = error?.message ?? String(error)
                     const attempt = reconnectAttemptRef.current++
                     if (isPermanentTransportError(error) || attempt >= MAX_OUTER_RECONNECTS) {

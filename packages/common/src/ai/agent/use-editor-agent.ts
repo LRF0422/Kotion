@@ -22,7 +22,7 @@ import { useBackgroundTaskNotifications } from './use-background-task-notificati
 import { useFormRequestNotifications } from './use-form-request-notifications'
 import type { BackgroundTaskView } from './background-tasks'
 import type { FormRequestView } from './form-requests'
-import { isPermanentTransportError } from './retry-policy'
+import { isMissingRunError, isPermanentTransportError } from './retry-policy'
 import { createAgentPersistence, type AgentRunStore, type AgentTabLock } from './persistence'
 import type {
     AgentChatMessage,
@@ -31,6 +31,7 @@ import type {
     AgentToolSpec,
     ResumePayload,
     RunUsage,
+    RunView,
 } from './types'
 import { parseToolArgs, TERMINAL_EVENT_TYPES } from './types'
 import { getSessionPageBinding, type SessionPageBinding } from '../session-page-binding'
@@ -691,7 +692,27 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                     )
                     return false
                 }
-                const view = await client.getRun(saved.runId)
+                let view: RunView
+                try {
+                    view = await client.getRun(saved.runId)
+                } catch (error: any) {
+                    // A saved handle can outlive the run (database reset,
+                    // retention purge, a thread pointer from another
+                    // deployment). Retrying returns the same 404 forever, so
+                    // drop the handle and leave the surface ready for a new
+                    // turn instead of surfacing "no such run".
+                    if (!isMissingRunError(error)) throw error
+                    if (persist) store.clear(conversationId)
+                    lastStartRunIdRef.current = null
+                    lock.release(acquiredClaim)
+                    acquiredClaim = null
+                    dispatch({ type: 'reset' })
+                    dispatch({
+                        type: 'transport-error',
+                        error: '该会话之前的运行已不存在（可能已被清理），已重置，请重新发送',
+                    })
+                    return false
+                }
                 if (!mountedRef.current || requestGeneration !== generationRef.current || !view) return false
                 // The run is bound to its conversation, not to the page it was
                 // started from: re-attaching on a different page is expected
