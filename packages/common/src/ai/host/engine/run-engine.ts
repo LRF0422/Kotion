@@ -790,8 +790,15 @@ export class AgentRunEngine {
         const code = error instanceof LlmProxyError ? error.code : 'loop_error'
         const message = error instanceof Error ? error.message : String(error)
         this.transition({ type: 'run.failed' })
+        // Best effort: the failure itself must be recorded even when the
+        // checkpoint is what failed (a wedged/large snapshot used to swallow
+        // the terminal event and leave the run QUEUED forever).
         try {
             await this.saveCheckpoint()
+        } catch (checkpointError) {
+            this.options.onWarning?.('Agent run failure checkpoint skipped', checkpointError)
+        }
+        try {
             this.journal!.append({
                 type: 'run.failed',
                 code,

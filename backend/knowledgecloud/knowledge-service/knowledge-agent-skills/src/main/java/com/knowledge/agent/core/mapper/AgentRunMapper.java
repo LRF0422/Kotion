@@ -176,6 +176,12 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     @Update("UPDATE agent_run SET host = #{host}, update_time = #{now} WHERE run_id = #{runId}")
     int updateHost(@Param("runId") String runId, @Param("host") String host, @Param("now") long now);
 
+    /** Keep the row's status aligned with non-terminal client events. */
+    @Update("UPDATE agent_run SET status = #{status}, update_time = #{now} "
+            + "WHERE run_id = #{runId} AND status NOT IN ('COMPLETED','FAILED','CANCELLED')")
+    int updateStatusIfActive(@Param("runId") String runId, @Param("status") String status,
+                             @Param("now") long now);
+
     /**
      * Absorb a terminal event into the run row. The {@code status NOT IN (...) }
      * guard makes a duplicate terminal batch a no-op instead of a second

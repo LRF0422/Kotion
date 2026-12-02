@@ -75,6 +75,8 @@ function unwrapEnvelope<T>(payload: any): T {
     return payload.data as T
 }
 
+const STATE_REQUEST_TIMEOUT_MS = 30_000
+
 async function requestJson<T>(
     api: AgentApiDescriptor,
     params: Record<string, string | number> = {},
@@ -82,15 +84,33 @@ async function requestJson<T>(
 ): Promise<T> {
     const transport = resolveTransport()
     const url = transport.apiBase + fillAgentHostPath(api.url, params)
-    const response = await transport.fetch(url, {
-        method: api.method,
-        headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-Agent-Protocol-Version': String(AGENT_HOST_PROTOCOL_VERSION),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-    })
+    // A state call must never hang the run: a wedged checkpoint/lease write
+    // otherwise leaves the UI spinning forever with no event to react to.
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), STATE_REQUEST_TIMEOUT_MS)
+    let response: Response
+    try {
+        response = await transport.fetch(url, {
+            method: api.method,
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Agent-Protocol-Version': String(AGENT_HOST_PROTOCOL_VERSION),
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: controller.signal,
+        })
+    } catch (error) {
+        if (controller.signal.aborted) {
+            throw new AgentStateError(
+                'AGENT_STATE_TIMEOUT',
+                'Agent state request timed out after ' + STATE_REQUEST_TIMEOUT_MS + 'ms: ' + api.name
+            )
+        }
+        throw error
+    } finally {
+        clearTimeout(timeout)
+    }
     if (response.status === 204) return undefined as T
     const text = await response.text()
     let payload: any = null

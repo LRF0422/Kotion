@@ -81,6 +81,20 @@ public class RunEventAppendTx {
 
         eventMapper.insertClientBatch(rows);
 
+        if (terminal == null && !rows.isEmpty()) {
+            // Client events are the only liveness signal for a host run; without
+            // this the row stayed QUEUED for the whole turn, so recovery/UI read
+            // a stale status and could not tell a live run from a stranded one.
+            String status = "RUNNING";
+            for (AgentRunEventEntity row : rows) {
+                if ("run.suspended".equals(row.getEventType())) {
+                    String payload = row.getPayload() == null ? "" : row.getPayload();
+                    status = payload.contains("plan_approval") || payload.contains("budget")
+                            ? "SUSPENDED" : "WAITING_TOOLS";
+                }
+            }
+            runMapper.updateStatusIfActive(run.getRunId(), status, now);
+        }
         if (terminal != null) {
             // The terminal event is the last one of this batch (validated by the
             // caller); the guard inside the UPDATE makes a duplicate terminal a
