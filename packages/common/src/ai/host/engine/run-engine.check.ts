@@ -140,6 +140,39 @@ console.log('\nplain text run')
 }
 
 // ============================================================================
+console.log('\ncompletion guard: nudge once, then complete with a report')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    // The model claims an action it never took. Nothing in this run touched a
+    // write tool, so the first answer is repaired (one extra turn) and the
+    // second — still unsupported — completes with the report attached.
+    const claim = '已完成页面创建，并已写入内容。'
+    const llm = new ScriptedLlm([textScript(claim), textScript(claim)])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const events = eventsOf(state)
+    const terminal = events[events.length - 1] as any
+
+    check('an unverified answer is nudged once, not completed on the first turn',
+        outcome.status === 'COMPLETED' && llm.requests.length === 2, outcome)
+    check('the repair turn reuses the volatile tail instead of rewriting history',
+        JSON.stringify(llm.requests[1]).includes('修正') &&
+        JSON.stringify(llm.requests[1]).includes('已观测事实') &&
+        !engine.state!.messages.some(message => (message.content ?? '').includes('修正')),
+        engine.state!.messages)
+    check('both assistant answers stay in the transcript (nothing is rewritten)',
+        engine.state!.messages.filter(message => message.role === 'assistant').length === 2)
+    check('the terminal event carries the grounding report',
+        terminal.grounding?.status === 'unverified' &&
+        terminal.grounding.violations.some((violation: any) => violation.code === 'unverified_action'),
+        terminal.grounding)
+    check('repairs are bounded and recorded on the run state',
+        engine.state!.groundingRepairs === 1 && engine.state!.grounding?.status === 'unverified')
+}
+
+// ============================================================================
 console.log('\ntool call: park then resume')
 // ============================================================================
 
@@ -165,6 +198,8 @@ console.log('\ntool call: park then resume')
         ]), typesOf(eventsOf(state)))
     check('the checkpoint carries the pending call',
         (state.runs.get('run-1')!.checkpoint!.state as any).pendingToolCalls.length === 1)
+    check('the parked checkpoint has no observations yet (the call is still pending)',
+        (state.runs.get('run-1')!.checkpoint!.state as any).observations?.length === 0)
     check('the assistant tool_calls message precedes any tool result',
         JSON.stringify((engine.state!.messages[engine.state!.messages.length - 1] as any).tool_calls?.[0]?.function?.name) ===
         JSON.stringify('readPage'))
@@ -185,6 +220,12 @@ console.log('\ntool call: park then resume')
     check('the pending list is empty after resumption',
         engine.state!.pendingToolCalls.length === 0)
     check('the input was acknowledged', state.runs.get('run-1')!.inputs[0].status === 'consumed')
+    check('the observation ledger survives into the next checkpoint',
+        (state.runs.get('run-1')!.checkpoint!.state as any).observations?.length === 1)
+    check('the observed-facts index rides in the request tail, not the transcript',
+        JSON.stringify(llm.requests[1]).includes('已观测事实') &&
+        JSON.stringify(llm.requests[1]).includes('run-1:call-1') &&
+        !engine.state!.messages.some(message => (message.content ?? '').includes('已观测事实')))
 }
 
 // ============================================================================
@@ -705,6 +746,42 @@ console.log('\nevent journal chunking')
         { committed: journal.committedSeq, pending: journal.pendingCount })
 }
 
+// A single oversized tool result must not 400 the whole append and strand the
+// run: the durable copy is degraded, the event still lands.
+{
+    const batches: any[] = []
+    const fakeState = {
+        appendEvents: async (_runId: string, request: any) => {
+            batches.push(request.events)
+            return {
+                firstSeq: request.baseSeq + 1,
+                lastSeq: request.baseSeq + request.events.length,
+                accepted: request.events.length,
+            }
+        },
+    } as any
+    const journal = new AgentEventJournal({
+        runId: 'run-big',
+        fence: { runId: 'run-big', hostId: 'host-a', fencingToken: 1 },
+        state: fakeState,
+        startSeq: 0,
+        newId: () => 'big-1',
+    })
+    journal.append({
+        type: 'tool.completed',
+        callId: 'call-1',
+        name: 'readPage',
+        ok: true,
+        result: { data: 'x'.repeat(AGENT_HOST_MAX_BATCH_BYTES * 2) },
+    } as any)
+    await journal.flush()
+    const sent = batches[0]?.[0]
+    check('an oversized single event is degraded instead of failing the batch',
+        batches.length === 1 && sent?.type === 'tool.completed'
+        && JSON.stringify(sent).length <= AGENT_HOST_MAX_BATCH_BYTES,
+        { batches: batches.length, bytes: JSON.stringify(sent).length })
+}
+
 // A transient transport failure must replay the SAME batch id: creating a new
 // one would append the events twice when the first request actually landed.
 {
@@ -803,6 +880,8 @@ console.log('\nprompt assembly')
         truncationContinues: 0,
         todoNudges: 0,
         appliedInputIds: [],
+        observations: [],
+        groundingRepairs: 0,
     }
     const messages = buildAgentPrompt({ envelope: env, state })
     const systemContent = messages[0]?.content ?? ''

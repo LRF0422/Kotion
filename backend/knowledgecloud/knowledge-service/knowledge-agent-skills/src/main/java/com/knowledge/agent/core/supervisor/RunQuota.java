@@ -69,6 +69,7 @@ public class RunQuota {
                 throw e;
             } catch (Exception e) {
                 log.warn("Quota rate check failed for tenant {}: {}", tenantId, e.getMessage());
+                rejectWhenQuotaUnavailable("rate");
             }
         }
         int maxConcurrent = properties.getQuota().getMaxConcurrentPerTenant();
@@ -82,6 +83,7 @@ public class RunQuota {
                 throw e;
             } catch (Exception e) {
                 log.warn("Quota concurrency check failed for tenant {}: {}", tenantId, e.getMessage());
+                rejectWhenQuotaUnavailable("concurrency");
             }
         }
     }
@@ -103,7 +105,21 @@ public class RunQuota {
             throw e;
         } catch (Exception e) {
             log.warn("Entitlement quota check failed for user {}: {}", userId, e.getMessage());
+            rejectWhenQuotaUnavailable("entitlement");
         }
+    }
+
+    /**
+     * Fail closed by default: if the quota store cannot answer, letting every
+     * create through is precisely how spend runs away during an outage.
+     * Operators can opt into the old behaviour with {@code agent.quota.fail-open=true}.
+     */
+    private void rejectWhenQuotaUnavailable(String kind) {
+        if (properties.getQuota().isFailOpen()) {
+            log.warn("Quota {} check unavailable; fail-open allows the create", kind);
+            return;
+        }
+        throw new QuotaExceededException("配额校验暂不可用，请稍后重试");
     }
 
     /** 月度积分校验；run 执行途中也会调用（熔断）。 */

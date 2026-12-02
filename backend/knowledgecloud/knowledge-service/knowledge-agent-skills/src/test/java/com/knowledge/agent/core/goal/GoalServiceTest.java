@@ -73,7 +73,7 @@ class GoalServiceTest {
         assertNotNull(goal.getGoalId());
         assertTrue(goal.getGoalId().startsWith("g_"));
         assertEquals(GoalStore.STATUS_ACTIVE, goal.getStatus());
-        assertEquals("server", goal.getHost());
+        assertEquals("client", goal.getHost());
         assertEquals(GoalSchedule.ONCE, goal.getScheduleKind());
         assertEquals(NOW + 5_000L, goal.getNextRunAt().longValue());
         assertEquals(GoalCriteria.DEFAULT_JSON, goal.getCriteriaJson());
@@ -92,9 +92,26 @@ class GoalServiceTest {
     }
 
     @Test
-    void createRejectsClientHostUntilP0SupportsIt() {
+    void createAcceptsClientHost() {
         GoalService.CreateCommand cmd = command("c_1");
         cmd.setHost("client");
+        GoalView view = service.create(TENANT, USER, cmd);
+        assertNotNull(view.getGoalId());
+        assertEquals("client", view.getHost());
+    }
+
+    @Test
+    void createMapsLegacyServerHostToClient() {
+        GoalService.CreateCommand cmd = command("c_1");
+        cmd.setHost("server");
+        GoalView view = service.create(TENANT, USER, cmd);
+        assertEquals("client", view.getHost());
+    }
+
+    @Test
+    void createRejectsAnUnknownHost() {
+        GoalService.CreateCommand cmd = command("c_1");
+        cmd.setHost("edge");
         GoalException error = assertThrows(GoalException.class,
                 () -> service.create(TENANT, USER, cmd));
         assertEquals("GOAL_HOST_UNSUPPORTED", error.getCode());
@@ -136,7 +153,7 @@ class GoalServiceTest {
         verify(supervisor).create(captor.capture());
         CreateRunCommand cmd = captor.getValue();
         assertEquals("c_1", cmd.getConversationId());
-        assertTrue(cmd.getTools().isEmpty(), "server-hosted goal must not inherit a client catalog");
+        assertTrue(cmd.getTools().isEmpty(), "client-hosted goal must not inherit a client catalog at dispatch");
         assertFalse(cmd.isCancelActive(), "a goal must not cancel the user's live chat");
         assertTrue(cmd.getMessages().get(0).getContent().contains("汇总本周会议页"));
         verify(store).bindRun(GOAL, RUN, 1, NOW);

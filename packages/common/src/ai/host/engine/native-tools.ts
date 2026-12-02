@@ -416,8 +416,33 @@ async function executeWebTool(
         if (!url) return { ok: false, error: 'web_fetch 需要 url' }
         return { ok: true, result: await context.web.fetch(url) }
     } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        return { ok: false, error: explainWebToolError(name, error) }
     }
+}
+
+/**
+ * Turn a backend egress error into something the user can act on. The tool
+ * still fails (never a fake empty result), but the card and the model get a
+ * concrete next step instead of `WEB_SEARCH_NOT_CONFIGURED: ...`.
+ */
+function explainWebToolError(name: string, error: unknown): string {
+    const raw = error instanceof Error ? error.message : String(error)
+    if (/WEB_SEARCH_NOT_CONFIGURED/i.test(raw)) {
+        return '联网搜索未配置：管理员需要在服务端设置 agent.skill.web-search.api-key。可以先用 web_fetch 打开已知网址，或直接说明无法联网检索。'
+    }
+    if (/WEB_SEARCH_DISABLED/i.test(raw)) {
+        return '联网搜索已被服务端关闭（agent.skill.web-search.enabled=false），请改用 web_fetch 或直接回答。'
+    }
+    if (/WEB_SEARCH_QUERY_REQUIRED/i.test(raw)) {
+        return 'web_search 需要 query 参数。'
+    }
+    if (/timeout|timed out/i.test(raw)) {
+        return `${name} 超时，请缩小检索范围或稍后重试。`
+    }
+    if (name === 'web_fetch' && /WEB_FETCH_(URL_REQUIRED|BLOCKED|FAILED)/i.test(raw)) {
+        return `网页抓取失败：${raw.replace(/^WEB_FETCH_[A-Z_]+:\s*/, '')}`
+    }
+    return raw
 }
 
 async function executeMemoryTool(

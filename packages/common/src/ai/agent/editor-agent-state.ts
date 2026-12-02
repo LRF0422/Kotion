@@ -7,6 +7,7 @@
 
 import type { AgentEvent, AgentTodoItem, RunUsage } from './types'
 import { parseToolArgs } from './types'
+import type { AgentGroundingReport } from '../host/engine/grounding'
 import type { ToolApprovalDecision, ToolApprovalRequest } from '../types'
 
 // ==================== state ====================
@@ -123,6 +124,12 @@ export interface EditorAgentState {
     finishReason: string | null
     /** Token accounting for the finished run (includes the cache-hit share). */
     usage: RunUsage | null
+    /**
+     * Deterministic grounding verdict for the finished answer. `null` means
+     * either "still running" or "checked and verified"; a report is only kept
+     * when it is unverified, and it is NOT an error.
+     */
+    grounding: AgentGroundingReport | null
     /** Internal nonce used to retry an unchanged pending-tool batch. */
     toolRetryToken: number
 }
@@ -146,6 +153,7 @@ export const initialState: EditorAgentState = {
     error: null,
     finishReason: null,
     usage: null,
+    grounding: null,
     toolRetryToken: 0,
 }
 
@@ -781,6 +789,8 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                 answerStepId: resolveAnswerStepId(next),
                 finishReason: event.finishReason ?? 'stop',
                 usage: event.usage ?? next.usage,
+                // An unverified answer is annotated, never treated as an error.
+                grounding: event.grounding ?? null,
                 // A call still running when the run completes will never get
                 // its `tool.completed`; leaving it on the tape made the card
                 // spin forever in history.
@@ -797,6 +807,7 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                 phase: 'failed',
                 answerStepId: resolveAnswerStepId(next),
                 error: event.error ?? event.code ?? 'unknown error',
+                grounding: event.grounding ?? next.grounding,
                 // The run failed with calls still outstanding: mark every one of
                 // them (parent and children) so nothing spins forever.
                 toolCalls: finishRunningCalls(next.toolCalls, undefined, event.error ?? '运行失败，未返回该工具结果'),

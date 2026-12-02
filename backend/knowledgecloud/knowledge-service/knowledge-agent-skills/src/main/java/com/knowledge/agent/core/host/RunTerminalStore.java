@@ -1,10 +1,14 @@
 package com.knowledge.agent.core.host;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.knowledge.agent.core.checkpoint.Checkpoint;
 import com.knowledge.agent.core.checkpoint.CheckpointStore;
 import com.knowledge.agent.core.config.AgentCoreProperties;
 import com.knowledge.agent.core.entity.AgentRunEntity;
+import com.knowledge.agent.core.entity.AgentRunEnvelopeEntity;
 import com.knowledge.agent.core.entity.AgentRunTerminalEntity;
+import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import com.knowledge.agent.core.mapper.AgentRunTerminalMapper;
 import com.knowledge.agent.core.run.AgentRun;
@@ -35,25 +39,31 @@ public class RunTerminalStore {
 
     private final AgentRunTerminalMapper terminalMapper;
     private final AgentRunMapper runMapper;
+    private final AgentRunEnvelopeMapper envelopeMapper;
     private final RunStore runStore;
     private final CheckpointStore checkpointStore;
     private final SessionTranscriptProjector transcriptProjector;
     private final ThreadStore threadStore;
+    private final ObjectMapper objectMapper;
     private final AgentCoreProperties properties;
 
     public RunTerminalStore(AgentRunTerminalMapper terminalMapper,
                             AgentRunMapper runMapper,
+                            AgentRunEnvelopeMapper envelopeMapper,
                             RunStore runStore,
                             CheckpointStore checkpointStore,
                             SessionTranscriptProjector transcriptProjector,
                             ThreadStore threadStore,
+                            ObjectMapper objectMapper,
                             AgentCoreProperties properties) {
         this.terminalMapper = terminalMapper;
         this.runMapper = runMapper;
+        this.envelopeMapper = envelopeMapper;
         this.runStore = runStore;
         this.checkpointStore = checkpointStore;
         this.transcriptProjector = transcriptProjector;
         this.threadStore = threadStore;
+        this.objectMapper = objectMapper;
         this.properties = properties != null ? properties : new AgentCoreProperties();
     }
 
@@ -146,11 +156,11 @@ public class RunTerminalStore {
      * {@code inputMessageCount}) is skipped with a reason instead of guessing —
      * guessing duplicates the whole conversation into the transcript.
      *
-     * <p>TODO(P2): define the portable checkpoint projection contract (the client
-     * engine must upload {@code messages} + {@code inputMessageCount}, or send the
-     * projected turns with finalize). Until then a client-hosted run's transcript
-     * stays as the client left it, and this method is a no-op — never a wrong
-     * write.
+     * <p>The boundary is {@code checkpoint.inputMessageCount}. A client snapshot
+     * that predates the contract omits it (0); in that case the frozen envelope's
+     * {@code messages} length is the prefix size, which is exactly what the host
+     * started from. If neither is available the projection is skipped with a
+     * reason — never a wrong write.
      */
     private void project(AgentRunEntity fresh, FinalizeOutcome outcome, Checkpoint provided) {
         Checkpoint checkpoint = provided;
@@ -171,11 +181,23 @@ public class RunTerminalStore {
             return;
         }
         if (checkpoint.getInputMessageCount() <= 0) {
-            // 0 would mean "every message in the snapshot belongs to this run",
-            // including the history prefix — the one case that corrupts a session.
-            outcome.setProjected(false);
-            outcome.setReason("input_message_count_missing");
-            return;
+            // A client that predates the projection contract (or one that sent only
+            // the produced turns) omits the boundary. The envelope is frozen at
+            // creation and contains exactly the history prefix the run started
+            // with, so its message count is the boundary — never guess from the
+            // produced turns. Without an envelope we refuse to write rather than
+            // duplicate the whole conversation into the transcript.
+            int prefix = envelopeInputMessageCount(fresh.getRunId());
+            if (prefix <= 0 || checkpoint.getMessages().size() < prefix) {
+                // 0 would mean "every message in the snapshot belongs to this run",
+                // including the history prefix — the one case that corrupts a session.
+                outcome.setProjected(false);
+                outcome.setReason("input_message_count_missing");
+                return;
+            }
+            checkpoint.setInputMessageCount(prefix);
+            log.info("Finalize {}: projection boundary recovered from envelope ({} messages)",
+                    fresh.getRunId(), Integer.valueOf(prefix));
         }
         try {
             transcriptProjector.onRunTerminal(agentRunOf(fresh), checkpoint);
@@ -187,6 +209,26 @@ public class RunTerminalStore {
             outcome.setReason("projection_failed");
             throw new HostException(HostException.PROJECTION_FAILED, 500,
                     "transcript projection failed for " + fresh.getRunId());
+        }
+    }
+
+    /**
+     * Message count of the history prefix frozen into {@code agent_run_envelope}.
+     * Returns -1 when the envelope is absent or malformed; callers must treat
+     * that as "boundary unknown" rather than as zero.
+     */
+    private int envelopeInputMessageCount(String runId) {
+        AgentRunEnvelopeEntity envelope = envelopeMapper.selectByRunId(runId);
+        if (envelope == null || envelope.getEnvelopeJson() == null
+                || envelope.getEnvelopeJson().isEmpty()) {
+            return -1;
+        }
+        try {
+            JsonNode messages = objectMapper.readTree(envelope.getEnvelopeJson()).path("messages");
+            return messages.isArray() ? messages.size() : -1;
+        } catch (Exception e) {
+            log.warn("Finalize: envelope unreadable for {}: {}", runId, e.toString());
+            return -1;
         }
     }
 

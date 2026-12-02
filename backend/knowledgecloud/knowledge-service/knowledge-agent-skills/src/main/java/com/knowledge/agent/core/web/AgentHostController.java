@@ -370,10 +370,11 @@ public class AgentHostController {
      * Keep the cross-session task index in step with the client's
      * {@code update_todos}.
      *
-     * <p>No fence: the task list is auxiliary, and refusing it because a lease
-     * moved would only make the list stale. Storage failure is swallowed
-     * ({@code synced=false} + reason) for the same reason it is swallowed by
-     * {@code SessionTaskRecorder} — a broken index must never fail the run.
+     * <p>The fence is optional for backward compatibility but, when supplied,
+     * it is validated and renews the lease ("a write is a heartbeat"): a tab
+     * that lost the lease must not overwrite the live tab's task index. Storage
+     * failure is still swallowed ({@code synced=false} + reason), because a
+     * broken auxiliary index must never fail the run.
      */
     @ApiOperation("Sync the session task index from a client update_todos")
     @PostMapping("/runs/{runId}/todos")
@@ -382,6 +383,14 @@ public class AgentHostController {
             @RequestBody(required = false) AgentHostDtos.SyncTodosRequest request) {
         AgentStateIdentity.Identity identity = AgentStateIdentity.require();
         AgentRunEntity run = hostRuns.require(identity.tenantId, identity.userId, runId);
+
+        if (request != null && request.getFencingToken() != null) {
+            if (HostRuns.isBlank(request.getHostId())) {
+                throw HostException.badRequest("hostId is required with fencingToken");
+            }
+            leaseStore.renewOrThrow(run, request.getHostId().trim(),
+                    request.getFencingToken(), null);
+        }
 
         AgentHostDtos.SyncTodosResponse response = new AgentHostDtos.SyncTodosResponse();
         response.setSessionId(run.getConversationId());
@@ -426,7 +435,7 @@ public class AgentHostController {
         snapshot.setConversationId(run.getConversationId());
         snapshot.setStatus(HostRuns.statusOf(run));
         snapshot.setSuspendReason(run.getSuspendReason());
-        snapshot.setHost(run.getHost() == null ? HostRuns.HOST_SERVER : run.getHost());
+        snapshot.setHost(run.getHost() == null ? HostRuns.HOST_CLIENT : run.getHost());
         snapshot.setLastSeq(HostRuns.lastSeqOf(run));
         snapshot.setCheckpoint(toCheckpointView(runId, checkpointMapper.selectByRunId(runId)));
         snapshot.setPendingInputs(toInputViews(inputStore.list(runId,
@@ -515,7 +524,7 @@ public class AgentHostController {
         envelope.put("runId", run.getRunId());
         envelope.put("conversationId", run.getConversationId());
         envelope.put("parentRunId", run.getParentRunId());
-        envelope.put("host", run.getHost() == null ? HostRuns.HOST_SERVER : run.getHost());
+        envelope.put("host", run.getHost() == null ? HostRuns.HOST_CLIENT : run.getHost());
         envelope.put("model", run.getModel());
         envelope.put("mode", run.getMode() == null ? "execute" : run.getMode());
         envelope.put("spaceId", run.getSpaceId());

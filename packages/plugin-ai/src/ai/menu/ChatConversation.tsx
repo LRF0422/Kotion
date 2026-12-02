@@ -1220,7 +1220,8 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         steps: currentSteps,
         subRuns: agent.state.subRuns,
         todos: agent.state.todos,
-    }), [agent.state.answerStepId, agent.state.reasoning, agent.state.steps, agent.state.subRuns, agent.state.text, agent.state.todos, currentSteps])
+        grounding: agent.state.grounding,
+    }), [agent.state.answerStepId, agent.state.grounding, agent.state.reasoning, agent.state.steps, agent.state.subRuns, agent.state.text, agent.state.todos, currentSteps])
 
     // ─── Tab status reporting ─────────────────────────────────────
     // Report only MEANINGFUL transitions: the container owns unread/failed
@@ -1376,6 +1377,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     subRuns: agent.state.subRuns.slice(),
                     todos: agent.state.todos.slice(),
                     usage: agent.state.usage ?? undefined,
+                    grounding: agent.state.grounding,
                     error: phase === 'failed',
                     errorType: classifiedError?.type,
                     errorMessage: classifiedError?.message,

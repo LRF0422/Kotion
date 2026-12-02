@@ -157,6 +157,11 @@ export class ToolApprovalRegistry {
         return true
     }
 
+    /** True when a card is pending OR a decision is remembered for this call. */
+    has(callId: string): boolean {
+        return this.pending.has(callId) || this.decided.has(callId)
+    }
+
     /** The pending approval for a call, or undefined. Stable while pending. */
     get(callId: string): PendingToolApproval | undefined {
         return this.pending.get(callId)?.public

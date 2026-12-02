@@ -27,10 +27,16 @@ export interface ToolLedgerDecisionInput {
     saved?: SavedToolResult | null
     /** True for read-only / explicitly idempotent tools. */
     safeToRetry: boolean
+    /**
+     * True when the host restored the durable approval card for this call, so
+     * executing now is safe: the tool will block on the same registry decision
+     * instead of silently running an unconfirmed side effect.
+     */
+    approvalPending?: boolean
 }
 
 export function decideToolExecution(input: ToolLedgerDecisionInput): ToolLedgerDecision {
-    const { ledger, saved, safeToRetry } = input
+    const { ledger, saved, safeToRetry, approvalPending } = input
 
     // A locally completed result is the most precise copy (the server may have
     // truncated an oversized payload).
@@ -67,9 +73,10 @@ export function decideToolExecution(input: ToolLedgerDecisionInput): ToolLedgerD
             case 'uncertain':
                 return safeToRetry ? { action: 'execute' } : { action: 'uncertain' }
             case 'awaiting_approval':
-                // The approval card must be restored before executing. Until the
-                // host wires that path, do not silently run a side effect.
-                return { action: 'uncertain' }
+                // The host re-files the card from the ledger on attach; once it
+                // exists, executing is safe because the tool itself blocks on
+                // that decision. Without a restored card, never run silently.
+                return approvalPending ? { action: 'execute' } : { action: 'uncertain' }
             case 'approved':
             case 'pending':
             default:

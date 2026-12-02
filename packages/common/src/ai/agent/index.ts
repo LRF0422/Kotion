@@ -11,6 +11,12 @@ export { AgentClient } from './client'
 export { configureAgentClientFactory, createConfiguredAgentClient } from './client-factory'
 export type { AgentClientOptions } from './client'
 export type {
+    AgentGoalDetail,
+    AgentGoalRunView,
+    AgentGoalView,
+    AgentGoalWireNumber,
+} from './goal-state'
+export type {
     AgentTeamBootstrap,
     AgentTeamConnectorInput,
     AgentTeamConnectorView,

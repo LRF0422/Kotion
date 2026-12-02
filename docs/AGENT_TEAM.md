@@ -21,8 +21,8 @@ run 会占线程、无法升级、崩溃恢复复杂、成本不可控。
 agent_team（常驻实体）
   │  外部事件 / 成员完成事件
   ▼
-TeamDispatcher（每 3s）
-  │  主 Agent 空闲？→ 起一个有限 coordinator run
+客户端 tick（每 20s POST /teams/tick）
+  │  TeamScheduler 单次有界结算/唤醒；主 Agent 空闲？→ 建一个有限 coordinator run（host=client）
   ▼
 coordinator run（跑完即退）
   │  team_spawn / team_publish

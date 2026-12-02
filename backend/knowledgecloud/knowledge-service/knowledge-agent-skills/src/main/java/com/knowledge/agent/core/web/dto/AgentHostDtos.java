@@ -214,6 +214,9 @@ public final class AgentHostDtos {
     @Data
     public static class SyncTodosRequest {
         private List<TodoItemInput> items;
+        /** Optional single-writer fence; when present it must match the live lease. */
+        private String hostId;
+        private Long fencingToken;
     }
 
     @Data

@@ -29,10 +29,11 @@ import java.util.function.LongSupplier;
  * Goal lifecycle: create, pause/resume/cancel, dispatch one attempt, settle it.
  *
  * <p>This service never runs a loop itself. {@link #dispatch} asks the existing
- * {@link DefaultRunSupervisor} for a run — with an EMPTY client catalog, because
- * P0 goals are server-hosted: their hands are the backend tools (web/memory/
- * delegate). That keeps the "who supplies the tools" decision explicit instead
- * of silently depending on whichever window happened to be open.
+ * {@link DefaultRunSupervisor} for a run with an EMPTY client catalog: the run is
+ * created as {@code host=client} and the claiming client's {@code AgentRunManager}
+ * injects the built-in/native tools (web/memory/delegate/todos). Domain tools are
+ * therefore not available to goal runs yet — the catalog would have to be carried
+ * by the tick and filtered per goal conversation.
  */
 @Slf4j
 @Service
@@ -705,8 +706,9 @@ public class GoalService {
                 ? properties.getGoal().getDefaultMaxSteps() : goal.getMaxSteps());
         cmd.setMessages(new ArrayList<>(Collections.singletonList(
                 ChatMessage.builder().role("user").content(promptFor(goal, attempt)).build())));
-        // Server-hosted goal: backend tools only. An empty client catalog is a
-        // fact we assert, not an accident of which window is open.
+        // Client-hosted goal: dispatch freezes no client catalog, so only the
+        // built-in/native tools run. Domain tools require a tick-time catalog
+        // (tracked in docs/AGENT_GOALS.md) — the empty list is intentional.
         cmd.setTools(new ArrayList<ToolSpec>());
         cmd.setSkillTools(new ArrayList<ToolSpec>());
         cmd.setSkillFragments(new ArrayList<String>());
@@ -784,11 +786,19 @@ public class GoalService {
 
     private String normalizeHost(String raw) {
         String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        if (value.isEmpty() || "server".equals(value)) {
-            return "server";
+        if (value.isEmpty() || "client".equals(value)) {
+            return "client";
+        }
+        if ("server".equals(value)) {
+            // Legacy rows/requests predate the server-loop deletion. The value is
+            // display-only (dispatch ignores it), but accepting it as a client
+            // host keeps old goals creatable instead of failing with a misleading
+            // "P0 supports server" message.
+            log.warn("goal create: legacy host=server mapped to client");
+            return "client";
         }
         throw new GoalException("GOAL_HOST_UNSUPPORTED",
-                "P0 只支持 host=server（无人值守目标由服务端用后端工具执行）");
+                "目标只支持 host=client（循环在客户端执行）");
     }
 
     private int clampAttempts(Integer raw) {

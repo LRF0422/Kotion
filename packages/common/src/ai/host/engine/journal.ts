@@ -89,7 +89,18 @@ export class AgentEventJournal {
         let bytes = 0
         let count = 0
         while (count < this.queue.length && count < AGENT_HOST_MAX_EVENTS_PER_BATCH) {
-            const size = utf8Length(JSON.stringify(this.queue[count]))
+            let size = utf8Length(JSON.stringify(this.queue[count]))
+            if (count === 0 && size > AGENT_HOST_MAX_BATCH_BYTES) {
+                // A single tool result (screenshot/PDF/base64) can exceed the
+                // batch cap. Sending it would 400 the whole append and strand
+                // the run; degrade the durable copy instead (the model already
+                // saw the full result in memory).
+                const fitted = fitOversizedEvent(this.queue[0], AGENT_HOST_MAX_BATCH_BYTES)
+                if (fitted) {
+                    this.queue[0] = fitted
+                    size = utf8Length(JSON.stringify(fitted))
+                }
+            }
             if (count > 0 && bytes + size > AGENT_HOST_MAX_BATCH_BYTES) break
             bytes += size
             count += 1
@@ -166,4 +177,62 @@ function utf8Length(text: string): number {
     // conservative upper bound for older runtimes.
     if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
     return text.length * 3
+}
+
+
+/**
+ * Shrink one event until it fits the batch cap. Only tool results/excerpts are
+ * candidates: text deltas are tiny and control events are load-bearing.
+ */
+function fitOversizedEvent(event: AgentEventDraft, maxBytes: number): AgentEventDraft | null {
+    const candidate: any = { ...event }
+    if ('result' in candidate) candidate.result = compactValue(candidate.result, 0)
+    if (typeof candidate.error === 'string' && candidate.error.length > 4_000) {
+        candidate.error = candidate.error.slice(0, 4_000) + '…[truncated]'
+    }
+    if (typeof candidate.excerpt === 'string' && candidate.excerpt.length > 4_000) {
+        candidate.excerpt = candidate.excerpt.slice(0, 4_000) + '…[truncated]'
+    }
+    if (utf8Length(JSON.stringify(candidate)) <= maxBytes) {
+        return candidate as AgentEventDraft
+    }
+    // Last resort: replace the payload with an explicit marker rather than
+    // failing the run. The event type/status survives for transcript shape.
+    if ('result' in candidate) {
+        candidate.result = {
+            truncated: true,
+            reason: 'event payload exceeded the host batch limit',
+        }
+        if (utf8Length(JSON.stringify(candidate)) <= maxBytes) {
+            return candidate as AgentEventDraft
+        }
+    }
+    return null
+}
+
+const COMPACT_STRING_LIMIT = 20_000
+const COMPACT_ARRAY_LIMIT = 50
+const COMPACT_OBJECT_KEYS = 80
+
+/** Depth/width-bounded copy that keeps JSON shape but caps long strings. */
+function compactValue(value: unknown, depth: number): unknown {
+    if (depth > 8) return null
+    if (typeof value === 'string') {
+        return value.length > COMPACT_STRING_LIMIT
+            ? value.slice(0, COMPACT_STRING_LIMIT) + '…[truncated]'
+            : value
+    }
+    if (Array.isArray(value)) {
+        return value.slice(0, COMPACT_ARRAY_LIMIT).map(item => compactValue(item, depth + 1))
+    }
+    if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {}
+        const entries = Object.entries(value as Record<string, unknown>)
+        for (const [key, item] of entries.slice(0, COMPACT_OBJECT_KEYS)) {
+            out[key] = compactValue(item, depth + 1)
+        }
+        if (entries.length > COMPACT_OBJECT_KEYS) out.__truncatedKeys = entries.length - COMPACT_OBJECT_KEYS
+        return out
+    }
+    return value
 }

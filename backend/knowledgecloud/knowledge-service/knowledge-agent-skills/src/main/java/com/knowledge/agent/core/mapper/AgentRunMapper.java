@@ -69,6 +69,22 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     java.util.List<java.util.Map<String, Object>> selectTokenRowsByUser(
             @Param("userId") Long userId, @Param("startMs") long startMs);
 
+    /**
+     * 旧 server-hosted 根 run 的 token 汇总——与 {@code agent_llm_call} 一起算积分。
+     *
+     * <p>只统计 {@code host = 'server' OR host IS NULL} 的根 run：client-hosted
+     * run 的 token 已经逐次记入 {@code agent_llm_call}，若这里再算一遍会双计。
+     * 保留 {@link #selectTokenRowsByUser} 不动（管理端仍在用）。
+     */
+    @Select("SELECT model AS model, COALESCE(SUM(prompt_tokens), 0) AS promptTokens, " +
+            "COALESCE(SUM(cached_prompt_tokens), 0) AS cachedPromptTokens, " +
+            "COALESCE(SUM(completion_tokens), 0) AS completionTokens FROM agent_run " +
+            "WHERE user_id = #{userId} AND parent_run_id IS NULL AND create_time >= #{startMs} " +
+            "AND (host = 'server' OR host IS NULL) " +
+            "GROUP BY model")
+    java.util.List<java.util.Map<String, Object>> selectLegacyTokenRowsByUser(
+            @Param("userId") Long userId, @Param("startMs") long startMs);
+
     /** 某用户当前活跃 run 数——权益并发信号。 */
     @Select("SELECT COUNT(*) FROM agent_run WHERE user_id = #{userId} " +
             "AND status IN ('RUNNING','QUEUED','WAITING_TOOLS','SUSPENDED')")

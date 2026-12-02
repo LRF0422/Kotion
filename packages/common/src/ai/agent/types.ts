@@ -6,6 +6,7 @@
 // ============ Messages ============
 
 import type { AgentContentPart } from '../image/agent-image-contract'
+import type { AgentGroundingReport } from '../host/engine/grounding'
 
 export interface AgentToolCallInfo {
     id: string
@@ -433,10 +434,28 @@ export type AgentEvent =
     | { seq: number; type: 'todo.updated'; items: AgentTodoItem[] }
     | { seq: number; type: 'user.message'; content: string; pending?: number }
     | { seq: number; type: 'run.suspended'; reason: 'waiting_tools' | 'plan_approval' | 'budget' | 'children'; pendingCallIds?: string[] }
-    | { seq: number; type: 'run.completed'; finishReason?: string; usage?: RunUsage }
+    | {
+        seq: number
+        type: 'run.completed'
+        finishReason?: string
+        usage?: RunUsage
+        /**
+         * Deterministic post-check of the final answer against this run's tool
+         * observations. Present only when the answer could not be grounded;
+         * the transcript is never rewritten, the UI annotates it instead.
+         */
+        grounding?: AgentGroundingReport
+    }
     // Failed/cancelled runs still consumed tokens; the Java loop reports usage
     // on both terminals. Keeping it optional preserves older servers.
-    | { seq: number; type: 'run.failed'; code?: string; error?: string; usage?: RunUsage }
+    | {
+        seq: number
+        type: 'run.failed'
+        code?: string
+        error?: string
+        usage?: RunUsage
+        grounding?: AgentGroundingReport
+    }
     | { seq: number; type: 'run.cancelled'; usage?: RunUsage }
     | { seq: 0; type: 'control.error'; code: string; error?: string }
 

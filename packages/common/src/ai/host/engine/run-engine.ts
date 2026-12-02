@@ -54,6 +54,13 @@ import {
 } from './state'
 import { ToolCallAccumulator } from '../tool-call-accumulator'
 import {
+    appendObservation,
+    buildObservationIndex,
+    checkGrounding,
+    observationFromResult,
+    type ObservationFromResultOptions,
+} from './grounding'
+import {
     executeNativeTool,
     isNativeTool,
     type AgentMemoryPort,
@@ -105,6 +112,15 @@ const TRUNCATION_NUDGE =
 const MAX_TRUNCATION_CONTINUES = 3
 const DEFAULT_MAX_STEPS = 100
 const DEFAULT_WAIT_FOR_CHILDREN_SEC = 120
+
+/**
+ * One-shot grounding repair. The answer stays in the transcript (the user has
+ * already seen it); the model is asked to retract or qualify what it cannot
+ * support. At most once per run — this must never loop.
+ */
+const GROUNDING_NUDGE =
+    '你的回答包含未能映射到本轮工具观测的行动/引用（例如声称已完成但没有任何成功的工具结果，或引用了未出现过的链接）。' +
+    '请修正这些陈述，或明确说明它们未经工具验证；只陈述【已观测事实】索引能够支持的内容。'
 
 export class AgentRunEngine {
     private readonly options: AgentRunEngineOptions
@@ -338,6 +354,14 @@ export class AgentRunEngine {
                             result: { approved: record.input.approved },
                             durationMs: 0,
                         })
+                        this.recordObservation(
+                            'present_plan',
+                            callId,
+                            record.input.approved,
+                            stringifyToolResult({ approved: record.input.approved }),
+                            this.now(),
+                            { status: record.input.approved ? 'ok' : 'blocked', trust: 'user' }
+                        )
                     }
                     this.runState!.planGateOpen = record.input.approved
                     this.runState!.pendingPlanCallId = undefined
@@ -392,6 +416,15 @@ export class AgentRunEngine {
                 error: result.ok ? undefined : result.error,
                 durationMs: Math.max(0, this.now() - call.requestedAt),
             })
+            // Frontend tool results are observations like any other: without
+            // them the model's "已完成" claims could never be verified.
+            this.recordObservation(
+                call.tool,
+                result.callId,
+                !!result.ok,
+                content,
+                call.requestedAt
+            )
         }
         if (pending.length === 0 && this.status === 'WAITING_TOOLS') {
             this.status = 'RUNNING'
@@ -409,9 +442,15 @@ export class AgentRunEngine {
     // ------------------------------------------------------------------
 
     private async runModelTurn(): Promise<'continue' | 'terminal' | 'parked'> {
+        // The observed-facts index (and a pending grounding repair) belongs in
+        // the VOLATILE TAIL of the request: it changes every turn, so putting it
+        // before the conversation would invalidate the provider's prefix cache
+        // and it must never be written back into `state.messages`/checkpoints.
+        const messages = [...this.options.prompts({ envelope: this.envelope!, state: this.runState! })]
+        this.injectGroundingContext(messages)
         const request = {
             model: this.envelope!.model,
-            messages: this.options.prompts({ envelope: this.envelope!, state: this.runState! }),
+            messages,
             tools: this.envelope!.noTools ? undefined : this.envelope!.toolCatalog,
             temperature: this.envelope!.temperature,
             maxTokens: this.envelope!.maxTokens,
@@ -481,6 +520,17 @@ export class AgentRunEngine {
             this.runState!.messages.push({ role: 'user', name: '__nudge__', content: TRUNCATION_NUDGE })
             return 'continue'
         }
+
+        // Completion guard: only the deterministic check decides whether the
+        // answer may finish. One bounded repair, then complete WITH the report
+        // attached — the text is never silently rewritten.
+        const report = checkGrounding(text, this.runState!.observations, { userText: this.groundingUserText() })
+        this.runState!.grounding = report
+        if (report.status === 'unverified' && this.runState!.groundingRepairs < 1) {
+            this.runState!.groundingRepairs++
+            this.runState!.groundingNudge = GROUNDING_NUDGE
+            return 'continue'
+        }
         await this.complete(finishReason ?? 'stop')
         return 'terminal'
     }
@@ -495,6 +545,9 @@ export class AgentRunEngine {
             tool_calls: [],
         }
         this.runState!.assistantText = ''
+        // Everything inline in this step shares one start time; observations use
+        // it so "how long did the tool take" stays honest.
+        const stepStartedAt = this.now()
         // The assistant message carrying tool_calls must precede every tool
         // result message, or providers reject the conversation as malformed.
         this.runState!.messages.push(assistant)
@@ -527,6 +580,9 @@ export class AgentRunEngine {
                     role: 'tool', tool_call_id: call.callId, name: resolved,
                     content: stringifyToolResult({ error }),
                 })
+                this.recordObservation(resolved, call.callId, false, error, stepStartedAt, {
+                    status: 'blocked',
+                })
                 continue
             }
 
@@ -540,6 +596,9 @@ export class AgentRunEngine {
                         role: 'tool', tool_call_id: call.callId, name: resolved,
                         content: stringifyToolResult({ error: 'present_plan 只在 plan 模式可用' }),
                     })
+                    this.recordObservation(
+                        resolved, call.callId, false, 'present_plan 只在 plan 模式可用', stepStartedAt
+                    )
                     continue
                 }
                 const plan = parsePlan(call.arguments)
@@ -560,6 +619,13 @@ export class AgentRunEngine {
                     role: 'tool', tool_call_id: call.callId, name: resolved,
                     content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
                 })
+                this.recordObservation(
+                    resolved,
+                    call.callId,
+                    native.ok,
+                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    stepStartedAt
+                )
                 continue
             }
 
@@ -573,6 +639,13 @@ export class AgentRunEngine {
                     role: 'tool', tool_call_id: call.callId, name: resolved,
                     content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
                 })
+                this.recordObservation(
+                    resolved,
+                    call.callId,
+                    native.ok,
+                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    stepStartedAt
+                )
                 continue
             }
 
@@ -623,6 +696,13 @@ export class AgentRunEngine {
                     name: resolved,
                     content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
                 })
+                this.recordObservation(
+                    resolved,
+                    call.callId,
+                    native.ok,
+                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    stepStartedAt
+                )
                 continue
             }
 
@@ -651,6 +731,7 @@ export class AgentRunEngine {
                     name: resolved,
                     content: stringifyToolResult({ error }),
                 })
+                this.recordObservation(resolved, call.callId, false, error, stepStartedAt)
             }
         }
 
@@ -791,7 +872,16 @@ export class AgentRunEngine {
             // still ends the run, and finalize carries the projection payload.
             this.options.onWarning?.('final checkpoint failed; projecting from finalize payload', error)
         }
-        this.journal!.append({ type: 'run.completed', finishReason, usage: this.runState!.usage })
+        this.journal!.append({
+            type: 'run.completed',
+            finishReason,
+            usage: this.runState!.usage,
+            // Only attached when the deterministic guard could not anchor the
+            // answer; the text itself is left untouched for the UI to annotate.
+            ...(this.runState!.grounding?.status === 'unverified'
+                ? { grounding: this.runState!.grounding }
+                : {}),
+        })
         await this.journal!.flush()
         await this.finalize()
     }
@@ -815,6 +905,9 @@ export class AgentRunEngine {
                 code,
                 error: message,
                 usage: this.runState?.usage,
+                ...(this.runState?.grounding?.status === 'unverified'
+                    ? { grounding: this.runState.grounding }
+                    : {}),
             })
             await this.journal!.flush()
             await this.finalize()
@@ -837,7 +930,7 @@ export class AgentRunEngine {
     private async saveCheckpoint(): Promise<void> {
         await this.journal!.flush()
         const state = this.runState!
-        await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, {
+        const snapshot = () => ({
             seq: this.journal!.committedSeq,
             schemaVersion: AGENT_RUN_STATE_VERSION,
             state: {
@@ -846,8 +939,55 @@ export class AgentRunEngine {
                 pendingToolCalls: state.pendingToolCalls.slice(),
                 todos: state.todos.slice(),
                 appliedInputIds: state.appliedInputIds.slice(),
+                // The ledger must survive a park/resume, otherwise a resumed run
+                // could not verify claims about tools it already ran.
+                observations: state.observations.slice(),
             },
         })
+        try {
+            await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, snapshot())
+        } catch (error) {
+            if (!isCheckpointTooLarge(error)) throw error
+            // The server has a hard byte cap (8MB by default). Failing the whole
+            // run because one screenshot/tool dump is oversized is worse than
+            // degrading the durable state; the in-memory state is compacted too
+            // so the next prompt and checkpoint stay consistent.
+            this.shrinkCheckpointState()
+            console.warn('[agent] checkpoint exceeded the host limit; retrying compacted')
+            await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, snapshot())
+        }
+    }
+
+    /**
+     * Deterministic degradation for a checkpoint that exceeds the host cap:
+     * drop multimodal parts (text fallback stays), empty the scratchpad, then
+     * truncate long message bodies in two passes. Message count is preserved so
+     * `inputMessageCount` (the projection boundary) stays valid.
+     */
+    private shrinkCheckpointState(): void {
+        const state = this.runState!
+        for (const message of state.messages) {
+            if (message.contentParts) delete message.contentParts
+        }
+        state.scratchpad = ''
+        const bytes = () => JSON.stringify(state).length
+        if (bytes() <= CHECKPOINT_COMPACT_TARGET_BYTES) return
+        for (const limit of [8_000, 1_000]) {
+            for (const message of state.messages) {
+                if (typeof message.content === 'string' && message.content.length > limit) {
+                    message.content = message.content.slice(0, limit) + '\n…[已截断以保存检查点]'
+                }
+                if (message.tool_calls) {
+                    for (const call of message.tool_calls) {
+                        const args = call.function?.arguments
+                        if (typeof args === 'string' && args.length > limit) {
+                            call.function!.arguments = args.slice(0, limit)
+                        }
+                    }
+                }
+            }
+            if (bytes() <= CHECKPOINT_COMPACT_TARGET_BYTES) return
+        }
     }
 
     private async finalize(): Promise<void> {
@@ -893,6 +1033,56 @@ export class AgentRunEngine {
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
+
+    /**
+     * Record one tool result in the run's observation ledger. `startedAt` is
+     * when the step/tool began; `finishedAt` is stamped here.
+     */
+    private recordObservation(
+        tool: string,
+        callId: string | undefined,
+        ok: boolean,
+        resultText: string,
+        startedAt: number,
+        options: ObservationFromResultOptions = {}
+    ): void {
+        const observation = observationFromResult(tool, callId, ok, resultText, this.now(), {
+            runId: this.envelope?.runId,
+            startedAt,
+            ...options,
+        })
+        appendObservation(this.runState!.observations, observation)
+    }
+
+    /**
+     * Append the volatile grounding tail to a freshly built request. It is
+     * added to a copy of the prompt messages, never to `state.messages`, so it
+     * neither enters a checkpoint nor shifts the provider prefix cache.
+     */
+    private injectGroundingContext(messages: AgentChatMessage[]): void {
+        const blocks: string[] = []
+        const index = buildObservationIndex(this.runState!.observations)
+        if (index) blocks.push(index)
+        if (this.runState!.groundingNudge) {
+            blocks.push('【修正要求】\n' + this.runState!.groundingNudge)
+            // One shot: a later turn must not repeat a stale repair request.
+            this.runState!.groundingNudge = undefined
+        }
+        if (blocks.length === 0) return
+        messages.push({ role: 'user', content: blocks.join('\n\n') })
+    }
+
+    /** The user's words for this run, used to anchor URLs they pasted. */
+    private groundingUserText(): string {
+        const parts: string[] = []
+        for (const message of this.runState!.messages) {
+            if (message.role !== 'user' || message.name === '__nudge__') continue
+            if (typeof message.content === 'string' && message.content.trim()) {
+                parts.push(message.content)
+            }
+        }
+        return parts.slice(-3).join('\n').slice(-4000)
+    }
 
     private transition(event: { type: string; reason?: 'waiting_tools' | 'plan_approval' | 'budget' | 'children' }): void {
         this.status = nextRunStatus(
@@ -960,3 +1150,12 @@ function defaultId(): string {
     if (cryptoObject && typeof cryptoObject.randomUUID === 'function') return cryptoObject.randomUUID()
     return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)
 }
+
+/** The host rejects oversized checkpoint state with a generic 400 message. */
+function isCheckpointTooLarge(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error ?? '')
+    return /checkpoint state exceeds|maxCheckpointBytes|payload too large|\b413\b/i.test(message)
+}
+
+/** Aim below the 8MB default so the retry has headroom. */
+const CHECKPOINT_COMPACT_TARGET_BYTES = 6_000_000

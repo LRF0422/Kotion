@@ -73,6 +73,8 @@ async function checkRequestResolvesOnDecide(): Promise<void> {
         'a replayed callId must reuse the recorded decision'
     )
     assert.equal(registry.size, 0)
+    assert.equal(registry.has('call-1'), true, 'a remembered decision still counts as handled')
+    assert.equal(registry.has('never-asked'), false)
     unsubscribe()
     registry.dispose()
 }

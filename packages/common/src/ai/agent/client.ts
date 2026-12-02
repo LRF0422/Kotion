@@ -6,6 +6,10 @@
  */
 
 import type {
+    AgentGoalDetail,
+    AgentGoalView,
+} from './goal-state'
+import type {
     AgentTeamBootstrap,
     AgentTeamConnectorInput,
     AgentTeamConnectorView,
@@ -67,6 +71,8 @@ import type {
     AgentToolCallView,
     AgentToolDecisionInput,
 } from './runtime-state'
+
+export type { AgentGoalDetail, AgentGoalRunView, AgentGoalView } from './goal-state'
 
 const MAX_RECONNECTS = 5
 const RECONNECT_BASE_DELAY_MS = 500
@@ -610,6 +616,63 @@ export class AgentClient {
         startedRuns?: string[]
     }> {
         return await this.request('/teams/tick', { method: 'POST' })
+    }
+
+    // ==================== durable goals ====================
+
+    /**
+     * Goals of the signed-in user, newest first. `status` filters server-side
+     * and `limit` is capped by the backend (default 50).
+     */
+    async listGoals(status?: string, limit = 50): Promise<AgentGoalView[]> {
+        const params = new URLSearchParams()
+        params.set('limit', String(limit))
+        if (status) params.set('status', status)
+        const data = await this.request<AgentGoalView[] | { goals?: AgentGoalView[] }>(
+            '/goals?' + params.toString(),
+        )
+        if (Array.isArray(data)) return data
+        return Array.isArray(data?.goals) ? data.goals : []
+    }
+
+    /** One goal plus its attempt history (`Detail { goal, runs }`). */
+    async getGoal(goalId: string): Promise<AgentGoalDetail> {
+        const data = await this.request<AgentGoalDetail>(
+            '/goals/' + encodeURIComponent(goalId),
+        )
+        return {
+            goal: data?.goal,
+            runs: Array.isArray(data?.runs) ? data.runs : [],
+        }
+    }
+
+    /** Manual "run now" / retry; the server refuses busy or terminal goals. */
+    async runGoalNow(goalId: string): Promise<AgentGoalView> {
+        return await this.request<AgentGoalView>(
+            '/goals/' + encodeURIComponent(goalId) + '/run',
+            { method: 'POST' },
+        )
+    }
+
+    async pauseGoal(goalId: string): Promise<AgentGoalView> {
+        return await this.request<AgentGoalView>(
+            '/goals/' + encodeURIComponent(goalId) + '/pause',
+            { method: 'POST' },
+        )
+    }
+
+    async resumeGoal(goalId: string): Promise<AgentGoalView> {
+        return await this.request<AgentGoalView>(
+            '/goals/' + encodeURIComponent(goalId) + '/resume',
+            { method: 'POST' },
+        )
+    }
+
+    async cancelGoal(goalId: string): Promise<AgentGoalView> {
+        return await this.request<AgentGoalView>(
+            '/goals/' + encodeURIComponent(goalId) + '/cancel',
+            { method: 'POST' },
+        )
     }
 
     // ==================== threads & memory ====================

@@ -12,6 +12,7 @@ import { AgentControlError } from './events'
 import type { EditorToolExecutor, ToolExecutionResult } from './tool-executor'
 import type { AgentRunStore } from './persistence'
 import type { AgentToolCallView } from './runtime-state'
+import { toolApprovals } from './tool-approval'
 import { decideToolExecution } from './tool-ledger'
 import {
     createPendingToolBatch,
@@ -241,6 +242,9 @@ export function usePendingToolExecution(
                     ledger,
                     saved: savedOutcome,
                     safeToRetry: isToolSafeToRetry?.(record.tool) ?? false,
+                    // An approval restored from the ledger (attach) is a real
+                    // pending card: the tool blocks on the same decision.
+                    approvalPending: toolApprovals.has(callId),
                 })
                 if (decision.action === 'uncertain') {
                     if (current.runId) {

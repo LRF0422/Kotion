@@ -1,5 +1,5 @@
 import { i18n } from '@kn/common'
-import type { AgentStepRecord, SubRunRecord, RunUsage, AgentTodoItem } from '@kn/common'
+import type { AgentStepRecord, SubRunRecord, RunUsage, AgentTodoItem, AgentGroundingReport } from '@kn/common'
 import type { SubToolCallView } from '@kn/ui'
 import { toolLabel } from './tool-titles'
 
@@ -36,6 +36,12 @@ export interface Message {
     subRuns?: SubRunRecord[]
     /** Token accounting for the run that produced this AI turn (cache-hit share). */
     usage?: RunUsage
+    /**
+     * Completion guard result. `unverified` means some claim in the answer could
+     * not be mapped to this run's tool observations; the text is shown as-is and
+     * annotated, never rewritten.
+     */
+    grounding?: AgentGroundingReport | null
     stopped?: boolean
     error?: boolean
     errorType?: ChatError['type']

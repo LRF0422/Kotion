@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Loader2, Sparkles } from '@kn/icon'
+import { AlertCircle, Check, ChevronDown, Loader2, Sparkles } from '@kn/icon'
 import {
     MessageResponse,
     Reasoning,
@@ -16,7 +16,7 @@ import {
     ToolOutput,
 } from '@kn/ui'
 import type { ToolState } from '@kn/ui'
-import type { AgentStepRecord } from '@kn/common'
+import type { AgentGroundingReport, AgentStepRecord } from '@kn/common'
 import { AgentToolResultCard, useTranslation } from '@kn/common'
 import { ExecutionStep, sanitizeToolPayload } from './chat-types'
 import { toolCallTitle } from './tool-titles'
@@ -28,6 +28,8 @@ interface AgentActivityTimelineProps {
     activitySteps?: AgentStepRecord[]
     answerStepId?: string
     reasoningFallback?: string
+    /** Completion guard result for this turn; `unverified` is annotated below. */
+    grounding?: AgentGroundingReport | null
     isRunning?: boolean
 }
 
@@ -173,6 +175,7 @@ export const AgentActivityTimeline = React.memo(function AgentActivityTimeline({
     activitySteps = [],
     answerStepId,
     reasoningFallback,
+    grounding,
     isRunning = false,
 }: AgentActivityTimelineProps) {
     const { t } = useTranslation()
@@ -182,47 +185,93 @@ export const AgentActivityTimeline = React.memo(function AgentActivityTimeline({
     )
 
     const [open, setOpen] = useState(true)
+    const showGrounding = grounding?.status === 'unverified' && grounding.violations.length > 0
 
-    if (items.length === 0 && !isRunning) return null
+    if (items.length === 0 && !isRunning && !showGrounding) return null
 
     return (
-        <Task open={open} onOpenChange={setOpen} className="mb-2">
-            <TaskTrigger title={t('ai.chat.steps', { count: Math.max(items.length, 1) })}>
-                <button
-                    type="button"
-                    className="flex min-h-8 w-full items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground lg:min-h-6"
-                >
-                    <span>{t('ai.chat.steps', { count: Math.max(items.length, 1) })}</span>
-                    <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
-                    />
-                </button>
-            </TaskTrigger>
-            <TaskContent className="mt-1">
-                {/* The run reads as a timeline, not a stack: a continuous rail with
-                    one status dot per step, so "what ran, in what order, what is
-                    still going" is legible at a glance. */}
-                <div className="relative ml-2 border-l border-border/70 pl-4">
-                    {items.map((item, index) => (
-                        <div key={item.id} className="relative min-w-0 pb-3 last:pb-0">
-                            <TimelineDot item={item} />
-                            {item.kind === 'thinking'
-                                ? <ThinkingItem item={item} expanded={isRunning && index === items.length - 1} />
-                                : <ToolItem step={item.step} />}
-                        </div>
-                    ))}
-                    {items.length === 0 && isRunning && (
-                        <div className="relative flex min-h-7 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
-                            <TimelineDot active />
-                            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                            <ShimmerText>{t('ai.chat.thinking')}</ShimmerText>
-                        </div>
-                    )}
-                </div>
-            </TaskContent>
-        </Task>
+        <>
+        {(items.length > 0 || isRunning) && (
+            <Task open={open} onOpenChange={setOpen} className="mb-2">
+                <TaskTrigger title={t('ai.chat.steps', { count: Math.max(items.length, 1) })}>
+                    <button
+                        type="button"
+                        className="flex min-h-8 w-full items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground lg:min-h-6"
+                    >
+                        <span>{t('ai.chat.steps', { count: Math.max(items.length, 1) })}</span>
+                        <ChevronDown
+                            className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+                        />
+                    </button>
+                </TaskTrigger>
+                <TaskContent className="mt-1">
+                    {/* The run reads as a timeline, not a stack: a continuous rail with
+                        one status dot per step, so "what ran, in what order, what is
+                        still going" is legible at a glance. */}
+                    <div className="relative ml-2 border-l border-border/70 pl-4">
+                        {items.map((item, index) => (
+                            <div key={item.id} className="relative min-w-0 pb-3 last:pb-0">
+                                <TimelineDot item={item} />
+                                {item.kind === 'thinking'
+                                    ? <ThinkingItem item={item} expanded={isRunning && index === items.length - 1} />
+                                    : <ToolItem step={item.step} />}
+                            </div>
+                        ))}
+                        {items.length === 0 && isRunning && (
+                            <div className="relative flex min-h-7 items-center gap-1.5 text-xs text-muted-foreground" role="status" aria-live="polite">
+                                <TimelineDot active />
+                                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                                <ShimmerText>{t('ai.chat.thinking')}</ShimmerText>
+                            </div>
+                        )}
+                    </div>
+                </TaskContent>
+            </Task>
+        )}
+        {showGrounding && grounding ? <GroundingNotice report={grounding} /> : null}
+        </>
     )
 })
+
+/**
+ * Low-key annotation for a turn the guard could not fully ground. The answer
+ * text is never rewritten; this only says how many claims are unverified and
+ * shows the deterministic reasons on demand.
+ */
+function GroundingNotice({ report }: { report: AgentGroundingReport }) {
+    const { t } = useTranslation()
+    const [open, setOpen] = useState(false)
+    const count = report.violations.length
+    return (
+        <div className="mb-2 rounded-md border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+            <button
+                type="button"
+                onClick={() => setOpen(value => !value)}
+                aria-expanded={open}
+                className="flex min-h-6 w-full items-center gap-1.5 text-left transition-colors hover:text-foreground"
+            >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span className="min-w-0 flex-1">
+                    {t('ai.chat.groundingUnverified', {
+                        count,
+                        defaultValue: '本轮有 {{count}} 处陈述未能从工具结果验证',
+                    })}
+                </span>
+                <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+            </button>
+            {open && (
+                <ul className="mt-1 space-y-0.5 border-t border-amber-500/15 pt-1">
+                    {report.violations.map((violation, index) => (
+                        <li key={`${violation.code}-${index}`} className="break-words pl-1 leading-relaxed">
+                            {violation.detail}
+                            {violation.claim ? `（${violation.claim}）` : ''}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </div>
+    )
+}
 
 /**
  * Dot for one timeline row. The rail line is drawn by the parent, so the dot

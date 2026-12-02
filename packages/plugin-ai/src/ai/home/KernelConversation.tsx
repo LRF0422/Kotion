@@ -292,8 +292,10 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         steps: currentSteps,
         subRuns: state.subRuns,
         todos: state.todos,
+        grounding: state.grounding,
     }), [
-        state.answerStepId, state.reasoning, state.steps, state.subRuns, state.text, state.todos, currentSteps,
+        state.answerStepId, state.grounding, state.reasoning, state.steps, state.subRuns, state.text,
+        state.todos, currentSteps,
     ])
 
     // ─── Artifacts shelf (kernel abstraction) ────────────────────────
@@ -389,6 +391,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                 subRuns: state.subRuns.slice(),
                 todos: state.todos.slice(),
                 usage: state.usage ?? undefined,
+                grounding: state.grounding,
                 error: phase === 'failed',
                 errorMessage: state.error ?? undefined,
             }])

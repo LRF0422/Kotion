@@ -16,6 +16,7 @@ import {
     Compass,
     Gem,
     Sparkles,
+    Workflow,
     ChevronLeft,
 } from "@kn/icon";
 import React, { PropsWithChildren, useContext, useMemo, Suspense, useEffect } from "react";
@@ -33,6 +34,7 @@ import { MyAccount } from "./components/MyAccount";
 import { MySetting } from "./components/MySetting";
 import { MyProfile } from "./components/MyProfile";
 import { MyMemory } from "./components/MyMemory";
+import { AgentAutomation } from "./components/AgentAutomation";
 import { Member } from "./components/Member";
 import { AgentManager } from "../Agents";
 import { PlanBadge } from "../subscription/PlanBadge";
@@ -152,6 +154,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     { id: "MyProfile", label: t("settings.nav.profile"), icon: <Sparkles />, contentKey: "MyProfile" },
                     { id: "MyMemory", label: t("settings.nav.memory"), icon: <Brain />, contentKey: "MyMemory" },
                     { id: "MyAgents", label: t("settings.nav.agents"), icon: <Bot />, contentKey: "MyAgents" },
+                    { id: "AgentAutomation", label: t("settings.nav.automation", "Agent 自动化"), icon: <Workflow />, contentKey: "AgentAutomation" },
                 ],
             },
             {
@@ -209,6 +212,14 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return { title: t("settings.profile.title"), description: t("settings.profile.desc") };
             case "MyMemory":
                 return { title: t("settings.memory.title"), description: t("settings.memory.desc") };
+            case "AgentAutomation":
+                return {
+                    title: t("settings.automation.title", "Agent 自动化"),
+                    description: t(
+                        "settings.automation.desc",
+                        "管理持久目标与常驻团队；目标与团队由客户端 tick 驱动。",
+                    ),
+                };
             default:
                 return { title: t("settings.title"), description: "" };
         }
@@ -237,6 +248,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return <MyProfile />;
             case "MyMemory":
                 return <MyMemory />;
+            case "AgentAutomation":
+                return <AgentAutomation />;
             case "MyAccount":
             default:
                 return <MyAccount />;

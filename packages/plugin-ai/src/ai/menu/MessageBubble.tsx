@@ -122,12 +122,13 @@ export const MessageBubble = React.memo(function MessageBubble({
             className="max-w-full px-2 py-2"
             aria-busy={isStreaming || undefined}
         >
-            {(hasActivity || (isStreaming && !message.content)) && (
+            {(hasActivity || !!message.grounding || (isStreaming && !message.content)) && (
                 <AgentActivityTimeline
                     steps={parentSteps}
                     activitySteps={message.activitySteps}
                     answerStepId={message.answerStepId}
                     reasoningFallback={message.reasoningContent}
+                    grounding={message.grounding}
                     isRunning={isStreaming}
                 />
             )}

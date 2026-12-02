@@ -83,8 +83,16 @@ check('started + safe -> execute',
 check('uncertain + safe -> execute',
     decideToolExecution({ ledger: ledger('uncertain'), saved: null, safeToRetry: true }).action === 'execute')
 
-check('awaiting approval -> uncertain (never silently run)',
+check('awaiting approval without a restored card -> uncertain (never silently run)',
     decideToolExecution({ ledger: ledger('awaiting_approval'), saved: null, safeToRetry: true }).action === 'uncertain')
+
+check('awaiting approval + restored card -> execute (tool blocks on the decision)',
+    decideToolExecution({
+        ledger: ledger('awaiting_approval'),
+        saved: null,
+        safeToRetry: false,
+        approvalPending: true,
+    }).action === 'execute')
 
 check('approved -> execute',
     decideToolExecution({ ledger: ledger('approved'), saved: null, safeToRetry: false }).action === 'execute')

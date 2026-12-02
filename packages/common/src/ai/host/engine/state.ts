@@ -12,6 +12,7 @@
 
 import type { AgentChatMessage, AgentTodoItem, PendingToolCall, RunUsage } from '../../agent/types'
 import type { AgentRunCheckpoint, AgentRunEnvelope, AgentSuspendReason } from '../protocol'
+import type { AgentGroundingReport, AgentObservation } from './grounding'
 
 export const AGENT_RUN_STATE_VERSION = 1
 
@@ -59,6 +60,21 @@ export interface AgentRunState {
      * an ack was lost, and a replayed user message must not be duplicated.
      */
     appliedInputIds: string[]
+    /**
+     * What this run actually observed (tool results), newest last. The model
+     * sees a compact index of it every turn, and the grounding guard reasons
+     * over it before the answer is allowed to complete.
+     */
+    observations: AgentObservation[]
+    /** How many times the grounding guard asked for one bounded repair (max 1). */
+    groundingRepairs: number
+    /** Latest grounding verdict; only carried to the UI when unverified. */
+    grounding?: AgentGroundingReport
+    /**
+     * One-shot repair instruction injected into the next request's volatile
+     * tail. Never written to `messages` / the checkpoint history.
+     */
+    groundingNudge?: string
 }
 
 export function emptyUsage(): RunUsage {
@@ -91,6 +107,8 @@ export function createRunState(envelope: AgentRunEnvelope, maxSteps: number): Ag
         truncationContinues: 0,
         todoNudges: 0,
         appliedInputIds: [],
+        observations: [],
+        groundingRepairs: 0,
     }
 }
 
@@ -130,6 +148,12 @@ export function restoreRunState(
         delegations: Array.isArray(snapshot.delegations) ? snapshot.delegations : [],
         usage: snapshot.usage ?? emptyUsage(),
         appliedInputIds: Array.isArray(snapshot.appliedInputIds) ? snapshot.appliedInputIds : [],
+        // Added after v1 shipped: an old checkpoint simply has none of these.
+        observations: Array.isArray(snapshot.observations) ? snapshot.observations : [],
+        groundingRepairs: typeof snapshot.groundingRepairs === 'number' ? snapshot.groundingRepairs : 0,
+        grounding: snapshot.grounding && typeof snapshot.grounding === 'object'
+            ? snapshot.grounding
+            : undefined,
     }
 }
 

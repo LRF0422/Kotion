@@ -1,0 +1,60 @@
+/**
+ * Durable goal contract (docs/AGENT_GOALS.md).
+ *
+ * A goal is the durable unit; a run is one attempt at it. The client drives
+ * goals through `POST /goals/tick` (dispatch + settle) and executes the runs it
+ * starts. These shapes mirror the backend `GoalView` / `GoalView.RunView`, but
+ * stay tolerant: the API is external input, Java `long` may arrive as a string,
+ * and a partial row must render instead of crashing the settings panel.
+ */
+
+/** Epoch millis from the wire: Java longs may be serialized as strings. */
+export type AgentGoalWireNumber = number | string | null
+
+export interface AgentGoalView {
+    goalId: string
+    conversationId?: string | null
+    title?: string | null
+    objective?: string | null
+    /** Raw criteria JSON, kept for diagnostics; prefer `criteria`. */
+    criteriaJson?: string | null
+    criteria?: string[] | null
+    /** `client` for client-hosted goals; absent/`server` is legacy. */
+    host?: string | null
+    scheduleKind?: string | null
+    scheduleExpr?: string | null
+    eventSource?: string | null
+    eventType?: string | null
+    eventFilterJson?: string | null
+    nextRunAt?: AgentGoalWireNumber
+    deadlineAt?: AgentGoalWireNumber
+    /** active | dispatching | running | settling | blocked | done | failed | cancelled */
+    status?: string | null
+    paused?: boolean | null
+    attempt?: number | null
+    maxAttempts?: number | null
+    maxSteps?: number | null
+    model?: string | null
+    lastRunId?: string | null
+    lastError?: string | null
+    createTime?: AgentGoalWireNumber
+    updateTime?: AgentGoalWireNumber
+}
+
+export interface AgentGoalRunView {
+    runId: string
+    attempt?: number | null
+    status?: string | null
+    verdictJson?: string | null
+    error?: string | null
+    promptTokens?: number | string | null
+    completionTokens?: number | string | null
+    startedAt?: AgentGoalWireNumber
+    endedAt?: AgentGoalWireNumber
+}
+
+/** `GET /goals/{goalId}`: the goal plus its attempt history. */
+export interface AgentGoalDetail {
+    goal: AgentGoalView
+    runs: AgentGoalRunView[]
+}

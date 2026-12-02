@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.knowledge.agent.api.dto.ChatMessage;
 import com.knowledge.agent.core.config.AgentCoreProperties;
+import com.knowledge.agent.core.mapper.AgentLlmCallMapper;
+import com.knowledge.agent.core.mapper.AgentModelPriceMapper;
 import com.knowledge.agent.llm.LlmClient;
 import com.knowledge.agent.llm.LlmClientFactory;
 import com.knowledge.agent.llm.LlmRequest;
@@ -305,7 +307,7 @@ class LlmProxyContractTest {
     // ------------------------------------------------------------------ helpers
 
     private LlmStreamBridge bridge(LlmClient client, AgentCoreProperties.Llm config, RecordingSink sink) {
-        return new LlmStreamBridge(sink, prepared(client), config, new LlmUsageRecorder(), () -> { });
+        return new LlmStreamBridge(sink, prepared(client), config, new LlmUsageRecorder(mock(AgentLlmCallMapper.class), mock(AgentModelPriceMapper.class)), () -> { });
     }
 
     private LlmPreparedCall prepared(LlmClient client) {

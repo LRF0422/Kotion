@@ -78,14 +78,6 @@ public class LlmStreamController {
     /** Accepted {@code X-Agent-Protocol-Version}; absent is tolerated (older clients). */
     private static final String PROTOCOL_VERSION = "1";
 
-    /**
-     * Upper bound on how long a request thread waits for a shared provider slot.
-     * {@code agent.llm.acquire-timeout-seconds} (180s) is the server-loop
-     * behaviour; a proxy answers {@code 429 PROVIDER_BUSY} instead of parking the
-     * request thread for minutes, and the client backs off.
-     */
-    private static final long MAX_GATE_WAIT_MILLIS = 15_000L;
-
     /** Retry-After hint on 429/503 pre-stream failures (seconds). */
     private static final String RETRY_AFTER_SECONDS = "5";
 
@@ -262,8 +254,11 @@ public class LlmStreamController {
 
     /** Take a shared provider slot (same gate as the server-side loop). */
     private LlmConcurrencyGate.Permit acquireSlot(String provider) {
-        long configured = Math.max(0L, (long) properties.getLlm().getAcquireTimeoutSeconds() * 1000L);
-        long timeout = configured <= 0L ? 0L : Math.min(configured, MAX_GATE_WAIT_MILLIS);
+        // Operator-tunable: `agent.llm.acquire-timeout-seconds` (default 180s).
+        // A hard 15s cap silently overrode the config and made provider
+        // saturation look like a client timeout; the client still backs off on
+        // the 429 that `acquire` returns when the wait elapses.
+        long timeout = Math.max(0L, (long) properties.getLlm().getAcquireTimeoutSeconds() * 1000L);
         try {
             LlmConcurrencyGate.Permit permit = llmGateway.getConcurrencyGate()
                     .acquire(provider, () -> false, timeout);

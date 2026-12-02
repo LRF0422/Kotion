@@ -8,6 +8,12 @@
 >
 > 相关：[agent-kernel-spec.md](agent-kernel-spec.md)、[AGENT_STATE_PERSISTENCE.md](AGENT_STATE_PERSISTENCE.md)、
 > [AGENT_EDITOR_STABILITY.md](AGENT_EDITOR_STABILITY.md)、[AGENT_OPERATION_TARGET.md](AGENT_OPERATION_TARGET.md)。
+>
+> **实现状态（2026-12-02）**：Phase 0（每轮观测索引 + 失败工具提示）与 Phase 1（观测账本、
+> 一次完成前修复、终态 `grounding` 报告、UI 标注）已落地，代码在
+> `packages/common/src/ai/host/engine/grounding.ts` 与 `run-engine.ts`。Phase 2 的写后读回校验
+> （`verifiedBy`）、子 agent 只回传 observations、`check:grounding` 扩展**尚未实现**；本文其余部分
+> 是目标设计，不等于全部已上线。
 
 ## 1. 幻觉的分类（按“真相在哪”）
 

@@ -14,6 +14,7 @@ import { createConfiguredAgentClient } from './client-factory'
 import { AgentControlError } from './events'
 import { EditorToolExecutor, type ToolExecutionResult } from './tool-executor'
 import { TOOL_APPROVAL_CANCELLED_REASON, toolApprovals } from './tool-approval'
+import type { ToolApprovalDecision, ToolApprovalRequest } from '../types'
 import { useSubRuns } from './use-sub-runs'
 import { usePendingToolExecution } from './use-pending-tools'
 import { useAgentStream } from './use-agent-stream'
@@ -212,6 +213,14 @@ export interface EditorAgentApi {
      */
     detach: () => boolean
     reset: () => void
+}
+
+/** Validate the ledger's stored approval JSON before handing it to the card. */
+function asApprovalRequest(value: unknown): ToolApprovalRequest | null {
+    if (!value || typeof value !== 'object') return null
+    const request = value as ToolApprovalRequest
+    if (typeof request.title !== 'string' || typeof request.message !== 'string') return null
+    return request
 }
 
 export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
@@ -741,6 +750,51 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         })),
                     })
                 }
+                /**
+                 * A pending approval is durable in the server ledger, but the
+                 * registry that settles the tool promise is process-local. On
+                 * attach we re-file the card from `agent_tool_call.approval` so
+                 * the run does not stay parked behind a card nobody can answer.
+                 * Re-filing is idempotent by callId; the pending-tool pass is
+                 * allowed to execute because the tool blocks on this decision.
+                 */
+                const restoreApprovals = async () => {
+                    try {
+                        const rows = await client.listToolCalls(view.runId, 'awaiting_approval')
+                        if (!mountedRef.current || requestGeneration !== generationRef.current) return
+                        for (const row of rows) {
+                            if (!row?.callId || toolApprovals.has(row.callId)) continue
+                            const request = asApprovalRequest(row.approval)
+                            if (!request) continue
+                            const settled = toolApprovals.request(row.callId, request, {
+                                scope: conversationId,
+                                onDecision: (decision: ToolApprovalDecision) => {
+                                    // The restored card has no executor promise to
+                                    // dispatch this for us if the tool never runs;
+                                    // settle the UI here, idempotently.
+                                    dispatch({ type: 'tool-approval-resolved', callId: row.callId, decision })
+                                    void client.decideToolApproval(view.runId, row.callId, {
+                                        allowed: decision.allowed === true,
+                                        note: decision.allowed === true ? decision.note : decision.reason,
+                                    }).catch((error: any) => {
+                                        console.warn('[agent] restored approval decision not persisted:', error?.message ?? error)
+                                    })
+                                },
+                            })
+                            if (toolApprovals.get(row.callId)) {
+                                dispatch({ type: 'tool-approval-requested', callId: row.callId, request })
+                                continue
+                            }
+                            // Already decided/blocked before this attach: let the
+                            // tool see the remembered decision, no card.
+                            void settled
+                        }
+                    } catch (error: any) {
+                        // Old backend/offline: the pending batch still shows the
+                        // tool; the user can retry from the run instead.
+                        console.warn('[agent] pending approvals not restored:', error?.message ?? error)
+                    }
+                }
                 if (view.status === 'RUNNING' && view.lastSeq > 0) {
                     attachReplayThroughRef.current = view.lastSeq
                     dispatch({
@@ -750,6 +804,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         text: view.assistantText ?? '',
                         phase: 'streaming',
                     })
+                    await restoreApprovals()
                     restorePending()
                     startStream(view.runId, view.lastSeq, generation)
                 } else {
@@ -761,6 +816,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         text: '',
                         phase: 'streaming',
                     })
+                    await restoreApprovals()
                     restorePending()
                     startStream(view.runId, 0, generation)
                 }

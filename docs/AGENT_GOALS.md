@@ -1,4 +1,4 @@
-# 持久目标（P0：server-hosted goals）
+# 持久目标（client-hosted goals）
 
 > 本文的「事件驱动」是**目标触发器**（一条事件触发一次目标验收），不是 agent team 的通信总线。
 > 团队总线、常驻主 Agent 与插件事件源见 [AGENT_TEAM.md](AGENT_TEAM.md)。
@@ -10,12 +10,15 @@
 ## 一句话
 
 **目标是一等公民，run 是它的一次尝试。** 用户写下一个目标（一次性 / cron / 手动 / **事件驱动**），
-调度器到点（或收到匹配事件）用**服务端后端工具**起一个 run；run 终态后按判据验收，未过就
-退避重试或标记 `blocked` 等人处理。关掉应用、重启服务，状态都在。
+客户端每 20s 调 `POST /goals/tick`，服务端 `GoalScheduler` 只做一次有界的条件抢占/派发/结算
+（**不跑 loop**），新 run 一律 `host=client`，由在线客户端认领执行。run 终态后再 tick 结算判据，
+未过就退避重试或标记 `blocked` 等人处理。关掉应用、重启服务，状态都在；没有客户端在线时目标
+保持待派发。
 
-P0 只做 `host=server`：run 的能力来自后端内置工具（`web_search` / `web_fetch` / `remember` /
-`delegate` / 后台任务查询等），**不依赖任何客户端窗口**。这也意味着 P0 的目标不能直接改文档 /
-表格——那需要 `host=client`（P0b）或 C1 的沙箱/浏览器。
+目标 run 的能力边界：派发时**不冻结客户端工具目录**（`setTools(空)`），客户端认领后由
+`AgentRunManager` 注入内置 native tools（`web_search` / `web_fetch` / `remember` / `delegate` /
+`update_todos` 等），因此目标**不能直接改文档/表格**；需要域工具时由 tick 携带目标会话的 catalog，
+属后续阶段。
 
 ## 为什么不是「再加一个定时器」
 
@@ -24,10 +27,10 @@ P0 只做 `host=server`：run 的能力来自后端内置工具（`web_search` /
 
 ```
 agent_goal (due)
-  → GoalDispatcher 条件抢占 active→dispatching
-  → GoalService.dispatch: supervisor.create(backend-only catalog)
-  → agent_run / checkpoint 正常执行、崩溃可恢复
-  → run 终态 → GoalDispatcher 条件抢占 running→settling
+  → 客户端 tick → GoalScheduler.claimDue（active→dispatching）
+  → GoalService.dispatch: supervisor.create(host=client, 空 catalog)
+  → 客户端 claim → RunEngine 执行 / checkpoint 可恢复
+  → run 终态 → 下一次 tick 的 settleRunning（claimSettle）
   → GoalEvaluator 判定 → done / active(退避) / blocked
 ```
 
@@ -273,8 +276,9 @@ agent:
 
 ## 已知边界（P0 有意不做）
 
-- **没有客户端工具**：目标不能改文档/表格；需要 `host=client`（P0b）或 C1。
-- **没有 UI**：目前是 API；前端面板在 P0b/P1。
+- **没有域工具**：tick 不携带客户端 catalog，目标 run 只有内置 native tools，不能改文档/表格。
+- **UI**：设置 → Agent 自动化 提供目标列表/暂停/恢复/立即运行/取消（只管理已有目标；
+  创建仍由对话或 API 发起）。
 - **没有推送**：`blocked` 只落库，不主动通知；等客户端轮询/列表展示。
 - **没有 token 预算**：只有 `maxAttempts` / `maxSteps` / `deadline`；token 上限属 P1。
 - **没有目标级记忆**：run 仍用现有三层记忆；跨目标共享事实属 P3 黑板。
@@ -303,12 +307,13 @@ mvn -pl knowledge-service/knowledge-agent-skills -am test \
 - `GoalEventFilterTest`：payload 子集匹配、过滤器校验、去重键、payload 序列化
 - `GoalServiceTest`：创建校验、派发绑定、成功/重试/阻塞、非终态回退；
   事件订阅创建、入队/合并/背压、事件成功/重试/耗尽
-- `GoalDispatcherTest`：抢占、会话忙时延后、终态验收、挂起超时、deadline；
-  事件派发、目标忙时排队、暂停/取消/目标丢失
+- `GoalEvaluatorTest`：rubric/text 判据的解析与失败回退
+- 调度器的 claimDue/claimSettle 目前只由 `GoalServiceTest` 的派发/重试用例间接覆盖，
+  没有独立的 `GoalSchedulerTest`（后续补）
 
 ## 下一步
 
-1. **P0b**：`host=client` 的认领/租约 + 前端目标面板（能改文档的目标）。
-2. **P1**：证据平面（`agent_observation` + guard），让「它说完成了」可验证。
+1. **目标域工具**：tick 携带目标会话的 catalog（经 scope/权限过滤），让目标能改文档/表格。
+2. **Grounding Phase 2**：写后读回（`verifiedBy`）、子 agent observations，让「它说完成了」可验证。
 3. **事件源接线**：wiki 保存后 / 任务完成时 / 外部 webhook 适配层；webhook 的签名鉴权。
 4. 目标级 token 预算与成本展示；`blocked` 的通知投递（复用 `agent_bg_task_note`）。

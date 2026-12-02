@@ -479,10 +479,10 @@ ALTER TABLE agent_goal
 
 ### 5.2 P1 必须同时改的现有语义（不只是加端点）
 
-> 本轮已完成：**#1（`host=client` 只建档）/ #2（reconcile 过滤）/ #8 的取消分流**。
-> 仍待改：#3 `seqCounters`、#4 RunStreamer gap、#5 checkpoint（服务端已支持单调写，客户端已用）、
-> #6 finalize（已用 `agent_run_terminal`；client checkpoint 已带 `inputMessageCount`，可投影）、
-> #7 todos（端点已加，UI 未接）、#9 RunLock fail-open。
+> 本轮已完成：**#1（新 run 只建档、`host=client`）/ #2（无 reconcile）/ #3（V52 `last_seq` CAS 取代进程内计数）/
+> #5（checkpoint 单调写）/ #6（`agent_run_terminal` + finalize 幂等 + envelope 边界回退）/ #7（todos 可选 fence 校验）/
+> #8（目标只接受 client host）/ #9（RunLock 异常时 fail-open 到服务端租约）**。
+> #4 随 `RunStreamer` 删除而消失（SSE 已移除）；历史 `host=server` run 只读/可取消。
 
 | # | 现状 | 必须改成 | 不改的后果 |
 |---|---|---|---|

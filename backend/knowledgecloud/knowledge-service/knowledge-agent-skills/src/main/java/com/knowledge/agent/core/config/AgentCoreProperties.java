@@ -350,6 +350,12 @@ public class AgentCoreProperties {
         private int createPerMinute = 30;
         /** Max concurrent active runs per tenant. 0 = unlimited. */
         private int maxConcurrentPerTenant = 0;
+        /**
+         * What to do when Redis/DB quota state is unreadable. Default false =
+         * fail closed (reject the create) so an outage cannot silently lift the
+         * rate/concurrency limits; set true only if availability beats spend.
+         */
+        private boolean failOpen = false;
     }
 
     /** Distributed run lease (multi-instance fencing). */
