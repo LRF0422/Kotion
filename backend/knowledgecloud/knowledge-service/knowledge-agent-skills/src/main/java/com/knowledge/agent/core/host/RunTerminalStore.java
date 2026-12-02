@@ -122,6 +122,9 @@ public class RunTerminalStore {
         }
 
         project(fresh, outcome, projection);
+        log.info("Finalize {} status={} projected={} reason={} terminalSeq={}",
+                fresh.getRunId(), outcome.getStatus(), outcome.isProjected(),
+                outcome.getReason(), outcome.getTerminalSeq());
         return outcome;
     }
 
