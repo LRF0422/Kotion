@@ -636,7 +636,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `backend/.../core/web/LlmStreamController.java` | 无状态 LLM SSE 代理 + 16 项单测 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（77 passed）、
-`pnpm --filter @kn/common check:agent-runtime`（66 passed）、
+`pnpm --filter @kn/common check:agent-runtime`（68 passed）、
 `pnpm --filter @kn/common check:agent-manager`（13 passed）。
 
 **运行时状态**：P1 引擎、P2 状态 API 与 UI 适配器都已接线——`HostedAgentClient` 在 core 启动时

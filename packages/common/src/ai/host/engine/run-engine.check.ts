@@ -25,6 +25,7 @@ import { ScriptedLlm } from './scripted-llm'
 import { AGENT_SYSTEM_PROMPT_BASE, buildAgentPrompt, buildAgentSystemPrompt } from '../prompt'
 import { withNativeTools, withTeamTools } from './native-tools'
 import { AgentEventChannel } from './event-channel'
+import { AgentEventJournal } from './journal'
 
 let pass = 0
 let fail = 0
@@ -601,6 +602,43 @@ console.log('\ndelegation')
         eventsOf(state).some(event => event.type === 'sub.spawned' && (event as any).subRunId === 'team-sub-1'))
     check('the member run is tracked for waiting',
         engine.state!.delegations.some(item => item.subRunId === 'team-sub-1'))
+}
+
+// ============================================================================
+console.log('\nevent journal chunking')
+// ============================================================================
+
+{
+    const sizes: number[] = []
+    const fakeState = {
+        appendEvents: async (_runId: string, request: any) => {
+            sizes.push(request.events.length)
+            return {
+                firstSeq: request.baseSeq + 1,
+                lastSeq: request.baseSeq + request.events.length,
+                accepted: request.events.length,
+            }
+        },
+    } as any
+    const journal = new AgentEventJournal({
+        runId: 'run-1',
+        fence: { runId: 'run-1', hostId: 'host-a', fencingToken: 1 },
+        state: fakeState,
+        startSeq: 0,
+        newId: (() => {
+            let id = 0
+            return () => 'batch-' + ++id
+        })(),
+    })
+    for (let index = 0; index < 1201; index++) {
+        journal.append({ type: 'text.delta', content: 'x' })
+    }
+    await journal.flush()
+    check('a long turn is split into server-sized batches',
+        sizes.length === 3 && sizes.every(size => size <= 500), sizes)
+    check('chunked batches advance the committed cursor to the last event',
+        journal.committedSeq === 1201 && journal.pendingCount === 0,
+        { committed: journal.committedSeq, pending: journal.pendingCount })
 }
 
 // ============================================================================

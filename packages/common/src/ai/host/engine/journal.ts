@@ -15,7 +15,12 @@
  */
 
 import type { AgentEvent } from '../../agent/types'
-import { AGENT_HOST_ERRORS, type AgentEventDraft, type AgentFence } from '../protocol'
+import {
+    AGENT_HOST_ERRORS,
+    AGENT_HOST_MAX_EVENTS_PER_BATCH,
+    type AgentEventDraft,
+    type AgentFence,
+} from '../protocol'
 import { AgentStateError, type AgentHostStateApi } from '../state-client'
 
 export interface AgentEventJournalOptions {
@@ -79,36 +84,40 @@ export class AgentEventJournal {
     }
 
     private async flushOnce(): Promise<void> {
-        const events = this.queue.slice(0, this.queue.length)
-        if (events.length === 0) return
-        const baseSeq = this.committed
-        const batchId = this.options.newId()
-        try {
-            const result = await this.options.state.appendEvents(this.options.runId, {
-                ...this.options.fence,
-                batchId,
-                baseSeq,
-                events,
-            })
-            // Drop exactly the prefix that was sent; anything appended while
-            // the request was in flight stays queued for the next flush.
-            this.queue.splice(0, events.length)
-            this.committed = result.lastSeq
-        } catch (error) {
-            if (error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT) {
-                // The batch landed but the response was lost: the server tells
-                // us the new lastSeq, which equals this batch's end. Accept it
-                // instead of renumbering (renumbering would duplicate events).
-                if (error.lastSeq === baseSeq + events.length) {
-                    this.queue.splice(0, events.length)
-                    this.committed = error.lastSeq
-                    return
+        // One model turn can emit thousands of deltas between flushes. Send
+        // them in server-sized chunks instead of failing the whole batch (and
+        // stranding the run with no terminal event).
+        while (this.queue.length > 0) {
+            const events = this.queue.slice(0, AGENT_HOST_MAX_EVENTS_PER_BATCH)
+            const baseSeq = this.committed
+            const batchId = this.options.newId()
+            try {
+                const result = await this.options.state.appendEvents(this.options.runId, {
+                    ...this.options.fence,
+                    batchId,
+                    baseSeq,
+                    events,
+                })
+                // Drop exactly the prefix that was sent; anything appended while
+                // the request was in flight stays queued for the next chunk.
+                this.queue.splice(0, events.length)
+                this.committed = result.lastSeq
+            } catch (error) {
+                if (error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT) {
+                    // The batch landed but the response was lost: the server tells
+                    // us the new lastSeq, which equals this batch's end. Accept it
+                    // instead of renumbering (renumbering would duplicate events).
+                    if (error.lastSeq === baseSeq + events.length) {
+                        this.queue.splice(0, events.length)
+                        this.committed = error.lastSeq
+                        continue
+                    }
                 }
+                // Lease lost / terminal / real conflict: keep the queue so a caller
+                // can inspect it, but never retry blindly into a fence we no longer
+                // hold. The engine turns this into a parked/lease_lost outcome.
+                throw error
             }
-            // Lease lost / terminal / real conflict: keep the queue so a caller
-            // can inspect it, but never retry blindly into a fence we no longer
-            // hold. The engine turns this into a parked/lease_lost outcome.
-            throw error
         }
     }
 }

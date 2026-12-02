@@ -298,7 +298,7 @@ agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skill
 后端只保留**状态存储** + **无状态 LLM 流式代理** + 出网能力端点（web_search/web_fetch）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
-- 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，66 项自检）
+- 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，68 项自检）
 - 宿主实现：`packages/core/src/ai/host/`（状态与 LLM 传输、`HostedAgentClient`、`ClientRunHost`）
 - 设计与迁移阶段（P0–P5）：**[docs/AGENT_CLIENT_HOSTED.md](docs/AGENT_CLIENT_HOSTED.md)**
 - 自测：`pnpm --filter @kn/common check:agent-host`、`check:agent-runtime`、`check:agent-manager`、

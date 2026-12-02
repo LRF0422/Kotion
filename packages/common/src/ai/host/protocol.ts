@@ -57,6 +57,13 @@ import type {
 /** Protocol revision understood by this module. Bump on breaking changes. */
 export const AGENT_HOST_PROTOCOL_VERSION = 1
 
+/**
+ * Server-enforced cap on one `POST /runs/{id}/events` batch. The journal splits
+ * by this; a long model turn can otherwise emit thousands of deltas between
+ * flushes and the whole batch is rejected with a 400.
+ */
+export const AGENT_HOST_MAX_EVENTS_PER_BATCH = 500
+
 /** Who is allowed to execute a run. Stored on the run record. */
 export type AgentHostKind = 'client' | 'server'
 
