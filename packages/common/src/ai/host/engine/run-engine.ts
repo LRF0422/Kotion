@@ -104,6 +104,7 @@ const TRUNCATION_NUDGE =
 
 const MAX_TRUNCATION_CONTINUES = 3
 const DEFAULT_MAX_STEPS = 100
+const DEFAULT_WAIT_FOR_CHILDREN_SEC = 120
 
 export class AgentRunEngine {
     private readonly options: AgentRunEngineOptions
@@ -506,10 +507,16 @@ export class AgentRunEngine {
                 type: 'function',
                 function: { name: resolved, arguments: call.arguments },
             })
-            this.journal!.append({ type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments })
+            // The UI must know whether this call is its to execute: native
+            // (backend) tools run inline here, and a stale spinner must never
+            // be adopted as a frontend pending call.
+            const spec = this.envelope!.toolCatalog.find(tool => tool.name === resolved)
+            this.journal!.append({
+                type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments,
+                kind: spec?.kind,
+            })
 
             // Plan gate: before approval only read-only tools may run.
-            const spec = this.envelope!.toolCatalog.find(tool => tool.name === resolved)
             if (this.envelope!.mode === 'plan' && !this.runState!.planGateOpen
                 && (!spec || !spec.readOnly)) {
                 const error = 'PLAN_MODE_BLOCKED: 计划尚未批准，只能调用只读工具；先用 present_plan 提交计划。'
@@ -701,15 +708,19 @@ export class AgentRunEngine {
         if (watching.length === 0) {
             return { ok: true, result: { results: [], note: '没有在飞的子 agent' } }
         }
-        const timeoutSec = typeof args.timeoutSec === 'number' ? Math.max(1, Math.min(3600, args.timeoutSec)) : undefined
+        // Never block the parent loop forever: a child may be waiting for a
+        // human/editor that this host cannot provide. The model can call again.
+        const timeoutSec = typeof args.timeoutSec === 'number'
+            ? Math.max(1, Math.min(3600, args.timeoutSec))
+            : DEFAULT_WAIT_FOR_CHILDREN_SEC
         try {
-            const outcomes = await port.wait(watching.map(item => item.subRunId),
-                timeoutSec ? timeoutSec * 1000 : undefined)
+            const outcomes = await port.wait(watching.map(item => item.subRunId), timeoutSec * 1000)
             const byId = new Map(outcomes.map(item => [item.subRunId, item]))
             const results = watching.map(item => {
                 const outcome = byId.get(item.subRunId)
                 const delivered = item.delivered === true
-                if (outcome && !delivered) {
+                if (outcome && !delivered && outcome.status !== 'RUNNING'
+                        && outcome.status !== 'unknown') {
                     item.delivered = true
                     this.journal!.append(outcome.status === 'COMPLETED'
                         ? { type: 'sub.completed', callId: item.callId, subRunId: item.subRunId, ok: true, result: { text: outcome.text } }

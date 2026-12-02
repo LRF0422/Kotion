@@ -766,11 +766,12 @@ function checkPendingCandidatesComeFromTheTapeToo(): void {
         { callId: 'c1', status: 'running' },
         { callId: 'c2', status: 'success' },
         { callId: 'c3', status: 'running', subRunId: 'child-a' },
+        { callId: 'c5', status: 'running', kind: 'backend' as const },
     ]
     assert.deepEqual(
         pendingCallIdCandidates(['c4'], calls).sort(),
         ['c1', 'c4'],
-        'tape-running parent calls join the suspended batch (children and answered calls do not)'
+        'tape-running parent calls join the suspended batch (children, backend and answered calls do not)'
     )
     assert.deepEqual(pendingCallIdCandidates([], []), [])
 }

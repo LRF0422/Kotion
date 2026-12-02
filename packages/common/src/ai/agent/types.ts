@@ -414,7 +414,7 @@ export type AgentEvent =
     | { seq: number; type: 'step.started'; step: number }
     | { seq: number; type: 'text.delta'; content: string }
     | { seq: number; type: 'reasoning.delta'; content: string }
-    | { seq: number; type: 'tool.requested'; callId: string; tool: string; args: string; subRunId?: string }
+    | { seq: number; type: 'tool.requested'; callId: string; tool: string; args: string; subRunId?: string; kind?: 'frontend' | 'backend' }
     | { seq: number; type: 'tool.completed'; callId: string; tool: string; ok: boolean; result?: unknown; error?: string; durationMs?: number; subRunId?: string }
     | {
         seq: number

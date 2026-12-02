@@ -28,6 +28,7 @@ import type {
     AgentRunInputRecord,
     AgentRunLease,
     AgentRunCreateRequest,
+    AgentRunEnvelope,
 } from '../protocol'
 import type { AgentHostStateApi } from '../state-client'
 import { AgentStateError } from '../state-client'
@@ -39,6 +40,8 @@ import { AgentEventChannel } from './event-channel'
 import { defaultAgentPromptBuilder } from '../prompt'
 import { withNativeTools, withTeamTools } from './native-tools'
 import { AGENT_HOST_ERRORS, AGENT_HOST_PROTOCOL_VERSION } from '../protocol'
+
+const DEFAULT_SUBAGENT_WAIT_MS = 120_000
 
 export interface AgentRunManagerOptions {
     state: AgentHostStateApi
@@ -68,6 +71,8 @@ interface ManagedRun {
     lease: AgentRunLease
     status: RunStatus
     lastSeq: number
+    /** Tool catalog this run was created with, inherited by delegated children. */
+    toolCatalog: AgentRunEnvelope['toolCatalog']
     createdAt: number
     queue: Promise<void>
     timer: ReturnType<typeof setInterval> | null
@@ -317,6 +322,7 @@ export class AgentRunManager {
             lease: claim.lease,
             status: claim.status === 'QUEUED' ? 'QUEUED' : claim.status,
             lastSeq: claim.lastSeq,
+            toolCatalog: claim.envelope.toolCatalog,
             createdAt: claim.envelope.createdAt || Date.now(),
             queue: Promise.resolve(),
             timer: null,
@@ -352,6 +358,12 @@ export class AgentRunManager {
         run.status = run.engine.runStatus
         for (const event of replay) channel.push(event)
         this.runs.set(run.runId, run)
+        // A parent restored from its checkpoint owns child runs it may no longer
+        // have locally. Adopt them in the background so wait_for_children sees
+        // their real terminal state instead of "unknown".
+        for (const delegation of run.engine.state?.delegations ?? []) {
+            void this.ensure(delegation.subRunId).catch(() => undefined)
+        }
         this.enqueue(run, () => run.engine.run(claim))
         if (this.timerEnabled) {
             run.timer = setInterval(() => {
@@ -496,13 +508,16 @@ export class AgentRunManager {
         input: { task: string; systemPrompt?: string; maxSteps?: number },
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }> {
+        const parentRun = this.runs.get(parent.runId)
         const created = await this.options.state.createRun({
             conversationId: parent.conversationId,
             parentRunId: parent.runId,
             host: 'client',
             clientRequestId: (this.options.newId ?? defaultId)(),
             messages: [{ role: 'user', content: input.task }],
-            tools: [],
+            // A delegated child is still a full agent: it needs the same
+            // non-native tools as its parent (document/page/plugin tools).
+            tools: parentRun?.toolCatalog ?? [],
             systemPrompt: input.systemPrompt,
             maxSteps: input.maxSteps,
             spaceId: parent.spaceId,
@@ -516,21 +531,39 @@ export class AgentRunManager {
         subRunIds: string[],
         timeoutMs?: number
     ): Promise<Array<{ subRunId: string; status: string; text?: string }>> {
+        for (const id of subRunIds) {
+            if (!this.runs.has(id)) {
+                try {
+                    await this.ensure(id)
+                } catch {
+                    // Terminal children cannot be claimed; the read-only state
+                    // snapshot below still gives wait_for_children an answer.
+                }
+            }
+        }
         const runs = subRunIds
             .map(id => this.runs.get(id))
             .filter((run): run is ManagedRun => !!run)
+        const waitMs = timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_SUBAGENT_WAIT_MS
         if (runs.length > 0) {
-            const all = Promise.all(runs.map(run => run.finished))
-            if (timeoutMs && timeoutMs > 0) {
-                await Promise.race([all, new Promise(resolve => setTimeout(resolve, timeoutMs))])
-            } else {
-                await all
-            }
+            await Promise.race([
+                Promise.all(runs.map(run => run.finished)),
+                new Promise(resolve => setTimeout(resolve, waitMs)),
+            ])
         }
-        return subRunIds.map(id => {
+        return Promise.all(subRunIds.map(async id => {
             const run = this.runs.get(id)
-            return { subRunId: id, status: run?.status ?? 'unknown', text: lastAssistantText(run) }
-        })
+            if (run) {
+                const status = run.closed && run.status === 'RUNNING' ? 'FAILED' : run.status
+                return { subRunId: id, status, text: lastAssistantText(run) }
+            }
+            try {
+                const snapshot = await this.options.state.getRunState(id)
+                return { subRunId: id, status: snapshot.status }
+            } catch {
+                return { subRunId: id, status: 'unknown' as const }
+            }
+        }))
     }
 
     private viewOf(run: ManagedRun): RunView {

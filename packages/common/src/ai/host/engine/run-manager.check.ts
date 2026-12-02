@@ -219,6 +219,41 @@ async function main(): Promise<void> {
     }
 
     // ========================================================================
+    console.log('\ndelegated tool catalog')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        let captured: any = null
+        const createRun = state.createRun.bind(state)
+        state.createRun = async (request: any) => {
+            captured = request
+            return createRun(request)
+        }
+        const manager = managerFor(state, new ScriptedLlm([
+            textScript('parent'),
+            textScript('child 1'),
+            textScript('child 2'),
+        ]))
+        const view = await manager.createRun({
+            conversationId: 'conv-1',
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [{ name: 'readPage', description: 'read', inputSchema: { type: 'object' }, kind: 'frontend', readOnly: true, source: 'client' }],
+        })
+        await manager.streamEvents(view.runId, 0)[Symbol.asyncIterator]().next()
+        captured = null
+        const subAgents = (manager as any).subAgents
+        await subAgents.spawn(
+            { task: 'inspect the page' },
+            { runId: view.runId, conversationId: 'conv-1' }
+        )
+        check('a delegated child inherits the parent tool catalog',
+            captured?.parentRunId === view.runId
+            && captured?.tools?.some((tool: any) => tool.name === 'readPage'),
+            captured)
+        await manager.shutdown()
+    }
+
+    // ========================================================================
     console.log('\nprotocol version')
     // ========================================================================
     {

@@ -109,11 +109,16 @@ export function decidePendingAck(
  */
 export function pendingCallIdCandidates(
     pendingToolIds: string[],
-    toolCalls: Array<{ callId: string; status: string; subRunId?: string }>,
+    toolCalls: Array<{ callId: string; status: string; subRunId?: string; kind?: 'frontend' | 'backend' }>,
 ): string[] {
     const ids = new Set(pendingToolIds)
     for (const call of toolCalls) {
-        if (!call.subRunId && call.status === 'running') ids.add(call.callId)
+        // Backend/native calls are executed by the engine and are announced on
+        // the tape only for display. Adopting one here made the UI run
+        // web_search through the editor executor after the ack backoff.
+        if (!call.subRunId && call.status === 'running' && call.kind !== 'backend') {
+            ids.add(call.callId)
+        }
     }
     return [...ids]
 }

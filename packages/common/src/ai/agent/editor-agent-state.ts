@@ -36,6 +36,8 @@ export interface ToolCallRecord {
     tool: string
     args: Record<string, any>
     status: 'running' | 'success' | 'error'
+    /** Which side executes this call; backend calls are never frontend-pending. */
+    kind?: 'frontend' | 'backend'
     /**
      * Owning sub-agent run id for tools a delegated child invoked. The parent
      * run executes and routes them, but the UI must show them on the child's
@@ -390,6 +392,7 @@ function applySubRunEvent(state: EditorAgentState, subRunId: string, event: Agen
                         tool: event.tool,
                         args: parseToolArgs(event.args),
                         status: 'running',
+                        kind: event.kind,
                         subRunId,
                         stepId: sub?.activeStepId,
                         startedSeq: event.seq,
@@ -648,6 +651,7 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                         tool: event.tool,
                         args: parseToolArgs(event.args),
                         status: 'running',
+                        kind: event.kind,
                         subRunId: event.subRunId,
                         step: next.step || undefined,
                         stepId: next.activeStepId ?? undefined,
