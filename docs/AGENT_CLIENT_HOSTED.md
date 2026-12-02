@@ -617,7 +617,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/engine/run-engine.ts` | 客户端 run 引擎（P1）：主循环、工具挂起/恢复、checkpoint、取消、截断续写 |
 | `packages/common/src/ai/host/engine/journal.ts` | 事件追加：本地 seq、批量、响应丢失幂等 |
 | `packages/common/src/ai/host/engine/in-memory-state.ts` | 测试用状态 API（强制 fence/CAS/幂等） |
-| `packages/common/src/ai/host/engine/run-engine.check.ts` | 66 项端到端引擎自检（含 prompt 组装） |
+| `packages/common/src/ai/host/engine/run-engine.check.ts` | 73 项端到端引擎自检（含 prompt 组装） |
 | `packages/common/src/ai/host/prompt.ts` | 领域无关 system prompt（Java `AgentPrompts` 的 TS 版）+ 纯文本 instruction |
 | `packages/common/src/ai/host/engine/event-channel.ts` | 本地事件 fan-out（多订阅者 + `afterSeq` 回放） |
 | `packages/common/src/ai/host/engine/run-manager.ts` | 传输无关的 run 管理（claim/attach/事件/串行驱动/心跳/恢复），`HostedAgentClient` 只剩产品端口 |
@@ -636,7 +636,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `backend/.../core/web/LlmStreamController.java` | 无状态 LLM SSE 代理 + 16 项单测 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（77 passed）、
-`pnpm --filter @kn/common check:agent-runtime`（68 passed）、
+`pnpm --filter @kn/common check:agent-runtime`（73 passed）、
 `pnpm --filter @kn/common check:agent-manager`（13 passed）。
 
 **运行时状态**：P1 引擎、P2 状态 API 与 UI 适配器都已接线——`HostedAgentClient` 在 core 启动时
