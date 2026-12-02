@@ -104,11 +104,26 @@ public class DefaultRunStore implements RunStore {
         }
     }
 
+    @Override
+    public AgentRun loadByClientRequestId(Long userId, String clientRequestId) {
+        if (userId == null || clientRequestId == null || clientRequestId.isEmpty()) {
+            return null;
+        }
+        try {
+            AgentRunEntity entity = runMapper.selectByClientRequestId(userId, clientRequestId);
+            return entity != null ? fromEntity(entity) : null;
+        } catch (Exception e) {
+            log.warn("RunStore clientRequestId lookup failed for {}: {}", clientRequestId, e.getMessage());
+            return null;
+        }
+    }
+
     private AgentRunEntity toEntity(AgentRun run) {
         AgentRunEntity entity = new AgentRunEntity();
         entity.setRunId(run.getRunId());
         entity.setConversationId(run.getConversationId());
         entity.setParentRunId(run.getParentRunId());
+        entity.setClientRequestId(run.getClientRequestId());
         entity.setUserId(run.getUserId());
         entity.setTenantId(run.getTenantId());
         entity.setModel(run.getModel());
@@ -136,6 +151,7 @@ public class DefaultRunStore implements RunStore {
         run.setRunId(entity.getRunId());
         run.setConversationId(entity.getConversationId());
         run.setParentRunId(entity.getParentRunId());
+        run.setClientRequestId(entity.getClientRequestId());
         run.setUserId(entity.getUserId());
         run.setTenantId(entity.getTenantId());
         run.setModel(entity.getModel());

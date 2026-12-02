@@ -19,15 +19,16 @@ import java.util.List;
 public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
 
     @Insert("INSERT INTO agent_run " +
-            "(run_id, conversation_id, parent_run_id, user_id, tenant_id, model, mode, space_id, page_id, status, " +
+            "(run_id, conversation_id, parent_run_id, client_request_id, user_id, tenant_id, model, mode, space_id, page_id, status, " +
             "finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, " +
             "completion_tokens, cached_prompt_tokens, create_time, update_time) " +
-            "VALUES (#{runId}, #{conversationId}, #{parentRunId}, #{userId}, #{tenantId}, #{model}, #{mode}, #{spaceId}, #{pageId}, #{status}, " +
+            "VALUES (#{runId}, #{conversationId}, #{parentRunId}, #{clientRequestId,jdbcType=VARCHAR}, #{userId}, #{tenantId}, #{model}, #{mode}, #{spaceId}, #{pageId}, #{status}, " +
             "#{finishReason}, #{suspendReason}, #{errorCode}, #{errorMessage}, #{lastSeq}, #{promptTokens}, " +
             "#{completionTokens}, #{cachedPromptTokens}, #{createTime}, #{updateTime}) " +
             "ON DUPLICATE KEY UPDATE " +
             "conversation_id = VALUES(conversation_id), " +
             "parent_run_id = VALUES(parent_run_id), " +
+            "client_request_id = COALESCE(client_request_id, VALUES(client_request_id)), " +
             "space_id = VALUES(space_id), " +
             "page_id = VALUES(page_id), " +
             // `persist` is a cold mirror used by create and background analyzers,
@@ -219,4 +220,22 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             "AND update_time < #{cutoffMs} ORDER BY update_time ASC LIMIT #{limit}")
     List<AgentRunEntity> selectStaleActive(@Param("cutoffMs") long cutoffMs,
                                            @Param("limit") int limit);
+
+    /** Idempotent create: one run per (user, clientRequestId). */
+    @Select("SELECT * FROM agent_run WHERE user_id = #{userId} "
+            + "AND client_request_id = #{clientRequestId} ORDER BY id ASC LIMIT 1")
+    AgentRunEntity selectByClientRequestId(@Param("userId") Long userId,
+                                           @Param("clientRequestId") String clientRequestId);
+
+    /**
+     * Client-hosted runs that were started but have not touched their row since
+     * the cutoff. QUEUED is excluded: a run waiting for any client to come online
+     * is not stale, it is intentionally pending. The reaper checks the lease
+     * before acting, so a live-but-slow host is never failed by age alone.
+     */
+    @Select("SELECT * FROM agent_run WHERE host = 'client' " +
+            "AND status IN ('RUNNING','WAITING_TOOLS','SUSPENDED') " +
+            "AND update_time < #{cutoffMs} ORDER BY update_time ASC LIMIT #{limit}")
+    List<AgentRunEntity> selectStaleClientActive(@Param("cutoffMs") long cutoffMs,
+                                                 @Param("limit") int limit);
 }

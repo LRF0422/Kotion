@@ -54,6 +54,9 @@ public class AgentRunEntity implements Serializable {
      */
     private String host;
 
+    /** Caller idempotency key for create retries (unique per user). */
+    private String clientRequestId;
+
     private String finishReason;
 
     /** plan_approval | budget (when SUSPENDED). */

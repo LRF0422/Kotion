@@ -16,4 +16,7 @@ public interface RunStore {
 
     /** Load by run id: Redis first, JDBC fallback. */
     AgentRun load(String runId);
+
+    /** Idempotent-create lookup; null when the key was never used. */
+    AgentRun loadByClientRequestId(Long userId, String clientRequestId);
 }

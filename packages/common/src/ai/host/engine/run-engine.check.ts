@@ -668,6 +668,37 @@ console.log('\nevent journal chunking')
         { committed: journal.committedSeq, pending: journal.pendingCount })
 }
 
+// A transient transport failure must replay the SAME batch id: creating a new
+// one would append the events twice when the first request actually landed.
+{
+    const batchIds: string[] = []
+    let calls = 0
+    const flakyState = {
+        appendEvents: async (_runId: string, request: any) => {
+            calls += 1
+            batchIds.push(request.batchId)
+            if (calls === 1) throw new Error('socket hang up')
+            return {
+                firstSeq: request.baseSeq + 1,
+                lastSeq: request.baseSeq + request.events.length,
+                accepted: request.events.length,
+            }
+        },
+    } as any
+    const journal = new AgentEventJournal({
+        runId: 'run-1',
+        fence: { runId: 'run-1', hostId: 'host-a', fencingToken: 1 },
+        state: flakyState,
+        startSeq: 0,
+        newId: () => 'batch-retry',
+    })
+    journal.append({ type: 'text.delta', content: 'x' })
+    await journal.flush()
+    check('a dropped append is retried with the same idempotency key',
+        calls === 2 && batchIds[0] === batchIds[1] && journal.committedSeq === 1,
+        { calls, batchIds, committed: journal.committedSeq })
+}
+
 // ============================================================================
 console.log('\nevent channel')
 // ============================================================================

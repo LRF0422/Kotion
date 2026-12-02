@@ -75,7 +75,7 @@ public class CreateRunRequest {
 
     private String pageId;
 
-    /** Idempotency key for create retries (reserved; not enforced yet). */
+    /** Idempotency key for create retries; one run per (user, key). */
     private String clientRequestId;
 
     /** Step budget override for the client engine (null = engine default). */

@@ -91,33 +91,57 @@ export class AgentEventJournal {
             const events = this.queue.slice(0, AGENT_HOST_MAX_EVENTS_PER_BATCH)
             const baseSeq = this.committed
             const batchId = this.options.newId()
-            try {
-                const result = await this.options.state.appendEvents(this.options.runId, {
-                    ...this.options.fence,
-                    batchId,
-                    baseSeq,
-                    events,
-                })
-                // Drop exactly the prefix that was sent; anything appended while
-                // the request was in flight stays queued for the next chunk.
-                this.queue.splice(0, events.length)
-                this.committed = result.lastSeq
-            } catch (error) {
-                if (error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT) {
+            let attempt = 0
+            while (true) {
+                try {
+                    const result = await this.options.state.appendEvents(this.options.runId, {
+                        ...this.options.fence,
+                        batchId,
+                        baseSeq,
+                        events,
+                    })
+                    // Drop exactly the prefix that was sent; anything appended while
+                    // the request was in flight stays queued for the next chunk.
+                    this.queue.splice(0, events.length)
+                    this.committed = result.lastSeq
+                    break
+                } catch (error) {
+                    // A lost connection is not a lost batch: `batchId` is the
+                    // idempotency key, so retrying the SAME batch either appends
+                    // once or is recognised as already durable. Without this a
+                    // transient 502 failed the whole run.
+                    if (attempt < 2 && isRetryableAppendError(error)) {
+                        attempt += 1
+                        await new Promise(resolve => setTimeout(resolve, 200 * attempt))
+                        continue
+                    }
+                    if (error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.SEQ_CONFLICT) {
                     // The batch landed but the response was lost: the server tells
                     // us the new lastSeq, which equals this batch's end. Accept it
                     // instead of renumbering (renumbering would duplicate events).
-                    if (error.lastSeq === baseSeq + events.length) {
-                        this.queue.splice(0, events.length)
-                        this.committed = error.lastSeq
-                        continue
+                        if (error.lastSeq === baseSeq + events.length) {
+                            this.queue.splice(0, events.length)
+                            this.committed = error.lastSeq
+                            break
+                        }
                     }
+                    // Lease lost / terminal / real conflict: keep the queue so a
+                    // caller can inspect it, but never retry blindly into a fence
+                    // we no longer hold. The engine turns this into a parked or
+                    // lease_lost outcome.
+                    throw error
                 }
-                // Lease lost / terminal / real conflict: keep the queue so a caller
-                // can inspect it, but never retry blindly into a fence we no longer
-                // hold. The engine turns this into a parked/lease_lost outcome.
-                throw error
             }
         }
     }
+}
+/**
+ * Transient transport/5xx failures are safe to retry because the batch id is
+ * stable. Fence and sequence errors are not: retrying them fights the server.
+ */
+function isRetryableAppendError(error: unknown): boolean {
+    if (!(error instanceof AgentStateError)) return true
+    if (error.code === 'AGENT_STATE_TIMEOUT') return true
+    if (error.code.startsWith('AGENT_STATE_5')) return true
+    return error.code === 'AGENT_STATE_429'
 }

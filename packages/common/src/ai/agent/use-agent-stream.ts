@@ -82,6 +82,22 @@ export function useAgentStream(options: UseAgentStreamOptions): UseAgentStreamAp
                             store.updateLastSeq(conversationId, event.seq, stateRef.current.phase)
                         }
                     }
+                    // A normal generator end without a terminal event is not a
+                    // successful stop: the host may have closed its channel on
+                    // shutdown/lease loss. Surface it instead of leaving the UI
+                    // in `streaming` forever with no indication anything broke.
+                    if (!controller.signal.aborted && generation === generationRef.current) {
+                        const latest = stateRef.current
+                        if (latest.runId === runId
+                            && latest.phase !== 'completed'
+                            && latest.phase !== 'failed'
+                            && latest.phase !== 'cancelled') {
+                            dispatch({
+                                type: 'connection-stopped',
+                                error: '事件流已结束，但运行没有返回终态，请重试',
+                            })
+                        }
+                    }
                 } catch (error: any) {
                     if (controller.signal.aborted || generation !== generationRef.current) return
                     const message = error?.message ?? String(error)

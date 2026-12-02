@@ -10,6 +10,7 @@ import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.entity.AgentRunEnvelopeEntity;
 import com.knowledge.agent.core.entity.AgentThreadEntity;
 import com.knowledge.agent.core.event.RunEventLog;
+import com.knowledge.agent.core.host.HostRuns;
 import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import com.knowledge.agent.core.memory.MemoryInjector;
@@ -102,6 +103,7 @@ public class DefaultRunSupervisor {
     // ==================== create (record only) ====================
 
     /** Create a root run record. The client host claims and executes it. */
+    @org.springframework.transaction.annotation.Transactional
     public RunView create(CreateRunCommand cmd) {
         return createInternal(cmd, null, 0);
     }
@@ -110,6 +112,7 @@ public class DefaultRunSupervisor {
      * Create a child run (team member / delegated work). Same record-only
      * semantics; the only difference is that it is not projected into a session.
      */
+    @org.springframework.transaction.annotation.Transactional
     public RunView createChild(CreateRunCommand cmd, String parentRunId, int delegateDepth) {
         return createInternal(cmd, parentRunId, delegateDepth);
     }
@@ -117,6 +120,15 @@ public class DefaultRunSupervisor {
     private RunView createInternal(CreateRunCommand cmd, String parentRunId, int delegateDepth) {
         if (cmd.getConversationId() == null || cmd.getConversationId().trim().isEmpty()) {
             throw new IllegalArgumentException("conversationId is required");
+        }
+        // Retrying a create must return the run the first attempt made, not
+        // charge quota twice and leave a second QUEUED run behind.
+        String clientRequestId = HostRuns.trimToNull(cmd.getClientRequestId(), 128);
+        if (clientRequestId != null) {
+            AgentRun existing = runStore.loadByClientRequestId(cmd.getUserId(), clientRequestId);
+            if (existing != null) {
+                return RunView.of(existing);
+            }
         }
         quota.checkCreateAllowed(cmd.getUserId(), cmd.getTenantId());
         boolean root = parentRunId == null && delegateDepth <= 0;
@@ -133,6 +145,7 @@ public class DefaultRunSupervisor {
         AgentRun run = AgentRun.create(UUID.randomUUID().toString(), cmd.getConversationId(),
                 cmd.getUserId(), cmd.getTenantId(), cmd.getModel(), cmd.getMode(), System.currentTimeMillis());
         run.setParentRunId(parentRunId);
+        run.setClientRequestId(clientRequestId);
         run.setNextStep(1);
         run.setSpaceId(cmd.getSpaceId());
         run.setPageId(cmd.getPageId());

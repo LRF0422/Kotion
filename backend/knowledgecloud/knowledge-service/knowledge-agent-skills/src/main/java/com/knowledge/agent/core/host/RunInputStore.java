@@ -111,7 +111,7 @@ public class RunInputStore {
         } catch (DuplicateKeyException e) {
             AgentRunInputEntity existing = inputMapper.selectByKey(run.getRunId(), idempotencyKey);
             if (existing == null) {
-                existing = inputMapper.selectByInputId(inputId);
+                existing = inputMapper.selectByInputId(run.getRunId(), inputId);
             }
             if (existing == null) {
                 throw HostException.badRequest("inputId " + inputId + " is already used");

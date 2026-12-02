@@ -373,10 +373,19 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     // Off-screen sessions are shared per page and survive target switches; only
     // release them when the conversation closes. The same goes for delegated
     // agents' targets: their owner ids are run-scoped.
-    useEffect(() => () => {
-        releaseAllOwners()
-        releaseAllTargets()
+    //
+    // Keep the callbacks in a ref: `releaseOwner` changes identity whenever the
+    // editor/session binding is rebuilt, and depending on it here made a page
+    // switch tear down every live child's private document. The teardown must
+    // run on unmount only.
+    const releaseAllRef = useRef({ releaseAllOwners, releaseAllTargets })
+    useEffect(() => {
+        releaseAllRef.current = { releaseAllOwners, releaseAllTargets }
     }, [releaseAllOwners, releaseAllTargets])
+    useEffect(() => () => {
+        releaseAllRef.current.releaseAllOwners()
+        releaseAllRef.current.releaseAllTargets()
+    }, [])
 
     const handleRetryPage = useCallback(() => {
         targetRetryRef.current = { key: '', attempts: 0, timer: null }

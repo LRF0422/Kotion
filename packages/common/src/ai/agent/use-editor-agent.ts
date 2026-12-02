@@ -589,7 +589,10 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const lastActivityAtRef = useRef(Date.now())
     useEffect(() => {
         lastActivityAtRef.current = Date.now()
-    }, [state.lastSeq, state.phase, state.toolCalls, state.toolRetryToken])
+        // A parent parked on `wait_for_children` emits no parent events; the
+        // child stream is its only sign of life. Without subRuns here a healthy
+        // long delegation was killed after four minutes.
+    }, [state.lastSeq, state.phase, state.toolCalls, state.subRuns, state.toolRetryToken])
     useEffect(() => {
         const timer = setInterval(() => {
             // Another surface drives the run while detached; its own hook owns

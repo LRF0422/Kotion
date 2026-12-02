@@ -29,8 +29,9 @@ public interface AgentRunInputMapper {
     AgentRunInputEntity selectByKey(@Param("runId") String runId,
                                     @Param("idempotencyKey") String idempotencyKey);
 
-    @Select("SELECT * FROM agent_run_input WHERE input_id = #{inputId}")
-    AgentRunInputEntity selectByInputId(@Param("inputId") String inputId);
+    @Select("SELECT * FROM agent_run_input WHERE run_id = #{runId} AND input_id = #{inputId}")
+    AgentRunInputEntity selectByInputId(@Param("runId") String runId,
+                                        @Param("inputId") String inputId);
 
     @Select("SELECT * FROM agent_run_input WHERE run_id = #{runId} AND status = #{status} "
             + "ORDER BY id ASC LIMIT #{limit}")

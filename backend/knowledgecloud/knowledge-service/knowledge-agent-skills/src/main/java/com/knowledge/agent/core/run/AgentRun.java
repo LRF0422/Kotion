@@ -25,6 +25,9 @@ public class AgentRun {
     /** Parent run id for sub-agent delegation. */
     private String parentRunId;
 
+    /** Caller idempotency key for create retries (null for children/legacy). */
+    private String clientRequestId;
+
     private Long userId;
 
     private Long tenantId;
