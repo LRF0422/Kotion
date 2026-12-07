@@ -99,8 +99,11 @@ export interface UseEditorAgentOptions {
      * Host veto for mutating calls, evaluated at call time. Returns false while
      * the bound editor is read-only (READ collaboration invitation, read-only
      * page) so the agent cannot write the shared Y.Doc programmatically.
+     *
+     * `owner` is the delegated child the call belongs to; a host that gives
+     * children their own edit target must answer for the child's page.
      */
-    canMutate?: () => boolean
+    canMutate?: (owner?: string | null) => boolean
     /**
      * Whether a tool needs a live editor. Editor-independent tools are executed
      * even while the edit target is not ready (see the frontend-tool gate);

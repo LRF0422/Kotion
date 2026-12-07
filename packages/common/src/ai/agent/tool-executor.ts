@@ -18,7 +18,7 @@ import type {
 } from '../types'
 import type { SessionPageBinding } from '../session-page-binding'
 import { AGENT_IMAGES_KEY } from '../image/agent-image-contract'
-import { withDocumentWrite } from './document-write-lock'
+import { documentLockSnapshot, withDocumentWrite } from './document-write-lock'
 import { resolveToolName, unknownToolError } from './tool-name-recovery'
 
 /**
@@ -101,11 +101,18 @@ function raceToolDeadline<T>(
                 displayName,
                 elapsedMs: Date.now() - startedAt,
                 deadlineMs: ms,
+                // Which document is wedged behind whose call: the only data
+                // that turns "Working…" into a nameable culprit.
+                documents: documentLockSnapshot(),
             })
         }, 20_000)
         const timer = setTimeout(() => {
             clearInterval(heartbeat)
-            console.warn('[agent] tool execution deadline hit', { ...meta, timeoutMs: ms })
+            console.warn('[agent] tool execution deadline hit', {
+                ...meta,
+                timeoutMs: ms,
+                documents: documentLockSnapshot(),
+            })
             reject(new Error(
                 `工具执行超时（${Math.round(ms / 1000)}s）：${displayName} 未返回结果。`
                 + `可以换一种方式继续，或告知用户该操作暂时不可用；不要用相同参数反复重试。`
@@ -157,8 +164,13 @@ export interface EditorToolExecutorOptions {
      * unaffected, so the agent can still read/summarize the page.
      *
      * Absent → no veto (existing hosts stay unchanged).
+     *
+     * `owner` is the delegated child this call belongs to (null for the run
+     * itself). A host that retargets children MUST evaluate the child's own
+     * page: vetoing on the parent's target let a child write a read-only page,
+     * and vetoing on it could also refuse a child whose own page is editable.
      */
-    canMutate?: () => boolean
+    canMutate?: (owner?: string | null) => boolean
     /**
      * Per-call execution deadlines. A frontend tool that never settles leaves the
      * run parked forever ("Working…") with no server event; a deadline turns it
@@ -311,7 +323,7 @@ export class EditorToolExecutor {
             // needs it to know whether the owner is about to *write* (and must
             // therefore fork a private document) or only read the live page.
             const mutating = this.isReadOnlyTool ? !this.isReadOnlyTool(toolName) : true
-            if (mutating && this.canMutate && !this.canMutate()) {
+            if (mutating && this.canMutate && !this.canMutate(owner)) {
                 // The bound surface is read-only (READ collaboration invitation,
                 // read-only page). Refuse before resolving/executing: letting the
                 // tool mutate the editor locally would write the shared Y.Doc and

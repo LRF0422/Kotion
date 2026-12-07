@@ -22,8 +22,15 @@
  * Locks API and is deliberately out of scope here.
  */
 
-/** Give up (and fail the call) rather than waiting behind a wedged holder. */
-export const DEFAULT_ACQUIRE_TIMEOUT_MS = 120_000
+/**
+ * Give up (and fail the call) rather than waiting behind a wedged holder.
+ *
+ * Kept well under the mutating tool deadline (180s): when a document is
+ * poisoned by one wedged call, every later mutating call on it fails after this
+ * bound with a message that names the holder — instead of each call quietly
+ * eating the whole tool budget first.
+ */
+export const DEFAULT_ACQUIRE_TIMEOUT_MS = 60_000
 
 interface Waiter {
     resolve: (release: () => void) => void
@@ -31,8 +38,15 @@ interface Waiter {
     timer: ReturnType<typeof setTimeout> | null
 }
 
+/** Who currently holds the lease, for the waiter's error and diagnostics. */
+interface Holder {
+    label: string
+    since: number
+}
+
 class DocumentLock {
     private locked = false
+    private holder: Holder | null = null
     private waiters: Waiter[] = []
 
     acquire(timeoutMs: number, label: string): Promise<() => void> {
@@ -46,8 +60,14 @@ class DocumentLock {
                 waiter.timer = setTimeout(() => {
                     const index = this.waiters.indexOf(waiter)
                     if (index >= 0) this.waiters.splice(index, 1)
+                    const holder = this.holder
+                    const held = holder
+                        ? `；当前持有者「${holder.label}」已持有 ${Math.round((Date.now() - holder.since) / 1000)}s`
+                        : ''
                     reject(new Error(
-                        `等待文档写锁超时（${label}，${Math.round(timeoutMs / 1000)}s）：另一处编辑长时间未释放`
+                        `等待文档写锁超时（${label}，${Math.round(timeoutMs / 1000)}s）`
+                        + `：另一处编辑长时间未释放${held}。不要用相同参数立即重试，`
+                        + '先确认该文档没有卡住的工具调用（或稍后再试）。'
                     ))
                 }, timeoutMs)
             }
@@ -59,6 +79,15 @@ class DocumentLock {
     /** True while a holder or at least one waiter is queued. */
     get busy(): boolean {
         return this.locked || this.waiters.length > 0
+    }
+
+    /** Current holder label + waiting count, for diagnostics. */
+    snapshot(): { holder: string | null; heldMs: number | null; waiters: number } {
+        return {
+            holder: this.holder?.label ?? null,
+            heldMs: this.holder ? Date.now() - this.holder.since : null,
+            waiters: this.waiters.length,
+        }
     }
 
     private pump(): void {
@@ -79,8 +108,14 @@ class DocumentLock {
             if (released) return
             released = true
             this.locked = false
+            this.holder = null
             this.pump()
         }
+    }
+
+    /** Record the holder when the lease is handed over. */
+    setHolder(label: string): void {
+        this.holder = { label, since: Date.now() }
     }
 }
 
@@ -105,10 +140,12 @@ export async function withDocumentWrite<T>(
     options?: { timeoutMs?: number; label?: string }
 ): Promise<T> {
     const lock = lockFor(String(pageId))
+    const label = options?.label ?? String(pageId)
     const release = await lock.acquire(
         options?.timeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS,
-        options?.label ?? String(pageId)
+        label
     )
+    lock.setHolder(label)
     try {
         return await task()
     } finally {
@@ -119,6 +156,22 @@ export async function withDocumentWrite<T>(
 /** Documents with a held lease or queued waiters (diagnostics/tests). */
 export function busyDocumentIds(): string[] {
     return [...locks.entries()].filter(([, lock]) => lock.busy).map(([pageId]) => pageId)
+}
+
+/**
+ * Who is holding which document right now. Logged when a tool hits its
+ * deadline: "Working…" with no server event is otherwise unattributable, and a
+ * wedged holder is what makes every later document tool slow.
+ */
+export function documentLockSnapshot(): Array<{
+    pageId: string
+    holder: string | null
+    heldMs: number | null
+    waiters: number
+}> {
+    return [...locks.entries()]
+        .filter(([, lock]) => lock.busy)
+        .map(([pageId, lock]) => ({ pageId, ...lock.snapshot() }))
 }
 
 /** Drop every queue (tests / teardown). Never call while calls are in flight. */

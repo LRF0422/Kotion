@@ -11,7 +11,13 @@ import { useCallback, useRef } from 'react'
 import type { Dispatch, MutableRefObject } from 'react'
 import type { AgentClient } from './client'
 import type { AgentRunStore } from './persistence'
-import { TERMINAL_EVENT_TYPES, type ResumePayload } from './types'
+import {
+    TERMINAL_EVENT_TYPES,
+    type AgentEvent,
+    type ResumePayload,
+    type RunStatus,
+    type RunView,
+} from './types'
 import { isMissingRunError, isPermanentTransportError } from './retry-policy'
 import { resumeTimeoutMeansApplied } from './resume-timeout'
 import type { Action, EditorAgentState } from './editor-agent-state'
@@ -88,10 +94,45 @@ export function useAgentStream(options: UseAgentStreamOptions): UseAgentStreamAp
                     // in `streaming` forever with no indication anything broke.
                     if (!controller.signal.aborted && generation === generationRef.current) {
                         const latest = stateRef.current
-                        if (latest.runId === runId
-                            && latest.phase !== 'completed'
-                            && latest.phase !== 'failed'
-                            && latest.phase !== 'cancelled') {
+                        if (latest.runId === runId && !isTerminalPhase(latest.phase)) {
+                            // Two very different things end this stream:
+                            // (a) the run finished — the local channel closes in
+                            //     the same tick as the terminal event, so React
+                            //     may not have committed it yet and this ref still
+                            //     reads `streaming`; (b) this host stopped driving
+                            //     the run (lease lost) and closed without a
+                            //     terminal event. Ask the run instead of trusting
+                            //     a ref that can lag behind the reducer.
+                            const view = await client.getRun(runId).catch(() => null)
+                            if (controller.signal.aborted || generation !== generationRef.current) return
+                            if (view && isTerminalStatus(view.status)) {
+                                const event = terminalEventFromView(
+                                    view,
+                                    Math.max(stateRef.current.lastSeq, view.lastSeq)
+                                )
+                                if (event.type === 'run.failed') {
+                                    console.warn('[agent] run failed', {
+                                        runId,
+                                        code: view.errorCode ?? null,
+                                        error: view.errorMessage ?? null,
+                                    })
+                                }
+                                dispatch({ type: 'event', event })
+                                if (persist) {
+                                    store.updateLastSeq(
+                                        conversationId,
+                                        event.seq,
+                                        event.type.replace('run.', '')
+                                    )
+                                }
+                                return
+                            }
+                            console.warn('[agent] stream ended without a terminal event', {
+                                runId,
+                                phase: latest.phase,
+                                lastSeq: latest.lastSeq,
+                                runStatus: view?.status ?? null,
+                            })
                             dispatch({
                                 type: 'connection-stopped',
                                 error: '事件流已结束，但运行没有返回终态，请重试',
@@ -298,4 +339,29 @@ export function useAgentStream(options: UseAgentStreamOptions): UseAgentStreamAp
     }, [])
 
     return { startStream, resumeWith, resetReconnect, clearReconnectTimer }
+}
+
+/** Phases that mean the surface already settled; a closed stream is noise. */
+function isTerminalPhase(phase: EditorAgentState['phase']): boolean {
+    return phase === 'completed' || phase === 'failed' || phase === 'cancelled'
+}
+
+function isTerminalStatus(status: RunStatus): boolean {
+    return status === 'COMPLETED' || status === 'FAILED' || status === 'CANCELLED'
+}
+
+/**
+ * The terminal event a run's durable view implies.
+ *
+ * Used when the stream ended before React committed the terminal event we just
+ * dispatched: the run is over either way, and reporting "no terminal state"
+ * for a finished run is a false alarm the user then "retries" for nothing.
+ * Re-dispatching a terminal the reducer already applied is a no-op.
+ */
+function terminalEventFromView(view: RunView, seq: number): AgentEvent {
+    if (view.status === 'FAILED') {
+        return { seq, type: 'run.failed', code: view.errorCode, error: view.errorMessage }
+    }
+    if (view.status === 'CANCELLED') return { seq, type: 'run.cancelled' }
+    return { seq, type: 'run.completed', finishReason: view.finishReason }
 }

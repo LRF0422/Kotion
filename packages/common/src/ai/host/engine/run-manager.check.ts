@@ -7,7 +7,7 @@
  */
 import type { AgentEvent } from '../../agent/types'
 import type { AgentRunEnvelope } from '../protocol'
-import type { LlmStreamEvent } from '../llm'
+import type { LlmStreamEvent, LlmStreamRequest } from '../llm'
 import { AgentRunManager } from './run-manager'
 import { InMemoryAgentState } from './in-memory-state'
 import { ScriptedLlm } from './scripted-llm'
@@ -60,6 +60,30 @@ function managerFor(state: InMemoryAgentState, llm: ScriptedLlm): AgentRunManage
         deviceId: 'tab-1',
         enableHeartbeatTimer: false,
     })
+}
+
+/**
+ * Scripted LLM that parks inside the model call until the test releases it, so
+ * a lease can be stolen while a run is genuinely mid-flight.
+ */
+class GatedLlm extends ScriptedLlm {
+    readonly entered: Promise<void>
+    private readonly gate: Promise<void>
+    private enter!: () => void
+
+    constructor(scripts: LlmStreamEvent[][], gate: Promise<void>) {
+        super(scripts)
+        this.gate = gate
+        this.entered = new Promise<void>(resolve => {
+            this.enter = resolve
+        })
+    }
+
+    async *stream(request: LlmStreamRequest, signal?: AbortSignal): AsyncIterable<LlmStreamEvent> {
+        this.enter()
+        await this.gate
+        yield* super.stream(request, signal)
+    }
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -216,6 +240,94 @@ async function main(): Promise<void> {
         await manager.heartbeatAll()
         check('a stolen lease does not leave a stale local RUNNING view',
             manager.getView(view.runId) === null, { stolen, view: manager.getView(view.runId) })
+    }
+
+    // ========================================================================
+    console.log('\nlease lost mid-run → the stream fails with the reason')
+    // ========================================================================
+    {
+        // The engine's write path (not the heartbeat) hits the stale fence.
+        // Closing the channel silently used to surface upstream as
+        // "事件流已结束，但运行没有返回终态" — a bug report for a takeover.
+        const state = new InMemoryAgentState()
+        let release!: () => void
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        const llm = new GatedLlm([textScript('lost')], gate)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        const drained = (async () => {
+            try {
+                for await (const _event of manager.streamEvents(view.runId, 0)) {
+                    // drain until the channel settles
+                }
+                return null
+            } catch (error) {
+                return error as Error
+            }
+        })()
+        await llm.entered
+        state.stealLease(view.runId)
+        release()
+        const failure = await drained
+        check('the subscriber is told the run was taken over, not "no terminal state"',
+            !!failure && /接管/.test(failure.message), failure?.message)
+        check('the run is not left in a stale local view', manager.getView(view.runId) === null)
+    }
+
+    // ========================================================================
+    console.log('\nshutdown → an attached stream ends with a reason')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const never = new Promise<void>(() => undefined)
+        const llm = new GatedLlm([textScript('never')], never)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        const drained = (async () => {
+            try {
+                for await (const _event of manager.streamEvents(view.runId, 0)) {
+                    // drain until the channel settles
+                }
+                return null
+            } catch (error) {
+                return error as Error
+            }
+        })()
+        await llm.entered
+        await manager.shutdown()
+        const failure = await drained
+        check('a shut-down host ends the stream with a reason instead of a silent close',
+            !!failure && /页面已关闭/.test(failure.message), failure?.message)
+    }
+
+    // ========================================================================
+    console.log('\nrun failure → the local view keeps the reason')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        // No script: the first model call throws, which fails the run.
+        const manager = managerFor(state, new ScriptedLlm([]))
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await waitFor(() => manager.getView(view.runId)?.status === 'FAILED')
+        const failed = manager.getView(view.runId)
+        check('the local view carries the failure message instead of dropping it',
+            !!failed && /no script left/.test(failed.errorMessage ?? ''), failed)
+        check('the local view names the failure code',
+            failed?.errorCode === 'loop_error', failed?.errorCode)
     }
 
     // ========================================================================

@@ -85,6 +85,12 @@
 4. 旧租约的 `release` 不得改变新 generation 的引用计数。
 5. 可见编辑器（claim）优先于隐藏会话；可见页面的 editor 尚未发布时，短暂等待而不是立刻建隐藏会话。
 6. 工具调用在“解析到死 editor”时可以透明恢复一次；明确失败必须带原因。
+7. 文档写锁只属于**真正写文档**的调用：`editPage` / `openPage` 这类只切目标或导航的工具标
+   `readOnly: true`，否则它们会排在当前页某个卡住的写调用后面，而且当前页只读时连“切到可编辑页”
+   都会被 `canMutate` 否掉。
+8. 写锁等待有上限（`DEFAULT_ACQUIRE_TIMEOUT_MS`，60s，低于 180s 的工具超时），超时文案和
+   `[agent] tool still running` 心跳都会带上**持有者标签与持有时间**（`documentLockSnapshot()`），
+   “Working…” 才能定位到具体是哪个工具卡住了文档。
 
 ## 4. 自测
 

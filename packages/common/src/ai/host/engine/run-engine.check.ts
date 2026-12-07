@@ -256,6 +256,127 @@ console.log('\nhallucinated tool name')
 }
 
 // ============================================================================
+console.log('\ndiscovered tools: activation and deferred routing')
+// ============================================================================
+
+{
+    const callScript = (callId: string, name: string): LlmStreamEvent[] => [
+        { type: 'start', requestId: 'req-' + callId, model: 'test-model' },
+        { type: 'tool_call.delta', index: 0, id: callId, name, argumentsDelta: '{}' },
+        { type: 'finish', reason: 'tool_calls' },
+    ]
+    // A skill-owned plugin tool is withheld from the run's catalog; the run only
+    // carries the discovery tool. Calling it cold fails, loading its skill makes
+    // it routable, and that has to survive a host restart.
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: [tool('readPage'), tool('load_skill')] }),
+    })
+    const llm = new ScriptedLlm([
+        callScript('call-cold', 'insertChart'),
+        callScript('call-load', 'load_skill'),
+        callScript('call-chart', 'insertChart'),
+    ])
+    const engine = engineFor(state, llm)
+    const loading = await start(state, engine)
+    const cold = eventsOf(state).find(event => event.type === 'tool.completed') as any
+
+    check('a withheld tool is rejected before its skill is loaded',
+        !!cold && cold.ok === false && String(cold.error).includes('not registered'), cold)
+    check('the run then parks on the discovery call',
+        loading.status === 'WAITING_TOOLS' && engine.state!.pendingToolCalls[0]?.tool === 'load_skill', loading)
+
+    const loaded = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{
+            callId: 'call-load',
+            ok: true,
+            result: {
+                success: true,
+                skill: 'chart-skill',
+                activateTools: [
+                    { ...tool('insertChart', false), kind: 'backend' },
+                    tool('listCharts'),
+                    // Never activated: already advertised, engine-owned, unusable.
+                    { ...tool('readPage'), description: 'redefined' },
+                    tool('update_todos'),
+                    { description: 'no name' },
+                    null,
+                ],
+            },
+        }],
+    }, 'result-load')
+    const charting = await engine.resume([loaded])
+    const requested = eventsOf(state)
+        .filter(event => event.type === 'tool.requested' && (event as any).callId === 'call-chart')[0] as any
+
+    check('a tool handed over by load_skill parks instead of failing',
+        charting.status === 'WAITING_TOOLS' && engine.state!.pendingToolCalls[0]?.tool === 'insertChart', charting)
+    check('an activated tool is always routed to the client',
+        requested?.kind === 'frontend', requested)
+    check('only usable, new, non-native specs are activated',
+        JSON.stringify(engine.state!.activatedTools.map(spec => spec.name)) ===
+        JSON.stringify(['insertChart', 'listCharts']), engine.state!.activatedTools)
+    check('the request tools never grow (the cached prefix stays intact)',
+        llm.requests.every(request =>
+            JSON.stringify((request.tools ?? []).map(spec => spec.name)) === JSON.stringify(['readPage', 'load_skill'])))
+    check('the checkpoint carries the activated tools',
+        (state.runs.get('run-1')!.checkpoint!.state as any).activatedTools?.length === 2)
+
+    // A second engine restores from the checkpoint (tab reload / takeover).
+    const restoredLlm = new ScriptedLlm([callScript('call-list', 'listCharts'), textScript('charts ready')])
+    const restored = engineFor(state, restoredLlm)
+    await restored.run(await state.claimRun('run-1', { hostId: 'host-a' }))
+    const inserted = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-chart', ok: true, result: { ok: true } }],
+    }, 'result-chart')
+    const listing = await restored.resume([inserted])
+
+    check('activated tools stay routable after a restore',
+        listing.status === 'WAITING_TOOLS' && restored.state!.pendingToolCalls[0]?.tool === 'listCharts', listing)
+}
+
+{
+    // A skill loaded on an earlier turn: its tools arrive as `deferredTools`.
+    const state = new InMemoryAgentState({
+        envelope: envelope({ deferredTools: [tool('insertChart', false)] }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'insertChart', argumentsDelta: '{}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+    ])
+    const engine = engineFor(state, llm)
+    const parked = await start(state, engine)
+
+    check('a deferred tool is routable without loading its skill again',
+        parked.status === 'WAITING_TOOLS' && engine.state!.pendingToolCalls[0]?.tool === 'insertChart', parked)
+    check('a deferred tool is not advertised in the request tools',
+        !(llm.requests[0].tools ?? []).some(spec => spec.name === 'insertChart'))
+}
+
+{
+    // The plan gate reads the spec's readOnly flag, so it must see deferred specs.
+    const state = new InMemoryAgentState({
+        envelope: envelope({ mode: 'plan', deferredTools: [tool('listCharts')] }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'listCharts', argumentsDelta: '{}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+    ])
+    const engine = engineFor(state, llm)
+    const parked = await start(state, engine)
+
+    check('a read-only deferred tool passes the plan gate',
+        parked.status === 'WAITING_TOOLS' && engine.state!.pendingToolCalls[0]?.tool === 'listCharts', parked)
+}
+
+// ============================================================================
 console.log('\ntruncated answer continuation')
 // ============================================================================
 
@@ -882,6 +1003,7 @@ console.log('\nprompt assembly')
         appliedInputIds: [],
         observations: [],
         groundingRepairs: 0,
+        activatedTools: [],
     }
     const messages = buildAgentPrompt({ envelope: env, state })
     const systemContent = messages[0]?.content ?? ''

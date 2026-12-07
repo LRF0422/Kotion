@@ -806,7 +806,10 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                 ...next,
                 phase: 'failed',
                 answerStepId: resolveAnswerStepId(next),
-                error: event.error ?? event.code ?? 'unknown error',
+                // Never replace a failure we already reported with a blank one:
+                // a terminal synthesised from the run view can legitimately
+                // carry no message, and "unknown error" hid the real cause.
+                error: event.error ?? event.code ?? next.error ?? '运行失败（没有返回原因）',
                 grounding: event.grounding ?? next.grounding,
                 // The run failed with calls still outstanding: mark every one of
                 // them (parent and children) so nothing spins forever.

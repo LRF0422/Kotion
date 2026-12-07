@@ -318,10 +318,12 @@ export function useWorkspaceDocumentTarget(
             // back to, and returning one would be the wrong-document bug again.
             getEditor: () => getTargetEditor(),
             editPage: focusPage,
-            // This surface has no floating editor window; `openPage` must not
-            // pretend otherwise (a no-op navigates nowhere and lies about the
-            // target).
-            openPageWindow: () => { /* not supported at the workbench */ },
+            // No `openPageWindow` on purpose: this surface has no floating editor
+            // window, so `openPage` must navigate for real instead of being told a
+            // no-op succeeded (see SessionPageBinding#openPageWindow).
+            // …and no navigation either: this is an exclusive full-page route, so
+            // leaving it destroys the running agent. `openPage` refuses instead.
+            allowPageNavigation: false,
             getPageFor: (owner) => (owner ? null : boundRef.current),
             getEditorFor: (owner) => (owner ? null : getTargetEditor()),
             // Retry acquisition instead of returning null: a transient failure

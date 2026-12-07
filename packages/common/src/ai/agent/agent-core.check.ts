@@ -18,7 +18,7 @@ import {
 import { inferToolNeedsEditor } from '../discovery/tool-metadata'
 import { initialState, reducer } from './editor-agent-state'
 import { EditorToolExecutor, ensureSerializableToolResult } from './tool-executor'
-import { resetDocumentWriteLocks, withDocumentWrite } from './document-write-lock'
+import { documentLockSnapshot, resetDocumentWriteLocks, withDocumentWrite } from './document-write-lock'
 import { SubRunWorker } from './sub-run-worker'
 import { mergeAgentDocument } from './document-merge'
 import { isMissingRunError } from './retry-policy'
@@ -167,12 +167,19 @@ async function checkDocumentWriteSerialization(): Promise<void> {
     ])
     assert.deepEqual(parallel, ['b2', 'a2'], 'documents must not serialize against each other')
 
-    // A wedged holder must not park a later call forever.
-    void withDocumentWrite('page-4', () => new Promise<never>(() => { /* never settles */ }))
+    // A wedged holder must not park a later call forever, and the error must
+    // NAME the holder: "Working…" with no event is otherwise unattributable,
+    // and one wedged document silently slowed every later document tool.
+    void withDocumentWrite('page-4', () => new Promise<never>(() => { /* never settles */ }), { label: 'applyEdits' })
     await new Promise(resolve => setTimeout(resolve, 5))
     await assert.rejects(
-        withDocumentWrite('page-4', async () => 'x', { timeoutMs: 30 }),
-        /等待文档写锁超时/
+        withDocumentWrite('page-4', async () => 'x', { timeoutMs: 30, label: 'editPage' }),
+        /等待文档写锁超时.*applyEdits/s
+    )
+    assert.deepEqual(
+        documentLockSnapshot().map(entry => ({ pageId: entry.pageId, holder: entry.holder })),
+        [{ pageId: 'page-4', holder: 'applyEdits' }],
+        'the snapshot reports who holds the document',
     )
     resetDocumentWriteLocks()
 }
@@ -872,6 +879,29 @@ function checkTodoSnapshotsReplaceTheList(): void {
     assert.deepEqual(fresh.todos, [])
 }
 
+function checkTerminalWithoutMessageKeepsTheRealError(): void {
+    // A terminal synthesised from the run view can carry no message (older
+    // rows, a view built from status only). Reporting "unknown error" replaced
+    // the failure we had already shown with a blank one.
+    const running = reducer(initialState, {
+        type: 'event',
+        event: { seq: 1, type: 'run.created', runId: 'run-1', conversationId: 'conv-1' },
+    })
+    const failed = reducer(running, {
+        type: 'event',
+        event: { seq: 2, type: 'run.failed', code: 'llm_error', error: '模型调用失败（502）' },
+    })
+    assert.equal(failed.phase, 'failed')
+    assert.equal(failed.error, '模型调用失败（502）')
+
+    const blank = reducer(failed, { type: 'event', event: { seq: 3, type: 'run.failed' } })
+    assert.equal(blank.phase, 'failed')
+    assert.equal(blank.error, '模型调用失败（502）', 'a blank terminal must not erase the real reason')
+
+    const alone = reducer(running, { type: 'event', event: { seq: 2, type: 'run.failed' } })
+    assert.match(alone.error ?? '', /没有返回原因/, 'with nothing to keep, say so in Chinese instead of "unknown error"')
+}
+
 async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
@@ -931,6 +961,7 @@ async function main(): Promise<void> {
     checkPendingCandidatesComeFromTheTapeToo()
     checkAckPendingSettlesTheTape()
     checkTodoSnapshotsReplaceTheList()
+    checkTerminalWithoutMessageKeepsTheRealError()
     checkSerializableResults()
     checkStreamSequenceRules()
     await checkCrlfSseFrames()

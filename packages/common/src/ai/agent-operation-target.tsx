@@ -481,14 +481,29 @@ const ensureCoreProvider = (): void => {
  * Turn a kernel artifact into a generic operation target. The artifact already
  * carries `kind`/`id`/`title`, so a pane can answer "what am I looking at?"
  * for any plugin-defined object without that plugin writing a resolver.
+ *
+ * Pass `context` to get a truthful page target: whether the artifact page IS
+ * this run's edit target and whether its editor is ready are read from the
+ * binding, instead of the `true, true` this used to assume. A pane showing page
+ * P while the conversation edits Q must advertise `editPage` (and must not claim
+ * the editor is ready), otherwise the model writes straight into a page it has no
+ * editor for. Without a context the shape is unchanged (back-compat).
  */
 export function operationTargetFromArtifact(
     artifact: AgentArtifact,
     options: { priority?: number; source?: string } = {},
+    context?: AgentOperationTargetContext,
 ): AgentOperationTarget {
     const isPage = artifact.kind === 'page'
     const page = isPage ? resolveAgentPageTarget(artifact.id) : undefined
     const canEdit = isPage ? page?.canEdit !== false : undefined
+    const binding = context?.sessionBinding ?? null
+    const owner = context?.owner ?? null
+    const bound = binding?.getPageFor?.(owner) ?? binding?.getBoundPage?.() ?? null
+    const isConversationTarget = isPage && isSamePage(bound?.pageId, artifact.id)
+    const claimed = isPage ? getAgentEditor(String(artifact.id))?.editor : undefined
+    const editorReady = isPage && isLiveEditor(claimed)
+    const selection = isPage ? selectionOf(claimed) : undefined
     return {
         kind: artifact.kind,
         label: artifact.kind === 'page' ? '页面' : artifact.kind,
@@ -506,17 +521,27 @@ export function operationTargetFromArtifact(
             ? (canEdit ? ['document.read', 'document.write'] : ['document.read'])
             : ['artifact.preview'],
         operations: isPage
-            ? pageOperations(String(artifact.id), canEdit !== false, true, true)
+            ? pageOperations(String(artifact.id), canEdit !== false, isConversationTarget, editorReady)
             : [{
             tool: 'focusArtifact',
             description: '把这个产物设为当前工作目标',
             args: { kind: artifact.kind, id: artifact.id },
         }],
+        ...(selection ? { selection } : {}),
         attributes: {
             artifactKind: artifact.kind,
             ...(artifact.spaceId ? { spaceId: artifact.spaceId } : {}),
             ...(artifact.data && typeof artifact.data === 'object' && !Array.isArray(artifact.data)
                 ? { data: artifact.data as Record<string, unknown> }
+                : {}),
+            // Real target state: this provider outranks the core page provider,
+            // so these win the merge and must not be optimistic.
+            ...(isPage
+                ? {
+                    pageId: String(artifact.id),
+                    editorReady,
+                    ...(isConversationTarget ? { isConversationTarget: true } : {}),
+                }
                 : {}),
         },
     }
@@ -679,17 +704,19 @@ export function useAgentArtifactTargetProvider(
     conversationId: string,
     artifact: AgentArtifact | null | undefined,
 ): void {
-    const targetRef = useRef<AgentOperationTarget | null>(null)
-    targetRef.current = artifact
-        ? operationTargetFromArtifact(artifact, { priority: 90, source: 'pane' })
-        : null
+    const artifactRef = useRef<AgentArtifact | null | undefined>(artifact)
+    artifactRef.current = artifact
     const provider = useMemo<AgentOperationTargetProvider>(() => ({
         id: `conversation-artifact:${conversationId}`,
         label: '会话工作目标（分栏产物）',
         priority: 90,
         getTargets: (context) => {
             if (context.conversationId && context.conversationId !== conversationId) return null
-            return targetRef.current
+            const current = artifactRef.current
+            if (!current) return null
+            // Resolved per call, not per render: the page's real target state
+            // (conversation target? editor ready?) changes with the binding.
+            return operationTargetFromArtifact(current, { priority: 90, source: 'pane' }, context)
         },
     }), [conversationId])
     useAgentOperationTargetProvider(provider)

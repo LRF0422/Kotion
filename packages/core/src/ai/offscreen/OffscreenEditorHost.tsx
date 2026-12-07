@@ -146,15 +146,24 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
      * the previous instance's `contentReady` and the manager would be told the
      * new (still-empty) editor is ready, so a document tool could read an empty
      * page. Stable ref callback so React's null/re-set churn cannot loop.
+     *
+     * `null` is NOT a replacement. `CollaborationEditor` publishes its editor
+     * through a dependency-less `useImperativeHandle`, so every re-render calls
+     * this with `null` and then with the SAME instance again. Resetting
+     * `contentReady` on that `null` cleared it for good (`onContentReady` fires
+     * once per instance): the session never reported readiness and every
+     * acquire ran into its timeout. The last live instance is remembered across
+     * the churn, and only a DIFFERENT one invalidates "content ready".
      */
-    const editorInstanceRef = useRef<Editor | null>(null)
+    const lastEditorRef = useRef<Editor | null>(null)
     const handleEditorRef = useCallback((editor: Editor | null) => {
-        const previous = editorInstanceRef.current
-        editorInstanceRef.current = editor
-        // Unmount (null) and replacement both invalidate "content ready": the
-        // next instance must report its own `onContentReady` before we hand it
-        // to the manager.
-        if (!editor || (previous && editor !== previous)) setContentReady(false)
+        if (editor) {
+            const previous = lastEditorRef.current
+            lastEditorRef.current = editor
+            // The next instance must report its own `onContentReady` before we
+            // hand it to the manager.
+            if (previous && editor !== previous) setContentReady(false)
+        }
         setEditorInstance(editor)
     }, [])
     const [synced, setSynced] = useState(false)

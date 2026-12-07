@@ -5,12 +5,18 @@
  * Deliberately a **subset of the Java `Checkpoint`** for now: the fields the
  * new engine actually reads. Missing today and tracked for the parity phase:
  * `delegations` / `pendingChildWaits` / `scratchpad` / `systemPrompt` /
- * `memoryLines` / `skillFragments` / `deferredTools` / `token`. Adding a field
+ * `memoryLines` / `skillFragments` / `token`. Adding a field
  * here without a `schemaVersion` bump is a bug: an old client must refuse a
  * checkpoint it cannot interpret rather than silently drop half a run.
  */
 
-import type { AgentChatMessage, AgentTodoItem, PendingToolCall, RunUsage } from '../../agent/types'
+import type {
+    AgentChatMessage,
+    AgentTodoItem,
+    AgentToolSpec,
+    PendingToolCall,
+    RunUsage,
+} from '../../agent/types'
 import type { AgentRunCheckpoint, AgentRunEnvelope, AgentSuspendReason } from '../protocol'
 import type { AgentGroundingReport, AgentObservation } from './grounding'
 
@@ -75,6 +81,15 @@ export interface AgentRunState {
      * tail. Never written to `messages` / the checkpoint history.
      */
     groundingNudge?: string
+    /**
+     * Tools a client result handed over mid-run (`load_skill` delivers a
+     * skill's specs under `activateTools`). Routable for the rest of the run
+     * but never sent in the request's `tools`: the schema already reached the
+     * model inside that tool result, and growing `tools` would invalidate the
+     * provider's cached prefix. Checkpointed, or a resumed run would reject the
+     * very tools it was just told it may call.
+     */
+    activatedTools: AgentToolSpec[]
 }
 
 export function emptyUsage(): RunUsage {
@@ -109,6 +124,7 @@ export function createRunState(envelope: AgentRunEnvelope, maxSteps: number): Ag
         appliedInputIds: [],
         observations: [],
         groundingRepairs: 0,
+        activatedTools: [],
     }
 }
 
@@ -154,6 +170,7 @@ export function restoreRunState(
         grounding: snapshot.grounding && typeof snapshot.grounding === 'object'
             ? snapshot.grounding
             : undefined,
+        activatedTools: Array.isArray(snapshot.activatedTools) ? snapshot.activatedTools : [],
     }
 }
 

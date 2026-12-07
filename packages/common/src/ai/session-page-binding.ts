@@ -47,8 +47,28 @@ export interface SessionPageBinding {
     claimEditor?: (pageId: string, editor: any) => void
     /** Release a claim made by {@link claimEditor}. */
     releaseEditor?: (pageId: string, editor: any) => void
-    /** Open `pageId` in the floating editor window (no route navigation). */
-    openPageWindow: (pageId: string) => void
+    /**
+     * Open `pageId` in the floating editor window (no route navigation).
+     *
+     * OPTIONAL, and that is load-bearing: a host without such a window (the
+     * workbench, the system assistant whose page is already on screen) must NOT
+     * implement it. `openPage` used to call it unconditionally and report
+     * "已在浮动编辑窗口中打开" for a no-op — the model then told the user a page
+     * was open while nothing had happened. Absent means "this surface has no
+     * window", and the tool falls back to real navigation.
+     */
+    openPageWindow?: (pageId: string) => void
+    /**
+     * Whether `openPage` may navigate this surface away from the running agent.
+     *
+     * Absent → navigation is allowed (a chat dock can leave the page; its run
+     * survives in the conversation). Set to `false` on a surface whose own
+     * render is destroyed by navigation (the workbench is an exclusive
+     * full-page route): navigating there tears down the running agent, so the
+     * stream ends with no terminal event and the user sees "运行没有返回终态".
+     * `openPage` then refuses explicitly instead of killing the run.
+     */
+    allowPageNavigation?: boolean
     /**
      * Make `page` the conversation's edit target the safe way: acquire (or
      * reuse) its hidden collaborative editor, rebind the document tools, and

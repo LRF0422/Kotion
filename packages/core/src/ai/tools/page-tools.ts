@@ -4,6 +4,7 @@ import type { ToolsRecord, ToolExecutionContext, SessionPageBinding, AgentArtifa
 import {
     getPageNavigationBridge,
     getSessionPageBinding,
+    isSamePage,
     resolveAgentPageTarget,
     resolveService,
 } from "@kn/common"
@@ -32,6 +33,14 @@ const withDeadline = <T>(work: Promise<T>, ms: number, message: string): Promise
         if (timer) clearTimeout(timer)
     })
 }
+
+/**
+ * Deadline for retargeting the off-screen editor. Must stay ABOVE the
+ * acquisition layer's own worst case (two 15s readiness waits plus the retry
+ * backoff, ~30.25s): at 30s this deadline fired first and replaced the host's
+ * real reason with a generic "still loading" guess.
+ */
+const EDIT_TARGET_DEADLINE_MS = 35_000
 
 /**
  * Map a successful `createSpace` result to a renderable artifact.
@@ -608,6 +617,11 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
 
     editPage: {
         description: '把本会话的离屏编辑目标切换到指定页面：不离开用户当前页面，即可用文档工具（getDocumentStructure/applyEdits/replaceBlockById 等）读取和编辑该页面。要编辑任何不是当前目标的页面前，必须先调用它。切换后所有文档工具都作用于该页面，直到再次调用 editPage。只在用户确认“写进这个已有页面”后调用；没有目标时先问清写到哪里。只有文档页面可编辑：整页由插件组件渲染的页面（画布/看板之类）没有文档正文，调用会返回明确错误，此时不要重试',
+        // Retargeting mutates no document: it must not take the CURRENT page's
+        // write lease (a wedged tool on that page then blocked every retarget
+        // for up to the acquire timeout) and a read-only current page must not
+        // veto it — switching to an editable page is exactly the way out.
+        readOnly: true,
         inputSchema: z.object({
             pageId: z.string().describe("要离屏编辑的页面 id（可用 getSpacePageTree/searchPages 获取）")
         }),
@@ -642,7 +656,14 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
             // session: the off-screen editor waits for a room that will never
             // sync, then every later tool call piles up behind it. Detect it here
             // and fail fast with an actionable reason instead of burning 30s.
-            if (spaceId) {
+            //
+            // Skipped for a collaboration guest page: its space lives in the
+            // INVITER's tenant, which this tenant's space service can never see —
+            // the lookup would 404 and report a perfectly good shared page as
+            // "space deleted". Guest editability is decided by the invitation
+            // capability instead (`canEdit`).
+            const guestPage = resolveAgentPageTarget(id)
+            if (spaceId && !guestPage?.isGuest) {
                 try {
                     const space = await withDeadline(
                         resolveService('spacePageService').spaces.getSpace(spaceId),
@@ -682,8 +703,8 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
                 try {
                     const target = await withDeadline(
                         binding.editPageFor(owner, { pageId: id, title, spaceId, pageType }),
-                        30_000,
-                        `切换子 agent 编辑目标超时（30s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
+                        EDIT_TARGET_DEADLINE_MS,
+                        `切换子 agent 编辑目标超时（${EDIT_TARGET_DEADLINE_MS / 1000}s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
                     )
                     return {
                         success: true,
@@ -701,8 +722,8 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
                 try {
                     const target = await withDeadline(
                         binding.editPage({ pageId: id, title, spaceId, pageType }),
-                        30_000,
-                        `切换编辑目标超时（30s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
+                        EDIT_TARGET_DEADLINE_MS,
+                        `切换编辑目标超时（${EDIT_TARGET_DEADLINE_MS / 1000}s）：页面 ${id} 可能仍在加载或同步。不要用相同参数立即重试，先确认页面可正常打开，或告知用户该操作暂时不可用。`,
                     )
                     return {
                         success: true,
@@ -769,6 +790,10 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
 
     openPage: {
         description: '在用户界面中打开指定页面（会离开当前页面，未保存的编辑会自动保存）。仅当用户明确要求跳转时使用；要离屏编辑页面请改用 editPage',
+        // Navigation mutates no document: it must not take the write lease, and a
+        // read-only page (a READ collaboration invitation) must still be
+        // openable — without this the executor vetoed it as a "modification".
+        readOnly: true,
         inputSchema: z.object({
             pageId: z.string().describe("要打开的页面 pageId"),
             spaceId: z.string().optional().describe("页面所属空间 id（searchPages 结果中有），不填则自动解析")
@@ -778,16 +803,41 @@ export const createPageTools = (editor: Editor): ToolsRecord => ({
             if (!navigation) return { error: BRIDGE_MISSING }
 
             const target = String(pageId)
+            // Already on screen: there is nothing to open, and saying exactly that
+            // is the honest answer. A host whose only "window" is the route itself
+            // used to fall into the floating-window branch below and report a
+            // window that never appeared.
+            const current = navigation.getCurrentPage()
+            if (current?.pageId != null && isSamePage(current.pageId, target)) {
+                return {
+                    success: true,
+                    pageId: target,
+                    alreadyOpen: true,
+                    message: `页面 ${target} 已经在当前界面中打开`
+                }
+            }
             // A page already being edited by this conversation opens in the
             // floating window — navigating away would drop the chat's context.
+            // Only a host that HAS such a window implements `openPageWindow`; a
+            // surface without one (the workbench) must navigate for real instead
+            // of being told a no-op succeeded.
             const binding = context?.sessionBinding ?? getSessionPageBinding()
-            if (binding && binding.getBoundPage()?.pageId === target) {
+            if (binding?.openPageWindow && isSamePage(binding.getBoundPage()?.pageId, target)) {
                 binding.openPageWindow(target)
                 return {
                     success: true,
                     pageId: target,
                     openedInWindow: true,
                     message: `页面 ${target} 已是本会话的编辑目标，已在浮动编辑窗口中打开`
+                }
+            }
+            // A surface that cannot survive navigation must refuse, not navigate:
+            // leaving an exclusive route destroys the running agent, its stream
+            // ends with no terminal event, and the user is told the run "没有返回
+            // 终态" instead of getting an answer.
+            if (binding?.allowPageNavigation === false) {
+                return {
+                    error: `当前界面无法在不中断本次运行的情况下打开页面 ${target}（跳转离开会结束正在进行的 agent 会话）。要编辑它请改用 editPage（离屏编辑，不离开当前界面），要展示它请用 focusArtifact 在分栏中打开；如果用户确实想跳转，请让用户自己打开该页面。`
                 }
             }
 
@@ -842,9 +892,22 @@ const resolveEditorForPage = async (
     activePageId: string | undefined,
     binding?: SessionPageBinding | null,
 ): Promise<{ editor: Editor | null; switched: boolean; error?: string }> => {
-    if (!pageId) return { editor: currentEditor, switched: false }
+    // `editor: null` WITHOUT an `error` used to mean "silently inserted nothing":
+    // createPage reported success and dropped the anchor link. Every null editor
+    // below must therefore carry the reason the caller can put in its result.
+    if (!pageId) {
+        return currentEditor
+            ? { editor: currentEditor, switched: false }
+            : { editor: null, switched: false, error: '当前没有可用的编辑器，无法定位插入位置' }
+    }
     if (activePageId && String(activePageId) === String(pageId)) {
-        return { editor: currentEditor, switched: false }
+        return currentEditor
+            ? { editor: currentEditor, switched: false }
+            : {
+                editor: null,
+                switched: false,
+                error: `页面 ${pageId} 就是当前编辑目标，但当前没有可用的编辑器（文档可能仍在加载）`,
+            }
     }
     const resolvedBinding = binding ?? getSessionPageBinding()
     if (resolvedBinding?.getEditorForPage) {
@@ -876,5 +939,11 @@ const resolveEditorForPage = async (
             }
         }
     }
-    return { editor: currentEditor, switched: false }
+    return currentEditor
+        ? { editor: currentEditor, switched: false }
+        : {
+            editor: null,
+            switched: false,
+            error: `当前界面不支持取得页面 ${pageId} 的编辑器（宿主未提供跨页编辑能力），也没有可用的当前编辑器`,
+        }
 }

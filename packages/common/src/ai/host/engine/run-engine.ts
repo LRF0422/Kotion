@@ -19,7 +19,7 @@
  * Scope of this iteration (P1): text turns, client tools + suspend/resume,
  * truncation continuation, cancel, checkpoint and terminal finalize. Not yet
  * ported (tracked in docs/AGENT_CLIENT_HOSTED.md §7): plan approval, delegation,
- * todo nudges, context compaction, grounding, deferred-tool activation.
+ * todo nudges, context compaction, grounding.
  */
 
 import { resolveToolName, unknownToolError } from '../../agent/tool-name-recovery'
@@ -134,6 +134,8 @@ export class AgentRunEngine {
     private cancelled = false
     private leaseLost = false
     private driving = false
+    /** Terminal failure this engine wrote, for `RunView.errorCode/errorMessage`. */
+    private failureState: { code: string; message: string } | null = null
 
     constructor(options: AgentRunEngineOptions) {
         this.options = options
@@ -142,6 +144,15 @@ export class AgentRunEngine {
     /** State after `run`/`resume`; exposed for the host's local run view. */
     get state(): AgentRunState | null {
         return this.runState
+    }
+
+    /**
+     * Why the run failed, when it did. The local view used to drop this, so a
+     * surface that only had the view (re-attach, terminal re-sync) showed
+     * "unknown error" for a failure whose message existed all along.
+     */
+    get failure(): { code: string; message: string } | null {
+        return this.failureState
     }
 
     get runStatus(): RunStatus {
@@ -425,10 +436,28 @@ export class AgentRunEngine {
                 content,
                 call.requestedAt
             )
+            if (result.ok) this.activateTools(result.result)
         }
         if (pending.length === 0 && this.status === 'WAITING_TOOLS') {
             this.status = 'RUNNING'
             this.runState!.suspendReason = undefined
+        }
+    }
+
+    /**
+     * Make the tools a client result handed over routable for the rest of the
+     * run. Keyed on the result FIELD rather than a tool name (parity: Java
+     * `ClientToolActivation`): any client tool may deliver specs, and the
+     * engine stays ignorant of which one discovered what.
+     */
+    private activateTools(result: unknown): void {
+        const routable = this.routableSpecs()
+        for (const spec of extractActivatedTools(result)) {
+            // A handed-over spec never redefines a tool the run already has,
+            // and never shadows one the engine executes itself.
+            if (routable.has(spec.name) || isNativeTool(spec.name)) continue
+            routable.set(spec.name, spec)
+            this.runState!.activatedTools.push(spec)
         }
     }
 
@@ -538,7 +567,8 @@ export class AgentRunEngine {
     private async routeToolCalls(
         calls: Array<{ callId: string; name: string | null; arguments: string }>
     ): Promise<'continue' | 'parked'> {
-        const toolMap = this.toolRecord()
+        const specs = this.routableSpecs()
+        const toolMap = toolRecordOf(specs)
         const assistant: AgentChatMessage = {
             role: 'assistant',
             content: this.runState!.assistantText.trim().length > 0 ? this.runState!.assistantText : undefined,
@@ -563,7 +593,7 @@ export class AgentRunEngine {
             // The UI must know whether this call is its to execute: native
             // (backend) tools run inline here, and a stale spinner must never
             // be adopted as a frontend pending call.
-            const spec = this.envelope!.toolCatalog.find(tool => tool.name === resolved)
+            const spec = specs.get(resolved)
             this.journal!.append({
                 type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments,
                 kind: spec?.kind,
@@ -890,6 +920,7 @@ export class AgentRunEngine {
         if (this.leaseLost || isTerminalStatus(this.status)) return
         const code = error instanceof LlmProxyError ? error.code : 'loop_error'
         const message = error instanceof Error ? error.message : String(error)
+        this.failureState = { code, message }
         this.transition({ type: 'run.failed' })
         // Best effort: the failure itself must be recorded even when the
         // checkpoint is what failed (a wedged/large snapshot used to swallow
@@ -942,6 +973,7 @@ export class AgentRunEngine {
                 // The ledger must survive a park/resume, otherwise a resumed run
                 // could not verify claims about tools it already ran.
                 observations: state.observations.slice(),
+                activatedTools: state.activatedTools.slice(),
             },
         })
         try {
@@ -1099,16 +1131,26 @@ export class AgentRunEngine {
         return this.runState?.pendingToolCalls ?? []
     }
 
-    private toolRecord(): ToolsRecord {
-        const record: ToolsRecord = {}
-        for (const spec of this.envelope!.toolCatalog) {
-            record[spec.name] = {
-                description: spec.description,
-                inputSchema: spec.inputSchema,
-                execute: async () => undefined,
+    /**
+     * Every tool this run may route to an executor: the advertised catalog,
+     * the tools this conversation discovered on an earlier turn
+     * (`envelope.deferredTools`) and the ones a discovery result handed over
+     * during this run. Only `toolCatalog` is sent to the model — the other two
+     * are callable but schema-withheld, which keeps the cached prefix intact.
+     */
+    private routableSpecs(): Map<string, AgentToolSpec> {
+        const specs = new Map<string, AgentToolSpec>()
+        const sources = [
+            this.envelope!.toolCatalog,
+            this.envelope!.deferredTools ?? [],
+            this.runState?.activatedTools ?? [],
+        ]
+        for (const source of sources) {
+            for (const spec of source) {
+                if (spec?.name && !specs.has(spec.name)) specs.set(spec.name, spec)
             }
         }
-        return record
+        return specs
     }
 
     private now(): number {
@@ -1118,6 +1160,51 @@ export class AgentRunEngine {
     private outcome(reason: AgentRunStopReason): AgentRunOutcome {
         return { runId: this.envelope!.runId, status: this.status, reason }
     }
+}
+
+/** Name-keyed view of the routable specs for name recovery and error hints. */
+function toolRecordOf(specs: Map<string, AgentToolSpec>): ToolsRecord {
+    const record: ToolsRecord = {}
+    for (const spec of specs.values()) {
+        record[spec.name] = {
+            description: spec.description,
+            inputSchema: spec.inputSchema,
+            execute: async () => undefined,
+        }
+    }
+    return record
+}
+
+/** Result field a discovery tool uses to hand over tool specs (see `load_skill`). */
+const ACTIVATE_TOOLS_FIELD = 'activateTools'
+
+/**
+ * Specs a client tool result hands over. Never throws: a malformed payload
+ * yields nothing, because a bad discovery result must not fail the run.
+ */
+function extractActivatedTools(result: unknown): AgentToolSpec[] {
+    if (!result || typeof result !== 'object') return []
+    const raw = (result as Record<string, unknown>)[ACTIVATE_TOOLS_FIELD]
+    if (!Array.isArray(raw)) return []
+    const specs: AgentToolSpec[] = []
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        if (!name) continue
+        const schema = item.inputSchema
+        specs.push({
+            name,
+            description: typeof item.description === 'string' ? item.description : '',
+            inputSchema: schema && typeof schema === 'object' && !Array.isArray(schema)
+                ? schema
+                : { type: 'object', properties: {} },
+            // Whatever the payload claims, a handed-over tool runs on the client.
+            kind: 'frontend',
+            readOnly: item.readOnly === true,
+            source: 'client',
+        })
+    }
+    return specs
 }
 
 function parsePlan(argsJson: string): string {

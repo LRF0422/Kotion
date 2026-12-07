@@ -219,7 +219,9 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 }
                 return { ...next, pageId: String(next.pageId), editor: target }
             },
-            openPageWindow: () => { /* the page is already on screen */ },
+            // No `openPageWindow`: this panel's page is the one already on screen,
+            // which `openPage` reports as already open (see
+            // SessionPageBinding#openPageWindow).
             getPageFor: () => page,
             getEditorFor: () => currentEditor,
             getEditorForAsync: async () => currentEditor,

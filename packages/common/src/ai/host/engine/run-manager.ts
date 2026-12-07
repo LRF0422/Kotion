@@ -33,7 +33,7 @@ import type {
 import type { AgentHostStateApi } from '../state-client'
 import { AgentStateError } from '../state-client'
 import type { AgentLlmClient } from '../llm'
-import type { AgentPromptBuilder, AgentRunOutcome } from './run-engine'
+import type { AgentPromptBuilder, AgentRunOutcome, AgentRunStopReason } from './run-engine'
 import type { AgentMemoryPort, AgentSubAgentPort, AgentTeamPort, AgentWebPort } from './native-tools'
 import { AgentRunEngine } from './run-engine'
 import { AgentEventChannel } from './event-channel'
@@ -240,7 +240,10 @@ export class AgentRunManager {
     async shutdown(): Promise<void> {
         for (const runId of Array.from(this.runs.keys())) {
             const run = this.runs.get(runId)!
-            this.close(run)
+            // Closing a live run without a terminal event is indistinguishable
+            // from "the stream silently ended", which the UI can only report as
+            // a generic failure. Say what actually happened instead.
+            this.close(run, stopError(run.status, 'host_stopped'))
         }
     }
 
@@ -408,7 +411,11 @@ export class AgentRunManager {
                 run.status = outcome.status
                 if (outcome.reason !== 'parked') {
                     run.resolveFinished(outcome)
-                    this.close(run)
+                    // A drive that ended without a terminal event (lease lost,
+                    // another host took over) must reach the subscriber as a
+                    // failure. Closing the channel silently left the UI with
+                    // "事件流已结束，但运行没有返回终态" and no reason.
+                    this.close(run, stopError(outcome.status, outcome.reason))
                 }
             })
             .catch(error => {
@@ -575,6 +582,10 @@ export class AgentRunManager {
             mode: run.mode,
             status: run.status,
             finishReason: run.status === 'COMPLETED' ? 'stop' : undefined,
+            // A terminal view without its failure reason forces every surface
+            // that only has the view to invent one ("unknown error").
+            errorCode: run.engine.failure?.code,
+            errorMessage: run.engine.failure?.message,
             suspendReason:
                 state?.suspendReason === 'plan_approval' || state?.suspendReason === 'budget' || state?.suspendReason === 'children'
                     ? state.suspendReason
@@ -617,6 +628,25 @@ function isLeaseLost(error: unknown): boolean {
 
 function isTerminalStatus(status: RunStatus): boolean {
     return status === 'COMPLETED' || status === 'FAILED' || status === 'CANCELLED'
+}
+
+/**
+ * Why this host stopped driving a run that never reached a terminal state.
+ *
+ * The subscriber can only show what it is told: a silent channel close was
+ * reported upstream as "事件流已结束，但运行没有返回终态", which reads like a
+ * server bug and hides the two real causes (another client took the lease, the
+ * surface went away). A terminal status is a normal end and carries no error.
+ */
+function stopError(status: RunStatus, reason: AgentRunStopReason | 'host_stopped'): Error | undefined {
+    if (isTerminalStatus(status)) return undefined
+    if (reason === 'lease_lost') {
+        return new Error('这次运行已由另一个客户端接管（或租约已过期），这里不会再收到它的事件')
+    }
+    if (reason === 'host_stopped') {
+        return new Error('页面已关闭，这次运行不在本机继续执行了')
+    }
+    return new Error('运行在本机停止（' + String(reason) + '），请重新打开会话')
 }
 
 function asError(error: unknown, fallback: string): Error {

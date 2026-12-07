@@ -230,6 +230,13 @@ export function createWorkspaceToolImplementations(): AgentToolImplementation[] 
                     if (!ctx.editor && !ownBinding && args.bindToSession === undefined) {
                         args.bindToSession = false
                     }
+                    // Same rule for the anchor link: without a binding of its own
+                    // this run must not resolve the anchor page through the
+                    // module-level binding (that is another surface's target), and
+                    // with no editor there is nothing else to resolve it with.
+                    // Dropping the request is only honest if the result says so.
+                    const droppedLink = !ctx.editor && !ownBinding && args.linkInDocument === true
+                    if (droppedLink) args.linkInDocument = false
                     if (!args.spaceId) {
                         try {
                             const service = ctx.resolveService('spacePageService')
@@ -239,7 +246,15 @@ export function createWorkspaceToolImplementations(): AgentToolImplementation[] 
                             /* fall through: createPage reports the missing space */
                         }
                     }
-                    return tool.execute(args, callId, execCtx)
+                    const result = await tool.execute(args, callId, execCtx)
+                    if (droppedLink && result && typeof result === 'object' && !result.error) {
+                        return {
+                            ...result,
+                            linkedInDocument: false,
+                            linkError: '当前运行没有可绑定的会话，也就没有可用于定位锚点的编辑器；页面已创建，但未在原页面插入链接（可稍后用 insertPageLink 补上）',
+                        }
+                    }
+                    return result
                 }
             },
         }]

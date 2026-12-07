@@ -543,24 +543,6 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     const agentEditorRef = useRef<Editor | undefined>(editor)
     agentEditorRef.current = agentEditor
 
-    // A read-only surface must not be writable *through the agent*: document
-    // tools drive the editor programmatically, which still mutates the shared
-    // Y.Doc even though the visible editor refuses user input — and an online
-    // collaborator host would persist those edits. The executor vetoes mutating
-    // calls while this returns false; read-only tools stay available so the
-    // agent can still read/summarize the page.
-    const canMutateNow = useCallback((): boolean => {
-        const boundId = boundPageRef.current?.pageId
-        // The unified page model knows whether this page's access is read-only
-        // (a READ collaboration invitation) even before an editor is bound.
-        const pageTarget = resolveAgentPageTarget(boundId ?? null)
-        if (pageTarget && pageTarget.canEdit === false) return false
-        // Exact binding only: a read-only visible editor for another page must
-        // not veto (or authorize) the target document.
-        const target = agentEditorRef.current as Editor | undefined
-        return !target || target.isEditable !== false
-    }, [])
-
     // ─── Change tracking ──────────────────────────────────────────
     const [tracking, setTracking] = useState(false)
     useEffect(() => {
@@ -961,6 +943,36 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         // read through a ref so a hot-reloaded plugin does not rebuild the
         // binding (and drop in-flight run state) on every change.
     }, [active, bindTargetPage, switchEditTarget, rebindEditor, editor, getPageFor, releaseOwner, claimEditor, releaseEditor, onOpenPageWindow, resolveSharedEditorForPage, t])
+
+    // A read-only surface must not be writable *through the agent*: document
+    // tools drive the editor programmatically, which still mutates the shared
+    // Y.Doc even though the visible editor refuses user input — and an online
+    // collaborator host would persist those edits. The executor vetoes mutating
+    // calls while this returns false; read-only tools stay available so the
+    // agent can still read/summarize the page.
+    //
+    // Answered for the OWNER, not the conversation: a delegated child writes its
+    // own page (editPageFor / a forked private document), so judging it by the
+    // parent's target let a child write a read-only page — and refused a child
+    // whose own page was editable.
+    const canMutateNow = useCallback((owner?: string | null): boolean => {
+        const binding = sessionBindingRef.current
+        // `getPageFor` already falls back to the conversation target for a child
+        // that never retargeted, so a missing owner target is not a hole.
+        const ownerPageId = owner ? binding?.getPageFor?.(owner)?.pageId : undefined
+        const boundId = ownerPageId ?? boundPageRef.current?.pageId
+        // The unified page model knows whether this page's access is read-only
+        // (a READ collaboration invitation) even before an editor is bound.
+        const pageTarget = resolveAgentPageTarget(boundId ?? null)
+        if (pageTarget && pageTarget.canEdit === false) return false
+        // Exact binding only: a read-only visible editor for another page must
+        // not veto (or authorize) the target document. No editor yet → not a
+        // veto (the resolve step below acquires the exact one and fails loudly).
+        const target = (owner
+            ? binding?.getEditorFor?.(owner)
+            : agentEditorRef.current) as Editor | null | undefined
+        return !target || target.isEditable !== false
+    }, [])
 
     /**
      * A visible editor claimed a page (side pane / floating window). Hand the

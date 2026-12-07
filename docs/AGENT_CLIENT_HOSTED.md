@@ -243,6 +243,10 @@ interface AgentRunLease {
 - `heartbeat` 不只续租：响应带 `cancelRequested` / `pendingInputCount` / `terminal`，循环据此在下一个安全边界
   停下或唤醒，不必轮询。
 - `mustStopWriting(status, lease, now)`：终态、失锁、租约过期 → 立即停写。
+- **失锁要带着原因结束订阅**：终态是唯一允许"干净关闭"本地事件通道的原因；失锁 / host 关闭走
+  `channel.fail(...)`（`run-manager.ts` 的 `stopError`），否则 UI 只能看到"事件流已结束，但运行没有返回终态"。
+  订阅侧（`use-agent-stream.ts`）在流非终态结束时先 `getRun` 复核：真实终态就补发终态事件（本地通道可能与
+  终态事件同一 tick 关闭，React 还没提交），仍非终态才报错。
 - 同浏览器多标签页：Web Locks 作为**本地优化**（避免无谓的 claim 冲突），不是权威；跨设备权威只在服务端。
 - 现有 `RunLock`（`browser-persistence.ts`）没有 fencing token，**不能**直接复用为执行租约。
 

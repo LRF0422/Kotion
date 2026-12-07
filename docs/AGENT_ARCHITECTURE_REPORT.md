@@ -252,7 +252,7 @@ idle → creating → streaming → waiting-tools / waiting-approval / suspended
 
 传输层（`events.ts`）：`acceptAgentEvent` 对 `seq<=cursor` 去重、**遇 gap 抛错**（`AgentSequenceGapError`），`control.error` 是带外信号。`readSseDataLines` 空闲超时 60s。
 
-流恢复（`use-agent-stream.ts`）：最多 5 次外层重连，指数退避 `min(30s, 2^n)`，恢复首帧超时 30s；`lastSeq` 每 5 个 seq 落一次盘；生成器非终态结束 → `connection-stopped`（"事件流已结束，但运行没有返回终态"）；恢复静默时自动回退 `streamEvents(cursor)`，不轻易判死。
+流恢复（`use-agent-stream.ts`）：最多 5 次外层重连，指数退避 `min(30s, 2^n)`，恢复首帧超时 30s；`lastSeq` 每 5 个 seq 落一次盘；生成器非终态结束 → 先 `getRun` 核对真实状态（终态就补发终态事件，**不再误报**），仍非终态才 `connection-stopped`（"事件流已结束，但运行没有返回终态"）；恢复静默时自动回退 `streamEvents(cursor)`，不轻易判死。
 
 pending 工具（`use-pending-tools.ts`）：`PENDING_ACK_MAX_RESUBMITS = 3`，backoff 3s→6s→12s→20s，第 3 次强制尝试。
 
