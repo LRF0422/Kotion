@@ -53,11 +53,10 @@ MQTT、自定义行协议等一律由插件自己用 JS 实现，宿主只保证
 | `notification` | `desktop/notifications.ts` | `capabilities/handlers.ts` + `notifications.mjs` | `notifications` | `iconPath` 走 fs 白名单 |
 | `background` | `desktop/background.ts` | `capabilities/handlers.ts` + `scheduler.mjs` | `background` | 窗口归属 |
 | `task` | `desktop/tasks.ts` | `capabilities/handlers.ts` + `tasks.mjs` | `tasks` | 无（通用长任务原语；任务数据由插件自报） |
-| `credentials` | `desktop/credentials.ts` | `main/ipc.ts` + `main/credentials.ts` | — | 钥匙串；**宿主登录态专用** |
 | `storage` | `desktop/contract.ts` + `common/src/storage/types.ts` | `main/storage/index.ts` | `storage` | `plugin.<key>` 命名空间约定 |
-| `ssh` | `desktop/ssh.ts` | `main/ssh/index.ts` | `ssh`（含 `.credentials`） | 网络策略 + 用户确认 + known_hosts |
+| `ssh` | `desktop/ssh.ts` | `main/ssh/index.ts` | `ssh`（含 `.credentials`） | 网络策略 + 用户确认 + known_hosts；终端会话窗口归属 |
 | `dev` | `desktop/dev.ts` | `main/plugin-dev/index.ts` | `dev` | fs 白名单；只有带 studio runtime 的构建暴露 |
-| 宿主内部 | preload 白名单里的 `dialog.confirm.*` | `main/confirm/index.ts` | — | 只接受确认窗自己的 webContents（插件用不到） |
+| 宿主内部 | preload `HOST_CAPABILITIES` 里的 `dialog.confirm.*` 与 `credentials.*`（类型在 `desktop/credentials.ts`） | `main/confirm/index.ts`、`main/ipc.ts` + `main/credentials.ts` | — | **不是插件能力**：不在 `CAPABILITIES` 白名单与目录里，只能通过每个渲染进程只能领一次的 `knDesktop.claimHost()` 拿到（确认窗与 `@kn/core` 在插件加载前领走）；`dialog.confirm.*` 另外只接受确认窗自己的 webContents |
 
 - `desktop/capabilities.ts` 是**能力名唯一清单**（`DesktopCapability` union）；
   `desktop/contract.ts` 是「名字 → params/result」总表；`desktop/catalog.ts` 是「名字 → 摘要/门禁/调用式/示例」。

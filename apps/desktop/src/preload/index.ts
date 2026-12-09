@@ -10,6 +10,13 @@ import { contextBridge, ipcRenderer } from 'electron'
  * core service from @kn/common:
  *   const desktop = useOptionalService('desktop')
  *   await desktop?.invoke('system.info')
+ *
+ * Two lists live here on purpose. `CAPABILITIES` is the plugin surface: what
+ * `knDesktop.invoke` forwards and what `desktop.capabilities` reports.
+ * `HOST_CAPABILITIES` is the host-internal surface (confirmation window
+ * plumbing, remembered login credentials): never listed, never reachable
+ * through `invoke`, and handed out exactly once per renderer via `claimHost()`
+ * so the app shell can take it before any plugin bundle has run.
  */
 const CAPABILITIES = [
   'system.info',
@@ -84,13 +91,6 @@ const CAPABILITIES = [
   'dialog.openFolder',
   'dialog.saveFile',
   'dialog.message',
-  // Host-owned confirmation window (SSH grant, raw socket, system browser).
-  // `context` is readable only by that window and `confirmResult` is accepted
-  // only from its webContents, so a plugin calling these from the app window
-  // cannot answer its own prompt.
-  'dialog.confirm.context',
-  'dialog.confirmResult',
-  'dialog.confirmResize',
   'fs.readFile',
   'fs.writeFile',
   'fs.exists',
@@ -105,14 +105,6 @@ const CAPABILITIES = [
   'window.setTrafficLights',
   'window.toggleDevTools',
   'app.quit',
-  // Remembered login credentials. The password is encrypted at rest with
-  // Electron safeStorage (OS keychain) in the main process, so the storage
-  // file never holds plaintext. `credentials.load` does hand the decrypted
-  // password to the app shell, so plugins must not read it opportunistically.
-  'credentials.available',
-  'credentials.load',
-  'credentials.save',
-  'credentials.clear',
   // Durable key-value storage, backed by SQLite in the main process. Answers
   // with a `{ok, value} | {ok, code, message}` envelope so failure codes
   // survive the boundary; the renderer turns them back into StorageError.
@@ -188,9 +180,56 @@ const CAPABILITIES = [
   'ssh.credentialsRemove',
 ] as readonly string[]
 
+/**
+ * Host-internal channels. Not plugin capabilities: they never appear in
+ * `knDesktop.capabilities` and `knDesktop.invoke` refuses them.
+ */
+const HOST_CAPABILITIES = [
+  // Host-owned confirmation window (SSH grant, raw socket, system browser).
+  // `context` is readable only by that window and `confirmResult` is accepted
+  // only from its webContents, so even the app window cannot answer a prompt
+  // on the user's behalf.
+  'dialog.confirm.context',
+  'dialog.confirmResult',
+  'dialog.confirmResize',
+  // Remembered login credentials. The password is encrypted at rest with
+  // Electron safeStorage (OS keychain) in the main process, so the storage
+  // file never holds plaintext. `credentials.load` hands the decrypted
+  // password to the app shell's login page — and to nothing else, which is
+  // why it is host-internal rather than a capability.
+  'credentials.available',
+  'credentials.load',
+  'credentials.save',
+  'credentials.clear',
+] as readonly string[]
+
+let hostClaimed = false
+
+/**
+ * The host-internal bridge, obtainable once. The app shell claims it while
+ * its own bundle boots — before any plugin code (bundled, remote, or a studio
+ * dev build) has had a chance to run — and keeps the handle in module scope.
+ * Every later call answers `undefined`, so a plugin that finds `knDesktop` on
+ * `window` cannot reach these channels at all.
+ */
+const claimHost = () => {
+  if (hostClaimed) return undefined
+  hostClaimed = true
+  return {
+    capabilities: HOST_CAPABILITIES,
+    invoke: (capability: string, params?: unknown): Promise<unknown> => {
+      if (!HOST_CAPABILITIES.includes(capability)) {
+        return Promise.reject(new Error('Unknown host-internal desktop channel: ' + capability))
+      }
+      return ipcRenderer.invoke('desktop:' + capability, params)
+    },
+  }
+}
+
 const knDesktop = {
   platform: process.platform,
   capabilities: CAPABILITIES,
+  claimHost,
   invoke: (capability: string, params?: unknown): Promise<unknown> => {
     if (!CAPABILITIES.includes(capability)) {
       return Promise.reject(

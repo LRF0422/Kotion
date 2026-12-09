@@ -1,4 +1,7 @@
 import { DESKTOP_BRIDGE_VERSION } from '@kn/plugin-api'
+// Claims the host-internal channel (remembered credentials) while the app
+// bundle evaluates, before any plugin can. See ./host-channel.ts.
+import './host-channel'
 import { createStorageBridge, type StorageHostBridge } from './storage-bridge'
 import type {
     BackgroundBridge,

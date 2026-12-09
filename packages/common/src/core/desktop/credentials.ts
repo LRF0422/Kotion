@@ -7,9 +7,11 @@
  * never reaches disk and never leaves the device.
  *
  * This is an at-rest guarantee, not a renderer-isolation boundary: callers of
- * `credentials.load` receive the plaintext password, so treat the capability
- * as available to the app shell as a whole (the desktop app also runs
- * remote-fetched plugin bundles in that shell).
+ * `credentials.load` answers with the plaintext password. The channels are
+ * therefore host-internal, not plugin capabilities: the preload keeps them out
+ * of the plugin whitelist and the capability catalogue, and the app bundle
+ * claims them once (`knDesktop.claimHost()`) before any plugin code runs. The
+ * types below describe that host-only channel.
  * ------------------------------------------------------------------ */
 
 /** Credentials the user asked the desktop app to remember between launches. */

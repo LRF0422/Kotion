@@ -121,6 +121,13 @@ interface ShellSession {
     rows: number
     client: unknown
     handle: { write: (data: string) => boolean; resize: (cols: number, rows: number) => boolean; close: () => boolean }
+    /**
+     * The renderer (webContents id) that opened it. A pty is per-window like a
+     * raw socket: another window's plugin must not list, write to, resize or
+     * close a terminal it does not hold, and its output must reach only the
+     * window that owns it.
+     */
+    owner: number
 }
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -224,6 +231,48 @@ export function setupSshIpcHandlers({ assertAllowedPath }: SetupSshOptions) {
         for (const window of BrowserWindow.getAllWindows()) {
             if (!window.isDestroyed()) window.webContents.send('desktop:event:ssh', payload)
         }
+    }
+
+    /** Send one event to the renderer that owns the session (never to every window). */
+    const sendTo = (owner: number, payload: Record<string, unknown>) => {
+        const window = BrowserWindow.getAllWindows().find(
+            (item) => !item.isDestroyed() && item.webContents.id === owner,
+        )
+        if (window) window.webContents.send('desktop:event:ssh', payload)
+    }
+
+    /** The shell session, when this renderer owns it. */
+    const ownedShell = (owner: number, value: unknown): ShellSession | undefined => {
+        const session = shells.get(normalizeSessionId(value))
+        return session && session.owner === owner ? session : undefined
+    }
+
+    const closeShell = (session: ShellSession) => {
+        shells.delete(session.id)
+        try {
+            session.handle.close()
+        } catch {
+            /* already gone */
+        }
+        endSsh(session.client)
+    }
+
+    /**
+     * A terminal whose window is gone has nobody left who can type into it or
+     * close it, so it is torn down with the window instead of lingering as an
+     * orphaned remote pty for the rest of the app run.
+     */
+    const watchedShellOwners = new Set<number>()
+    const watchShellOwner = (sender: Electron.WebContents) => {
+        const owner = sender.id
+        if (watchedShellOwners.has(owner)) return
+        watchedShellOwners.add(owner)
+        sender.once('destroyed', () => {
+            watchedShellOwners.delete(owner)
+            for (const session of [...shells.values()]) {
+                if (session.owner === owner) closeShell(session)
+            }
+        })
     }
 
     /** Persist a trust-on-first-use key so the next connection pins it. */
@@ -537,19 +586,20 @@ export function setupSshIpcHandlers({ assertAllowedPath }: SetupSshOptions) {
                 const { cols, rows } = normalizeShellSize(params)
                 const term = normalizeTerm(params.term)
                 const id = `sh-${++nextShellId}-${Date.now().toString(36)}`
+                const owner = event.sender.id
                 const handle = await openShell(client, {
                     term,
                     cols,
                     rows,
-                    onData: (chunk) => broadcast({ type: 'shell-data', sessionId: id, data: toBase64(chunk) }),
+                    onData: (chunk) => sendTo(owner, { type: 'shell-data', sessionId: id, data: toBase64(chunk) }),
                     onExit: (info) => {
-                        broadcast({ type: 'shell-exit', sessionId: id, code: info.code, signal: info.signal })
+                        sendTo(owner, { type: 'shell-exit', sessionId: id, code: info.code, signal: info.signal })
                         const live = shells.get(id)
                         shells.delete(id)
                         endSsh(live?.client ?? client)
                     },
                     onError: (error) => {
-                        broadcast({ type: 'shell-error', sessionId: id, message: error.message })
+                        sendTo(owner, { type: 'shell-error', sessionId: id, message: error.message })
                         const live = shells.get(id)
                         shells.delete(id)
                         endSsh(live?.client ?? client)
@@ -565,8 +615,10 @@ export function setupSshIpcHandlers({ assertAllowedPath }: SetupSshOptions) {
                     rows,
                     client,
                     handle,
+                    owner,
                 }
                 shells.set(id, session)
+                watchShellOwner(event.sender)
                 // The shell owns its connection: `withConnection` must not close it.
                 return {
                     result: { sessionId: id, ...target, cols, rows, term },
@@ -577,16 +629,19 @@ export function setupSshIpcHandlers({ assertAllowedPath }: SetupSshOptions) {
         ),
     )
 
-    ipcMain.handle('desktop:ssh.shellWrite', (_event, raw) => {
+    // Every call below resolves the session through `ownedShell`: a session id
+    // from another window is answered exactly like an unknown one, so a plugin
+    // cannot probe which terminals exist elsewhere.
+    ipcMain.handle('desktop:ssh.shellWrite', (event, raw) => {
         const params = asRecord(raw)
-        const session = shells.get(normalizeSessionId(params.sessionId))
+        const session = ownedShell(event.sender.id, params.sessionId)
         if (!session) throw new Error('desktop ssh: no such shell session')
         return session.handle.write(normalizeShellInput(params.data))
     })
 
-    ipcMain.handle('desktop:ssh.shellResize', (_event, raw) => {
+    ipcMain.handle('desktop:ssh.shellResize', (event, raw) => {
         const params = asRecord(raw)
-        const session = shells.get(normalizeSessionId(params.sessionId))
+        const session = ownedShell(event.sender.id, params.sessionId)
         if (!session) throw new Error('desktop ssh: no such shell session')
         const { cols, rows } = normalizeShellSize(params)
         session.cols = cols
@@ -594,22 +649,16 @@ export function setupSshIpcHandlers({ assertAllowedPath }: SetupSshOptions) {
         return session.handle.resize(cols, rows)
     })
 
-    ipcMain.handle('desktop:ssh.shellClose', (_event, raw) => {
-        const params = asRecord(raw)
-        const id = normalizeSessionId(params.sessionId)
-        const session = shells.get(id)
+    ipcMain.handle('desktop:ssh.shellClose', (event, raw) => {
+        const session = ownedShell(event.sender.id, asRecord(raw).sessionId)
         if (!session) return false
-        shells.delete(id)
-        try {
-            session.handle.close()
-        } finally {
-            endSsh(session.client)
-        }
+        closeShell(session)
         return true
     })
 
-    ipcMain.handle('desktop:ssh.shells', () =>
+    ipcMain.handle('desktop:ssh.shells', (event) =>
         [...shells.values()]
+            .filter((session) => session.owner === event.sender.id)
             .map(({ id, host, user, port, openedAt, cols, rows }) => ({
                 sessionId: id,
                 host,

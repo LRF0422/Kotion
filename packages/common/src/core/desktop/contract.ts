@@ -3,7 +3,6 @@ import type { DesktopAppInfo, DesktopPaths } from './system'
 import type { DesktopOpenFileOptions, DesktopOpenFolderOptions, DesktopSaveFileOptions, DesktopMessageOptions, DesktopDialogFileResult, DesktopDialogFolderResult, DesktopDialogSaveResult } from './dialog'
 import type { DesktopDirEntry, DesktopFileStat, DesktopFileResult } from './fs'
 import type { DesktopTrafficLightPosition } from './window'
-import type { DesktopSavedCredentials, DesktopSaveCredentialsInput } from './credentials'
 import type { DesktopCaptureSourceType, DesktopCaptureRect, DesktopRegionContext, DesktopRegionResult, DesktopCaptureSource } from './capture'
 import type { DesktopHttpRequest, DesktopNetPolicy, DesktopHttpResponse } from './http'
 import type { DesktopNetSocketOpenOptions, DesktopNetSocketSession, DesktopNetSocketWriteOptions, DesktopNetSocketCloseOptions } from './net'
@@ -108,17 +107,6 @@ export interface DesktopCapabilityContract {
     'window.toggleDevTools': { params?: void; result: void }
     /** Quit the desktop app (the menu's 退出 action). */
     'app.quit': { params?: void; result: void }
-    /**
-     * True when this machine can encrypt at rest (OS keychain reachable, e.g.
-     * not a Linux box without a keyring daemon). The login page hides the
-     * "remember password" option when false.
-     */
-    'credentials.available': { params?: void; result: boolean }
-    /** Read the remembered credentials; null when nothing is stored. */
-    'credentials.load': { params?: void; result: DesktopSavedCredentials | null }
-    'credentials.save': { params: DesktopSaveCredentialsInput; result: DesktopSavedCredentials }
-    /** Forget the remembered credentials (also drops the file when empty). */
-    'credentials.clear': { params?: void; result: void }
     'dev.start': { params: DevStartOptions; result: DevSessionStatus }
     'dev.stop': { params: DevStopOptions; result: boolean }
     'dev.build': { params: DevBuildOptions; result: DevSessionStatus }

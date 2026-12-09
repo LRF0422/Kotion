@@ -1,5 +1,6 @@
 import { ipcMain, dialog, app, BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import * as fs from 'fs-extra';
+import { lstatSync, realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { join } from 'node:path';
 import * as dns from 'node:dns';
@@ -31,14 +32,58 @@ import {
  * an allowlist of roots expressed as absolute paths + path.sep, which is
  * portable across macOS / Windows / Linux / HarmonyOS. Any path returned by a
  * native dialog is granted into the runtime allowlist.
+ *
+ * Both sides of the comparison are canonicalised (`realpath`) first: a prefix
+ * check on the literal string would let a symlink inside an allowed root point
+ * the read/write/remove anywhere on disk. Canonicalising the roots as well is
+ * what keeps legitimate system links (macOS `/var` → `/private/var`, where the
+ * temp dir lives) from being judged out of bounds.
  */
+
+const isMissingPathError = (error: unknown): boolean => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+
+/**
+ * Resolve `resolved` to the path the kernel will actually touch. A path that
+ * does not exist yet (the target of `fs.writeFile` / `fs.mkdir`) is
+ * canonicalised up to its deepest existing ancestor and the missing tail is
+ * re-appended; a dangling symlink anywhere on the way is refused, because the
+ * write would otherwise land wherever that link points.
+ */
+const canonicalizePath = (resolved: string): string => {
+  let base = resolved;
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(base);
+      return missing.length ? path.join(real, ...missing) : real;
+    } catch (error) {
+      if (!isMissingPathError(error)) throw error;
+    }
+    let dangling = false;
+    try {
+      dangling = lstatSync(base).isSymbolicLink();
+    } catch {
+      // Genuinely absent: keep walking up.
+    }
+    if (dangling) {
+      throw new Error('desktop fs: path goes through a broken symbolic link: ' + base);
+    }
+    const parent = path.dirname(base);
+    if (parent === base) return resolved;
+    missing.unshift(path.basename(base));
+    base = parent;
+  }
+};
 
 const resolveAllowedRoots = (): string[] => {
   const names = ['documents', 'downloads', 'desktop', 'temp', 'userData'] as const;
   const roots: string[] = [];
   for (const name of names) {
     try {
-      roots.push(path.resolve(app.getPath(name)));
+      roots.push(canonicalizePath(path.resolve(app.getPath(name))));
     } catch {
       // Some platforms lack a given standard directory; skip it.
     }
@@ -52,7 +97,7 @@ const grantedPaths = new Set<string>();
 const grantPath = (target?: string | null): void => {
   if (!target) return;
   try {
-    grantedPaths.add(path.resolve(target));
+    grantedPaths.add(canonicalizePath(path.resolve(target)));
   } catch {
     // ignore malformed paths
   }
@@ -65,7 +110,7 @@ const assertAllowedPath = (target: unknown, field = 'path'): string => {
   if (typeof target !== 'string' || !target.trim()) {
     throw new Error('desktop fs: "' + field + '" must be a non-empty string');
   }
-  const resolved = path.resolve(target);
+  const resolved = canonicalizePath(path.resolve(target));
   const allowed =
     allowedRoots.some((root) => isWithin(root, resolved)) ||
     [...grantedPaths].some((root) => isWithin(root, resolved));
@@ -541,8 +586,11 @@ export function setupIpcHandlers() {
 
   // ==================== remembered login credentials ====================
   // The password is encrypted with the OS keychain by `safeStorage`; see
-  // ./credentials.ts. The renderer may only read/write through these
-  // capabilities, so the ciphertext never lives in a renderer-visible store.
+  // ./credentials.ts. These are host-internal channels, not plugin
+  // capabilities: the preload keeps them out of the plugin whitelist and hands
+  // them out once per renderer via `claimHost()`, which the app bundle takes
+  // before any plugin code runs. The main process cannot tell plugin from app
+  // code inside one window, so that claim is the gate.
   handle('credentials.available', () => isEncryptionAvailable());
 
   handle('credentials.load', () => loadCredentials());

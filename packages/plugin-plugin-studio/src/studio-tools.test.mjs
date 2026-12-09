@@ -10,10 +10,16 @@
  *
  * Run: node packages/plugin-plugin-studio/src/studio-tools.test.mjs
  */
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createStudioTools } from './studio-tools.ts'
 import { pluginAuthoringSkill } from './skills/plugin-authoring.ts'
 import * as iconArt from './icons/icon-art.ts'
+import * as uiCatalog from './ui/ui-catalog.ts'
 import * as desktopCatalogModule from '../../common/src/core/desktop/catalog.ts'
+// The resolver `readHostApiFile({ symbol })` really runs, so the catalogue's
+// `readMore` calls are checked against it rather than against a copy.
+import { findDeclaration, queryHostApi } from '../../../apps/desktop/src/main/plugin-dev/host-api.mjs'
 
 /**
  * The host's capability catalogue, adapted exactly the way the plugin entry
@@ -326,6 +332,33 @@ const iconToolkit = {
 }
 
 /**
+ * The host's `@kn/ui` namespace + the real catalogue module.
+ *
+ * The export list is the catalogue's own names minus one whole entry (so
+ * "described but not shipped" is observable), plus two names the catalogue does
+ * not describe and the module noise a real namespace carries.
+ */
+const UI_MISSING_ENTRY = 'Timeline'
+const uiMissing = new Set(
+    uiCatalog.entryExports(uiCatalog.UI_CATALOG.find((entry) => entry.name === UI_MISSING_ENTRY)),
+)
+const uiExportNames = [
+    ...new Set(uiCatalog.UI_CATALOG.flatMap((entry) => uiCatalog.entryExports(entry))),
+].filter((name) => !uiMissing.has(name) && name !== 'VariantProps' && name !== 'ChartConfig')
+uiExportNames.push('KanbanBoard', 'useKanbanDrag', 'default', '__esModule')
+const uiToolkit = {
+    exportNames: () => uiExportNames,
+    families: uiCatalog.UI_FAMILIES,
+    rules: uiCatalog.UI_RULES,
+    catalog: uiCatalog.UI_CATALOG,
+    search: uiCatalog.searchUiCatalog,
+    availability: uiCatalog.entryAvailability,
+    uncatalogued: uiCatalog.uncataloguedUiExports,
+    matchNames: uiCatalog.matchUiExportNames,
+    importLine: uiCatalog.uiImportLine,
+}
+
+/**
  * The registry stub.
  *
  * Held by **pluginKey**, like the real registry, and resolved leniently for a
@@ -452,7 +485,6 @@ const desktopBridge = {
         'dialog.openFile',
         'http.request',
         'net.policy.get',
-        'credentials.load',
         'ssh.exec',
         'ssh.put',
         'ssh.get',
@@ -479,6 +511,7 @@ const tools = createStudioTools({
     getHostGlobals: () => hostGlobals,
     getServiceRegistry: () => serviceRegistry,
     getIconToolkit: () => iconToolkit,
+    getUiToolkit: () => uiToolkit,
     focusArtifactResult: (tool, result, args) => {
         focused.push({ tool, result, args })
         return true
@@ -509,8 +542,10 @@ const EXPECTED = [
     'deletePluginProjectFile',
     'pluginProjectLogs',
     'listPluginServices',
+    'getPluginService',
     'listAgentTargets',
     'listPluginIcons',
+    'listUiComponents',
     'generatePluginIcon',
     'listHostGlobals',
     'listDesktopCapabilities',
@@ -542,6 +577,7 @@ check(
         && tools.listDesktopCapabilities.readOnly === true
         && tools.getDesktopCapability.readOnly === true
         && tools.listPluginServices.readOnly === true
+        && tools.getPluginService.readOnly === true
         && tools.listAgentTargets.readOnly === true,
 )
 check(
@@ -856,6 +892,364 @@ check(
 )
 
 /* ------------------------------------------------------------------ *
+ * Service contracts: from a name to something a plugin can call.
+ *
+ * The live half is a registry of realistic values (a class instance, a plain
+ * object, a bare function). The source half is the REAL host source, read by
+ * the real `dev.hostApi` implementation: the contract parser lives in the tool
+ * layer, so a fake `Services` interface would only prove it parses the fake.
+ * ------------------------------------------------------------------ */
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '')
+const serviceHostApiCalls = []
+const serviceDev = {
+    hostApi: async (options = {}) => {
+        serviceHostApiCalls.push(options)
+        return queryHostApi(repoRoot, options)
+    },
+}
+
+let getterRuns = 0
+class FakeFileService {
+    constructor() {
+        this.endpoint = '/api/file'
+        this._token = 'not-api'
+    }
+    upload(file, options) {
+        return { file, options }
+    }
+    download(path) {
+        return path
+    }
+    get busy() {
+        getterRuns++
+        return false
+    }
+    _sign() {}
+}
+
+const contractRegistry = {
+    services: {
+        fileService: new FakeFileService(),
+        spacePageService: { getPage: (id) => id },
+        'mermaid:render': { render: (code, options) => [code, options], themes: ['default'] },
+        'fmt:slug': (text) => text,
+    },
+    owners: {
+        fileService: { type: 'core' },
+        spacePageService: { type: 'core' },
+        'mermaid:render': { type: 'plugin', pluginKey: 'mermaid', pluginName: 'Mermaid' },
+        'fmt:slug': { type: 'plugin', pluginKey: 'fmt-tools' },
+    },
+    getAll() {
+        return this.services
+    },
+    getOwner(name) {
+        return this.owners[name]
+    },
+}
+const contractTools = createStudioTools({
+    getDev: () => serviceDev,
+    getPluginHost: () => pluginHost,
+    getServiceRegistry: () => contractRegistry,
+})
+
+const detail = await contractTools.getPluginService.execute({
+    names: ['fileService', 'desktop', 'mermaid:render', 'fmt:slug', 'noSuchService', 'fileService'],
+})
+const detailOf = (name) => detail.services.find((entry) => entry.name === name)
+check(
+    'service contract: reads the real host source without error',
+    detail.sourceError === undefined,
+    String(detail.sourceError),
+)
+check(
+    'service contract: counts, de-duplicated',
+    detail.requested === 5 && detail.found === 4,
+    JSON.stringify({ requested: detail.requested, found: detail.found }),
+)
+
+const fileDetail = detailOf('fileService')
+const fileMembers = Object.fromEntries((fileDetail?.members ?? []).map((member) => [member.name, member]))
+check(
+    'service contract: reports the live owner',
+    fileDetail?.registered === true && fileDetail.owner === 'core' && fileDetail.ownerType === 'core',
+    JSON.stringify({ owner: fileDetail?.owner, ownerType: fileDetail?.ownerType }),
+)
+check(
+    'service contract: lists prototype methods with their arity',
+    fileMembers.upload?.kind === 'method' && fileMembers.upload.arity === 2 && fileMembers.download?.arity === 1,
+    JSON.stringify(fileDetail?.members),
+)
+check(
+    'service contract: lists own data properties with their runtime type',
+    fileMembers.endpoint?.kind === 'property' && fileMembers.endpoint.type === 'string',
+    JSON.stringify(fileMembers.endpoint),
+)
+check(
+    'service contract: private members and the constructor are not API',
+    !['_token', '_sign', 'constructor'].some((name) => Object.hasOwn(fileMembers, name)),
+    Object.keys(fileMembers).join(', '),
+)
+check(
+    'service contract: a getter is reported, never run',
+    fileMembers.busy?.kind === 'accessor' && getterRuns === 0,
+    `getterRuns=${getterRuns}`,
+)
+check(
+    'service contract: carries the type from the Services interface',
+    fileDetail?.declared === true && fileDetail.type === 'FileService' && fileDetail.optional === true,
+    JSON.stringify({ declared: fileDetail?.declared, type: fileDetail?.type, optional: fileDetail?.optional }),
+)
+check(
+    'service contract: inlines the declaration the type names',
+    fileDetail?.declarations?.[0]?.symbol === 'FileService'
+        && fileDetail.declarations[0].package === '@kn/common'
+        && /interface FileService\b/.test(fileDetail.declarations[0].text),
+    JSON.stringify(fileDetail?.declarations?.map((entry) => `${entry.symbol}@${entry.path}`)),
+)
+check(
+    'service contract: readMore points at that declaration',
+    typeof fileDetail?.readMore === 'string'
+        && fileDetail.readMore.includes("symbol: 'FileService'")
+        && fileDetail.readMore.includes(fileDetail.declarations[0].path),
+    String(fileDetail?.readMore),
+)
+check(
+    'service contract: call lines are copy-ready and nullable',
+    fileDetail?.call.some((line) => line.includes("resolveOptionalService('fileService')"))
+        && fileDetail.call.some((line) => line.includes("useOptionalService('fileService')"))
+        && fileDetail.call.some((line) => line.includes('if (!service)')),
+    JSON.stringify(fileDetail?.call),
+)
+check(
+    'service contract: a host service needs no augmentation',
+    fileDetail?.typing === undefined,
+    JSON.stringify(fileDetail?.typing),
+)
+
+/* Declared by the host, not registered here: still answerable, and flagged. */
+const desktopDetail = detailOf('desktop')
+check(
+    'service contract: a declared but unregistered service is reported, not missing',
+    desktopDetail?.registered === false
+        && desktopDetail.declared === true
+        && desktopDetail.members === undefined
+        && desktopDetail.owner === undefined
+        && !detail.missing.includes('desktop'),
+    JSON.stringify({ registered: desktopDetail?.registered, declared: desktopDetail?.declared }),
+)
+check(
+    'service contract: carries the doc comment from the interface',
+    typeof desktopDetail?.doc === 'string' && desktopDetail.doc.length > 20 && !desktopDetail.doc.includes('*/'),
+    String(desktopDetail?.doc),
+)
+check(
+    'service contract: desktop points at capability discovery',
+    /getDesktopCapability/.test(String(desktopDetail?.note)) && /可空/.test(String(desktopDetail?.note)),
+    String(desktopDetail?.note),
+)
+
+/* Another plugin's service: no host types exist, so the live shape is the answer. */
+const mermaidDetail = detailOf('mermaid:render')
+check(
+    'service contract: a plugin service carries its pluginKey',
+    mermaidDetail?.owner === 'Mermaid' && mermaidDetail.ownerType === 'plugin' && mermaidDetail.ownerKey === 'mermaid',
+    JSON.stringify({ owner: mermaidDetail?.owner, ownerKey: mermaidDetail?.ownerKey }),
+)
+check(
+    'service contract: a plugin service is flagged as undeclared by the host',
+    mermaidDetail?.declared === false
+        && mermaidDetail.type === undefined
+        && mermaidDetail.declarations === undefined
+        && mermaidDetail.readMore === undefined
+        && /Services/.test(String(mermaidDetail.note)),
+    JSON.stringify({ declared: mermaidDetail?.declared, note: mermaidDetail?.note }),
+)
+const mermaidTyping = (mermaidDetail?.typing ?? []).join('\n')
+check(
+    'service contract: an undeclared service gets an augmentation skeleton from its live members',
+    mermaidTyping.includes("declare module '@kn/common'")
+        && mermaidTyping.includes('interface Services')
+        && mermaidTyping.includes("'mermaid:render'?: {")
+        && mermaidTyping.includes('render(...args: unknown[]): unknown')
+        && mermaidTyping.includes('themes: unknown'),
+    mermaidTyping,
+)
+check(
+    'service contract: call lines quote a non-identifier name',
+    mermaidDetail?.call.some((line) => line.includes("resolveOptionalService('mermaid:render')")),
+    JSON.stringify(mermaidDetail?.call),
+)
+
+const slugDetail = detailOf('fmt:slug')
+check(
+    'service contract: a bare function service is described as one',
+    slugDetail?.kind === 'function'
+        && slugDetail.members.length === 0
+        && slugDetail.typing.some((line) => line.includes("'fmt:slug'?: (...args: unknown[]) => unknown")),
+    JSON.stringify({ kind: slugDetail?.kind, members: slugDetail?.members, typing: slugDetail?.typing }),
+)
+check(
+    'service contract: an owner without a display name falls back to its key',
+    slugDetail?.owner === 'fmt-tools' && slugDetail.ownerKey === 'fmt-tools',
+    JSON.stringify({ owner: slugDetail?.owner, ownerKey: slugDetail?.ownerKey }),
+)
+
+check(
+    'service contract: an unknown name is missing, with the names that do exist',
+    detail.missing.length === 1
+        && detail.missing[0] === 'noSuchService'
+        && detail.registeredNames.includes('fileService')
+        && detail.registeredNames.includes('mermaid:render'),
+    JSON.stringify({ missing: detail.missing, registeredNames: detail.registeredNames }),
+)
+check(
+    'service contract: two host reads per call (the interface, then its types)',
+    serviceHostApiCalls.length === 2
+        && serviceHostApiCalls[0].symbol === 'Services'
+        && serviceHostApiCalls[0].path === 'src/core/types.ts'
+        && Array.isArray(serviceHostApiCalls[1].symbols)
+        && serviceHostApiCalls[1].symbols.includes('FileService')
+        && serviceHostApiCalls.every((options) => options.members === undefined),
+    JSON.stringify(serviceHostApiCalls),
+)
+
+/*
+ * Parser vs. the real interface: every member the host declares must come back
+ * as declared, with a type. Names are derived independently here (one regex over
+ * the declaration text), so a member the parser silently drops fails the check.
+ */
+const servicesDeclaration = findDeclaration(
+    readFileSync(new URL('../../common/src/core/types.ts', import.meta.url), 'utf8'),
+    'Services',
+)
+const declaredServiceNames = [...(servicesDeclaration?.text ?? '').matchAll(/^ {4}([A-Za-z_$][\w$]*)\??\s*:/gm)].map(
+    (match) => match[1],
+)
+const undeclared = []
+for (let offset = 0; offset < declaredServiceNames.length; offset += 8) {
+    const batch = await contractTools.getPluginService.execute({ names: declaredServiceNames.slice(offset, offset + 8) })
+    for (const name of declaredServiceNames.slice(offset, offset + 8)) {
+        const entry = batch.services.find((service) => service.name === name)
+        if (!entry || entry.declared !== true || !entry.type) undeclared.push(name)
+    }
+}
+check(
+    'service contract: every member of the real Services interface is resolved',
+    declaredServiceNames.length >= 10 && undeclared.length === 0,
+    `declared=${declaredServiceNames.length} unresolved=${JSON.stringify(undeclared)}`,
+)
+
+/* Without dev.hostApi the live half still answers; nothing is invented. */
+const liveOnlyTools = createStudioTools({
+    getDev: () => ({}),
+    getPluginHost: () => pluginHost,
+    getServiceRegistry: () => contractRegistry,
+})
+const liveOnly = await liveOnlyTools.getPluginService.execute({ names: ['fileService', 'mermaid:render', 'desktop'] })
+check(
+    'service contract: degrades to live members without dev.hostApi',
+    /hostApi/.test(String(liveOnly.sourceError))
+        && liveOnly.found === 2
+        && liveOnly.services[0].members.some((member) => member.name === 'upload'),
+    JSON.stringify({ sourceError: liveOnly.sourceError, found: liveOnly.found }),
+)
+check(
+    'service contract: an unread contract claims nothing about declaredness',
+    liveOnly.services.every((entry) => entry.declared === undefined && entry.typing === undefined && entry.type === undefined)
+        && liveOnly.missing.includes('desktop'),
+    JSON.stringify(liveOnly.services.map((entry) => ({ name: entry.name, declared: entry.declared, typing: entry.typing }))),
+)
+
+/* A host whose dev.hostApi fails mid-way is reported, not thrown. */
+const brokenSource = await createStudioTools({
+    getDev: () => ({
+        hostApi: async () => {
+            throw new Error('dev.hostApi: host package source is not available in this build')
+        },
+    }),
+    getPluginHost: () => pluginHost,
+    getServiceRegistry: () => contractRegistry,
+}).getPluginService.execute({ names: ['fileService'] })
+check(
+    'service contract: a failing host read becomes sourceError',
+    /not available/.test(String(brokenSource.sourceError)) && brokenSource.services[0]?.members.length > 0,
+    String(brokenSource.sourceError),
+)
+
+const serviceArgErrors = []
+for (const args of [{}, { names: [] }, { names: ['  '] }, { names: Array.from({ length: 9 }, (_, index) => `s${index}`) }]) {
+    try {
+        await contractTools.getPluginService.execute(args)
+        serviceArgErrors.push('(no error)')
+    } catch (error) {
+        serviceArgErrors.push(error.message)
+    }
+}
+check(
+    'service contract: rejects missing, empty and oversized name lists',
+    /names/.test(serviceArgErrors[0])
+        && /不能为空/.test(serviceArgErrors[1])
+        && /不能为空/.test(serviceArgErrors[2])
+        && /最多/.test(serviceArgErrors[3]),
+    JSON.stringify(serviceArgErrors),
+)
+check(
+    'service contract: schema requires names',
+    JSON.stringify(contractTools.getPluginService.inputSchema.required) === JSON.stringify(['names']),
+)
+
+let noRegistryDetail = ''
+try {
+    await createStudioTools({ getDev: () => serviceDev, getPluginHost: () => pluginHost }).getPluginService.execute({
+        names: ['fileService'],
+    })
+} catch (error) {
+    noRegistryDetail = error.message
+}
+check('service contract: missing service registry reported', /服务注册表/.test(noRegistryDetail), noRegistryDetail)
+
+/* The list half: identity is the pluginKey, and intent may name a method. */
+const contractList = await contractTools.listPluginServices.execute({})
+check(
+    'services: entries carry the provider pluginKey',
+    contractList.services.find((entry) => entry.name === 'mermaid:render')?.ownerKey === 'mermaid'
+        && contractList.services.find((entry) => entry.name === 'fileService')?.ownerKey === undefined,
+    JSON.stringify(contractList.services),
+)
+const ownedByKey = await contractTools.listPluginServices.execute({ owner: 'mermaid' })
+const ownedByName = await contractTools.listPluginServices.execute({ owner: 'Mermaid' })
+check(
+    'services: filters by pluginKey as well as by display name',
+    ownedByKey.count === 1
+        && ownedByKey.services[0].name === 'mermaid:render'
+        && ownedByName.count === 1
+        && ownedByName.services[0].name === 'mermaid:render',
+    JSON.stringify({ byKey: ownedByKey.services, byName: ownedByName.services }),
+)
+const byMember = await contractTools.listPluginServices.execute({ query: 'UPLOAD' })
+check(
+    'services: query reaches member names and says which matched',
+    byMember.count === 1
+        && byMember.services[0].name === 'fileService'
+        && JSON.stringify(byMember.services[0].matchedMembers) === JSON.stringify(['upload']),
+    JSON.stringify(byMember.services),
+)
+const byServiceName = await contractTools.listPluginServices.execute({ query: 'page' })
+check(
+    'services: a name match does not list members',
+    byServiceName.count === 1
+        && byServiceName.services[0].name === 'spacePageService'
+        && byServiceName.services[0].matchedMembers === undefined,
+    JSON.stringify(byServiceName.services),
+)
+check(
+    'services: the list points at the contract tool',
+    /getPluginService/.test(String(contractList.hint)) && /getPluginService/.test(contractTools.listPluginServices.description),
+)
+check('services: listing never runs a getter', getterRuns === 0, `getterRuns=${getterRuns}`)
+
+/* ------------------------------------------------------------------ *
  * Desktop capabilities: what can a plugin I write here actually call?
  *
  * Two sources answer: the live bridge (availability) and the host catalogue
@@ -866,8 +1260,8 @@ const desktopCapabilities = await tools.listDesktopCapabilities.execute({})
 check(
     'capabilities: reports the live bridge and the catalogued total',
     desktopCapabilities.hasDesktop === true &&
-        desktopCapabilities.total === 15 &&
-        desktopCapabilities.count === 15 &&
+        desktopCapabilities.total === 14 &&
+        desktopCapabilities.count === 14 &&
         desktopCapabilities.platform === 'darwin' &&
         desktopCapabilities.catalogued === true,
     JSON.stringify({ total: desktopCapabilities.total, count: desktopCapabilities.count }),
@@ -1061,6 +1455,169 @@ check(
 )
 const untitledIcons = await tools.listPluginIcons.execute({})
 check('icons: no query lists names too', untitledIcons.icons.length > 0 && untitledIcons.count === untitledIcons.icons.length)
+
+/* ------------------------------------------------------------------ *
+ * @kn/ui: the component library has to be discoverable, or the model
+ * falls back to bare <button>s and inline styles
+ * ------------------------------------------------------------------ */
+const uiOverview = await tools.listUiComponents.execute({})
+check(
+    'ui: the overview carries families, rules and paste-ready entries',
+    uiOverview.available === true
+        && uiOverview.families.length === uiCatalog.UI_FAMILIES.length
+        && uiOverview.rules.length === uiCatalog.UI_RULES.length
+        && uiOverview.count === uiOverview.components.length
+        && uiOverview.count > 0
+        && uiOverview.totalCatalogued === uiCatalog.UI_CATALOG.length
+        && uiOverview.totalExported === uiExportNames.length,
+    JSON.stringify({ count: uiOverview.count, total: uiOverview.totalCatalogued, exported: uiOverview.totalExported }),
+)
+check(
+    'ui: every entry has an import from the package root, a snippet and a readMore call',
+    uiOverview.components.every(
+        (entry) =>
+            entry.importLine.startsWith('import { ') && entry.importLine.endsWith(" } from '@kn/ui'")
+            && entry.importLine.includes(entry.name)
+            && entry.snippet.length > 0
+            && entry.readMore.startsWith("readHostApiFile({ package: '@kn/ui', path: '" + entry.at + "'"),
+    ),
+    JSON.stringify(uiOverview.components[0]),
+)
+check(
+    'ui: the overview lists what the host exports beyond the catalogue, minus module noise',
+    uiOverview.uncatalogued.join(',') === 'KanbanBoard,useKanbanDrag' && uiOverview.uncataloguedTotal === 2,
+    JSON.stringify(uiOverview.uncatalogued),
+)
+
+const uiSelect = await tools.listUiComponents.execute({ query: 'select' })
+check(
+    'ui: a query ranks the exact export first and brings its parts along',
+    uiSelect.components[0]?.name === 'Select'
+        && ['SelectTrigger', 'SelectValue', 'SelectContent', 'SelectItem'].every((part) =>
+            uiSelect.components[0].importLine.includes(part),
+        )
+        && uiSelect.components[0].available === true,
+    JSON.stringify(uiSelect.components.map((entry) => entry.name)),
+)
+const uiByPart = await tools.listUiComponents.execute({ query: 'DialogFooter' })
+check(
+    'ui: a sub-component name finds the entry that owns it',
+    uiByPart.components[0]?.name === 'Dialog'
+        && uiByPart.components[0].readMore.endsWith("symbol: 'Dialog' })"),
+    JSON.stringify(uiByPart.components.map((entry) => entry.name)),
+)
+const uiChinese = await tools.listUiComponents.execute({ query: '表格' })
+check(
+    'ui: intent words in Chinese hit the summaries',
+    uiChinese.components.some((entry) => entry.name === 'Table'),
+    JSON.stringify(uiChinese.components.map((entry) => entry.name)),
+)
+
+const uiOverlay = await tools.listUiComponents.execute({ family: 'overlay', limit: 80 })
+check(
+    'ui: family narrows the list and offers no uncatalogued names',
+    uiOverlay.count > 0
+        && uiOverlay.components.every((entry) => entry.family === 'overlay')
+        && uiOverlay.family === 'overlay'
+        && uiOverlay.uncatalogued.length === 0,
+    JSON.stringify(uiOverlay.components.map((entry) => entry.name)),
+)
+const uiBadFamily = await tools.listUiComponents.execute({ family: 'nope' })
+check(
+    'ui: an unknown family is ignored rather than returning nothing',
+    uiBadFamily.family === undefined && uiBadFamily.count === uiOverview.count,
+    JSON.stringify({ family: uiBadFamily.family, count: uiBadFamily.count }),
+)
+const uiLimited = await tools.listUiComponents.execute({ limit: 3 })
+check(
+    'ui: limit caps the page and totalMatched keeps the real size',
+    uiLimited.count === 3 && uiLimited.totalMatched === uiCatalog.UI_CATALOG.length,
+    JSON.stringify({ count: uiLimited.count, matched: uiLimited.totalMatched }),
+)
+
+const uiNotShipped = await tools.listUiComponents.execute({ query: UI_MISSING_ENTRY })
+check(
+    'ui: an entry this host does not export is flagged, not recommended blindly',
+    uiNotShipped.components.find((entry) => entry.name === UI_MISSING_ENTRY)?.available === false,
+    JSON.stringify(uiNotShipped.components.map((entry) => [entry.name, entry.available])),
+)
+const uiReexport = await tools.listUiComponents.execute({ query: 'toast' })
+check(
+    'ui: a re-exported name points at the whole file, since no declaration carries it',
+    uiReexport.components[0]?.name === 'toast' && !uiReexport.components[0].readMore.includes('symbol'),
+    uiReexport.components[0]?.readMore,
+)
+const uiTyped = await tools.listUiComponents.execute({ query: 'cva' })
+check(
+    'ui: type-only parts are imported as types and do not count against availability',
+    uiTyped.components[0]?.importLine === "import { cva, type VariantProps } from '@kn/ui'"
+        && uiTyped.components[0].available === true,
+    JSON.stringify(uiTyped.components[0]),
+)
+
+const uiBeyond = await tools.listUiComponents.execute({ query: 'kanban' })
+check(
+    'ui: a query with no catalogue entry still finds live export names',
+    uiBeyond.count === 0
+        && uiBeyond.uncatalogued.join(',') === 'KanbanBoard,useKanbanDrag'
+        && /searchHostApi/.test(uiBeyond.hint),
+    JSON.stringify({ count: uiBeyond.count, uncatalogued: uiBeyond.uncatalogued, hint: uiBeyond.hint }),
+)
+const uiNothing = await tools.listUiComponents.execute({ query: 'zzzznothing' })
+check(
+    'ui: nothing anywhere says so instead of inventing a component',
+    uiNothing.count === 0 && uiNothing.uncatalogued.length === 0 && /没有匹配/.test(uiNothing.hint),
+    uiNothing.hint,
+)
+
+const uiNoNamespace = await createStudioTools({
+    getDev: () => dev,
+    getPluginHost: () => pluginHost,
+    getUiToolkit: () => ({ ...uiToolkit, exportNames: () => [] }),
+}).listUiComponents.execute({ query: 'button' })
+check(
+    'ui: without a live namespace the catalogue still answers, availability unknown',
+    uiNoNamespace.components[0]?.name === 'Button'
+        && uiNoNamespace.components[0].available === undefined
+        && uiNoNamespace.uncatalogued.length === 0,
+    JSON.stringify(uiNoNamespace.components[0]),
+)
+const uiAbsent = await createStudioTools({ getDev: () => dev, getPluginHost: () => pluginHost })
+    .listUiComponents.execute({})
+check(
+    'ui: a host without @kn/ui says so and tells the model not to import it',
+    uiAbsent.available === false && uiAbsent.count === 0 && /不要 import/.test(uiAbsent.hint),
+    JSON.stringify(uiAbsent),
+)
+
+check(
+    'ui: the catalogue has no duplicate entries and every family is declared',
+    new Set(uiCatalog.UI_CATALOG.map((entry) => entry.name)).size === uiCatalog.UI_CATALOG.length
+        && uiCatalog.UI_CATALOG.every((entry) => uiCatalog.UI_FAMILIES.some((family) => family.id === entry.family))
+        && uiCatalog.UI_FAMILIES.every((family) => uiCatalog.UI_CATALOG.some((entry) => entry.family === family.id)),
+)
+/*
+ * The catalogue is hand-written against @kn/ui's source, so it can rot: a file
+ * renamed there turns every `readMore` here into a tool error. Hold each entry
+ * to the real package — the file exists, and unless the entry says the name is
+ * only re-exported, the symbol resolves the way readHostApiFile resolves it.
+ */
+const uiPackageRoot = fileURLToPath(new URL('../../ui/', import.meta.url))
+const uiStale = uiCatalog.UI_CATALOG.flatMap((entry) => {
+    const file = uiPackageRoot + entry.at
+    if (!existsSync(file)) return [`${entry.name}: no file ${entry.at}`]
+    const declared = findDeclaration(readFileSync(file, 'utf8'), entry.name) !== undefined
+    if (entry.declared === false) return declared ? [`${entry.name}: marked declared:false but ${entry.at} declares it`] : []
+    return declared ? [] : [`${entry.name}: not declared in ${entry.at}`]
+})
+check('ui: every catalogue entry resolves in the real @kn/ui source', uiStale.length === 0, uiStale.join(' | '))
+
+check(
+    'ui: the skill sends the model to the tool and bans native controls',
+    /listUiComponents/.test(pluginAuthoringSkill.systemPromptFragment)
+        && /不准手写原生控件/.test(pluginAuthoringSkill.systemPromptFragment)
+        && /TooltipProvider/.test(pluginAuthoringSkill.systemPromptFragment),
+)
 
 /* Seed a scaffold-shaped project so the rail patch has something real to hit. */
 files.set(
@@ -1607,6 +2164,14 @@ check(
     'skill: ships a prompt fragment',
     typeof pluginAuthoringSkill.systemPromptFragment === 'string'
         && pluginAuthoringSkill.systemPromptFragment.length > 200,
+)
+/* A feature the host cannot support must surface in the conversation, not
+ * vanish into a stub, a code comment or a silently narrower plugin. */
+check(
+    'skill: host capability gaps are reported to the user in the conversation',
+    /## 宿主能力缺口：必须在对话里告诉用户/.test(pluginAuthoringSkill.systemPromptFragment)
+        && /必须在回复正文里明确告诉用户/.test(pluginAuthoringSkill.systemPromptFragment)
+        && /先查证再下结论/.test(pluginAuthoringSkill.systemPromptFragment),
 )
 const uncoveredTools = toolNames.filter((name) => !pluginAuthoringSkill.requiredTools.includes(name))
 check('skill: owns every studio tool', uncoveredTools.length === 0, uncoveredTools.join(', '))

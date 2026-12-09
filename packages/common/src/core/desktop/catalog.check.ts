@@ -129,10 +129,14 @@ const definitionChecks = (root: string): void => {
 /** 2. The preload whitelist is the transport: everything must be listed. */
 const preloadChecks = (root: string): void => {
   const source = read(root, "apps/desktop/src/preload/index.ts");
-  const start = source.indexOf("const CAPABILITIES = [");
-  const end = source.indexOf("] as readonly string[]", start);
-  assert(start >= 0 && end > start, "preload must declare a CAPABILITIES whitelist");
-  const whitelisted = namesIn(source.slice(start, end));
+  const sliceList = (declaration: string): string[] => {
+    const start = source.indexOf(declaration);
+    const end = source.indexOf("] as readonly string[]", start);
+    assert(start >= 0 && end > start, "preload must declare `" + declaration + "...]`");
+    return namesIn(source.slice(start, end));
+  };
+  const whitelisted = sliceList("const CAPABILITIES = [");
+  const hostInternal = sliceList("const HOST_CAPABILITIES = [");
 
   const notWhitelisted = catalogNames.filter((name) => !whitelisted.includes(name));
   assert(
@@ -140,22 +144,38 @@ const preloadChecks = (root: string): void => {
     "capabilities the host exposes but preload refuses: " + notWhitelisted.join(", "),
   );
 
-  // Host-internal channels that are deliberately not plugin capabilities: the
-  // confirmation window answers its own prompts through them, and the app window
-  // must not be able to answer them itself.
-  const HOST_INTERNAL = [
-    "dialog.confirm.context",
-    "dialog.confirmResize",
-    "dialog.confirmResult",
-  ];
-  const internal = whitelisted.filter((name) => !catalogNames.includes(name));
-  const undocumented = internal.filter((name) => !HOST_INTERNAL.includes(name));
-  const stale = HOST_INTERNAL.filter((name) => !internal.includes(name));
+  // Everything plugins can invoke must be documented in the catalogue.
+  const undocumented = whitelisted.filter((name) => !catalogNames.includes(name));
   assert(
     undocumented.length === 0,
     "new preload capabilities without a catalogue entry: " + undocumented.join(", "),
   );
-  assert(stale.length === 0, "host-internal list is stale, missing: " + stale.join(", "));
+
+  // Host-internal channels are deliberately not plugin capabilities: the
+  // confirmation window answers its own prompts through them, and the app
+  // shell's remembered login lives behind the once-only `claimHost()`. They
+  // must stay out of both the plugin whitelist and the catalogue.
+  const EXPECTED_HOST_INTERNAL = [
+    "dialog.confirm.context",
+    "dialog.confirmResize",
+    "dialog.confirmResult",
+    "credentials.available",
+    "credentials.load",
+    "credentials.save",
+    "credentials.clear",
+  ];
+  const missingInternal = EXPECTED_HOST_INTERNAL.filter((name) => !hostInternal.includes(name));
+  assert(
+    missingInternal.length === 0,
+    "host-internal channels missing from HOST_CAPABILITIES: " + missingInternal.join(", "),
+  );
+  const leaked = hostInternal.filter(
+    (name) => whitelisted.includes(name) || catalogNames.includes(name),
+  );
+  assert(
+    leaked.length === 0,
+    "host-internal channels exposed to plugins (whitelist or catalogue): " + leaked.join(", "),
+  );
 };
 
 /** 3. Every capability has a main-process handler. */

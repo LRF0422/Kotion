@@ -402,9 +402,54 @@ export interface StudioIconToolkit {
     isUploadableIcon: (icon: string | null) => boolean
 }
 
+/** One `@kn/ui` export the studio knows how to describe (see `./ui/ui-catalog`). */
+export interface StudioUiCatalogEntry {
+    name: string
+    family: string
+    summary: string
+    parts?: readonly string[]
+    at: string
+    /** `false` when `at` only re-exports the name, so `readHostApiFile` needs no `symbol`. */
+    declared?: false
+    snippet: string
+    notes?: string
+}
+
+/**
+ * `@kn/ui` discovery, injected by the plugin entry (`./ui/ui-catalog` + the
+ * host's live `@kn/ui` namespace). The namespace says which names really
+ * exist on this host; the catalogue says what each is for and how to use it.
+ * Structural for the same reason as `StudioIconToolkit`.
+ */
+export interface StudioUiToolkit {
+    /** Every export name the host's `@kn/ui` publishes right now. */
+    exportNames: () => string[]
+    /** Family headings the catalogue is grouped by. */
+    families: ReadonlyArray<{ id: string; title: string; summary: string }>
+    /** The hard rules a plugin's UI must follow. */
+    rules: readonly string[]
+    /** The curated catalogue. */
+    catalog: readonly StudioUiCatalogEntry[]
+    /** Filter the catalogue by free text and/or family. */
+    search: (
+        catalog: readonly StudioUiCatalogEntry[],
+        options: { query?: string; family?: string },
+    ) => StudioUiCatalogEntry[]
+    /** Whether every export an entry names exists on this host (undefined = unknown). */
+    availability: (entry: StudioUiCatalogEntry, exportNames?: ReadonlySet<string>) => boolean | undefined
+    /** Plugin-facing exports the catalogue does not describe yet. */
+    uncatalogued: (catalog: readonly StudioUiCatalogEntry[], exportNames: readonly string[]) => string[]
+    /** Narrow a list of export names to those matching a query (all of them when empty). */
+    matchNames: (names: readonly string[], query: string) => string[]
+    /** The import statement for a set of names. */
+    importLine: (names: readonly string[]) => string
+}
+
 /** Who registered one service: the host itself, or one plugin. */
 export interface StudioServiceOwner {
     type: 'core' | 'plugin'
+    /** The owning plugin's registry key — its stable identity. */
+    pluginKey?: string
     pluginName?: string
 }
 
@@ -420,6 +465,55 @@ export interface StudioServiceRegistry {
     getAll(): Record<string, unknown>
     /** Who owns one service, when the host tracks ownership. */
     getOwner?(name: string): StudioServiceOwner | undefined
+}
+
+/** One member of a registered service, read from the live object. */
+export interface StudioServiceMember {
+    name: string
+    kind: 'method' | 'property' | 'accessor'
+    /** Declared parameter count of a method (`fn.length`): a hint, not a signature. */
+    arity?: number
+    /** `typeof` of a plain property's current value. */
+    type?: string
+}
+
+/** One service, as `getPluginService` reports it. */
+export interface StudioServiceDetail {
+    name: string
+    /** Whether the running host actually holds it; false = declared only. */
+    registered: boolean
+    owner?: string
+    ownerType?: 'core' | 'plugin' | 'unknown'
+    ownerKey?: string
+    /** `typeof` of the live service (`object`, `function`, …). */
+    kind?: string
+    members?: StudioServiceMember[]
+    membersTruncated?: boolean
+    /** In the host's `Services` interface; absent when the source could not be read. */
+    declared?: boolean
+    optional?: boolean
+    /** The type expression the `Services` interface gives this name. */
+    type?: string
+    doc?: string
+    declarations?: StudioHostApiDeclaration[]
+    declarationsSkipped?: string[]
+    /** Lines that can be pasted to consume the service. */
+    call: string[]
+    /** Module augmentation skeleton, for a name the host contract does not declare. */
+    typing?: string[]
+    readMore?: string
+    note?: string
+}
+
+export interface StudioServiceDetailResult {
+    requested: number
+    found: number
+    missing: string[]
+    services: StudioServiceDetail[]
+    /** Every registered name, returned when a requested one was not found. */
+    registeredNames?: string[]
+    sourceError?: string
+    hint: string
 }
 
 /**
@@ -697,6 +791,11 @@ export interface StudioToolDeps {
      */
     getIconToolkit?: () => StudioIconToolkit | undefined
     /**
+     * `@kn/ui` discovery (`./ui/ui-catalog`) plus the host's live `@kn/ui`
+     * namespace. Absent only on a host that exposes no `@kn/ui`.
+     */
+    getUiToolkit?: () => StudioUiToolkit | undefined
+    /**
      * Hand a produced artifact to the host as the conversation's working target
      * (the kernel side pane). The plugin entry resolves the artifact from the
      * result through its mapper table; the studio's tools only report "this call
@@ -939,7 +1038,6 @@ const CAPABILITY_FAMILY_NOTES: Record<string, string> = {
     'fs.': '本地文件读写与管理。**全部**受 fs 白名单限制（标准用户目录 + 对话框授权过的目录）。',
     'window.': '窗口状态（全屏、macOS 交通灯）与 DevTools 开关。',
     'app.': '应用级动作，例如退出。',
-    'credentials.': '“记住登录”凭证（safeStorage 加密）。宿主自己的登录态用它，插件不应顺手读取。',
     'dev.': '插件开发台：构建/热更/工程文件/依赖安装。只有开发台这类工具插件需要；主进程侧的 dev-server 是唯一能被它拉起的进程。',
     'ssh.': 'SSH 远程执行与文件传输（用你自己的 OpenSSH）。过网络策略，且每个主机在本次运行内首次使用需用户确认；宿主不接收也不保存凭证。',
     'storage.': '持久化 KV（桌面 SQLite / Web localStorage）。插件必须留在自己的 `plugin.<pluginKey>` 命名空间里。',
@@ -1100,6 +1198,13 @@ const readMoreFor = (
     return `readHostApiFile({ package: '@kn/common', path: '${path}', symbol: '${symbol}' })`
 }
 
+const MAX_INLINE_DECLARATION_CHARS = 2400
+
+const clipDeclarationText = (text: string): string =>
+    text.length > MAX_INLINE_DECLARATION_CHARS
+        ? text.slice(0, MAX_INLINE_DECLARATION_CHARS) + '\n… (truncated)'
+        : text
+
 interface StudioCapabilitySource {
     params?: string
     result?: string
@@ -1164,10 +1269,7 @@ const readCapabilitySource = async (
             if (found.length > 0) {
                 entry.declarations = found.map((declaration) => ({
                     ...declaration,
-                    text:
-                        declaration.text.length > 2400
-                            ? declaration.text.slice(0, 2400) + '\n… (truncated)'
-                            : declaration.text,
+                    text: clipDeclarationText(declaration.text),
                 }))
             }
             const skipped = wanted.filter((symbol) => !bySymbol.has(symbol))
@@ -1179,6 +1281,302 @@ const readCapabilitySource = async (
         for (const entry of result.values()) entry.error = message
         return result
     }
+}
+
+/* ------------------------------------------------------------------ *
+ * Service contracts
+ * ------------------------------------------------------------------ */
+
+/** Where the host declares the service names it knows, and their types. */
+const SERVICE_CONTRACT_SOURCE = { package: '@kn/common', path: 'src/core/types.ts', symbol: 'Services' }
+
+const MAX_SERVICE_NAMES = 8
+const MAX_SERVICE_MEMBERS = 80
+const MAX_SERVICE_PROTOTYPE_DEPTH = 6
+/** `dev.hostApi` resolves at most this many declarations per call. */
+const MAX_SERVICE_DECLARATION_SYMBOLS = 24
+/** Own keys of a function that describe the function itself, not its API. */
+const FUNCTION_OWN_KEYS = new Set(['length', 'name', 'prototype', 'arguments', 'caller'])
+
+const SERVICE_DISCOVERY_HINT =
+    '发现顺序：① listPluginServices({ query }) 找服务名与提供者；② getPluginService({ names }) 拿成员、契约类型与源码声明；' +
+    '③ 写代码时一律按可空处理（resolveOptionalService / useOptionalService 拿不到就降级，不要抛）。' +
+    'members 读自运行中的实例（真实存在的成员），签名以 declarations 为准。' +
+    '消费服务不需要在插件 config 里声明（services 字段是给“对外提供”用的）。'
+
+const requireServiceRegistry = (deps: StudioToolDeps): StudioServiceRegistry => {
+    const registry = deps.getServiceRegistry?.()
+    if (!registry || typeof registry.getAll !== 'function') {
+        throw new Error(
+            '当前宿主没有暴露服务注册表（缺少 bound ServiceRegistry），无法列出服务。请升级 KN 宿主。',
+        )
+    }
+    return registry
+}
+
+const serviceOwnerOf = (
+    registry: StudioServiceRegistry,
+    name: string,
+): { owner: string; ownerType: 'core' | 'plugin' | 'unknown'; ownerKey?: string } => {
+    const owner = registry.getOwner?.(name)
+    const ownerType = owner?.type ?? 'unknown'
+    return {
+        owner: ownerType === 'plugin' ? (owner?.pluginName ?? owner?.pluginKey ?? 'plugin') : ownerType,
+        ownerType,
+        ...(ownerType === 'plugin' && owner?.pluginKey ? { ownerKey: owner.pluginKey } : {}),
+    }
+}
+
+const normalizeServiceNames = (value: unknown): string[] => {
+    if (!Array.isArray(value)) {
+        throw new Error('names 必须是服务名数组，例如 ["fileService", "spacePageService"]')
+    }
+    const names: string[] = []
+    for (const item of value) {
+        if (typeof item !== 'string' || !item.trim()) continue
+        const name = item.trim()
+        if (!names.includes(name)) names.push(name)
+    }
+    if (names.length === 0) throw new Error('names 不能为空')
+    if (names.length > MAX_SERVICE_NAMES) {
+        throw new Error(`一次最多查 ${MAX_SERVICE_NAMES} 个服务；用 listPluginServices({ query }) 先收窄`)
+    }
+    return names
+}
+
+/**
+ * What a live service exposes: its own members plus the ones it inherits (a
+ * service is often a class instance, whose methods sit on the prototype).
+ *
+ * Read through property descriptors only — a getter is reported, never run —
+ * and `_`-prefixed members are left out: they are private by convention, and
+ * listing them would present internals as API.
+ */
+const describeServiceShape = (
+    value: unknown,
+): { kind: string; members: StudioServiceMember[]; truncated: boolean } => {
+    const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+    const members: StudioServiceMember[] = []
+    if (kind !== 'object' && kind !== 'function') return { kind, members, truncated: false }
+
+    const seen = new Set<string>()
+    let truncated = false
+    let cursor: object | null = value as object
+    try {
+        for (let depth = 0; cursor && depth < MAX_SERVICE_PROTOTYPE_DEPTH; depth++) {
+            if (cursor === Object.prototype || cursor === Function.prototype) break
+            for (const name of Object.getOwnPropertyNames(cursor)) {
+                if (name === 'constructor' || name.startsWith('_') || seen.has(name)) continue
+                if (kind === 'function' && depth === 0 && FUNCTION_OWN_KEYS.has(name)) continue
+                seen.add(name)
+                const descriptor = Object.getOwnPropertyDescriptor(cursor, name)
+                if (!descriptor) continue
+                if (members.length >= MAX_SERVICE_MEMBERS) {
+                    truncated = true
+                    continue
+                }
+                if (descriptor.get || descriptor.set) {
+                    members.push({ name, kind: 'accessor' })
+                } else if (typeof descriptor.value === 'function') {
+                    members.push({ name, kind: 'method', arity: descriptor.value.length })
+                } else {
+                    const current = descriptor.value
+                    members.push({
+                        name,
+                        kind: 'property',
+                        type: current === null ? 'null' : Array.isArray(current) ? 'array' : typeof current,
+                    })
+                }
+            }
+            cursor = Object.getPrototypeOf(cursor)
+        }
+    } catch {
+        // A revoked proxy or an exotic host object: report what was readable.
+    }
+    members.sort((left, right) => left.name.localeCompare(right.name))
+    return { kind, members, truncated }
+}
+
+interface StudioServiceContractMember {
+    type: string
+    optional: boolean
+    doc?: string
+}
+
+const SERVICE_CONTRACT_MEMBER = /^(?:readonly\s+)?(?:(['"])(.+?)\1|([A-Za-z_$][\w$]*))(\?)?\s*:\s*(.*)$/
+
+const cleanDocComment = (lines: string[]): string =>
+    lines
+        .map((line) =>
+            line
+                .replace(/^\/\*+/, '')
+                .replace(/\*+\/$/, '')
+                .replace(/^\s*\*\s?/, '')
+                .trim(),
+        )
+        .filter(Boolean)
+        .join(' ')
+
+/**
+ * Members of the host's `Services` interface: name → type expression + doc.
+ *
+ * Parsed here rather than asked of `dev.hostApi`'s member mode because every
+ * member is optional (`name?: Type`), which that mode does not match, and a
+ * desktop build that predates a fix would then report every service missing.
+ * Accepts the one declaration or the whole file (a host without symbol mode).
+ */
+const parseServiceContract = (source: string): Map<string, StudioServiceContractMember> => {
+    const members = new Map<string, StudioServiceContractMember>()
+    const lines = source.split('\n')
+    const header = lines.findIndex((line) =>
+        /^(?:export\s+)?(?:declare\s+)?interface\s+Services\b/.test(line.trim()),
+    )
+    if (header < 0) return members
+
+    let depth = 0
+    let comment: string[] | undefined
+    let doc: string | undefined
+    let current: { name: string; optional: boolean; doc?: string; parts: string[] } | undefined
+    for (let index = header; index < lines.length; index++) {
+        const line = lines[index].trim()
+        if (comment) {
+            comment.push(line)
+            if (line.includes('*/')) {
+                doc = cleanDocComment(comment)
+                comment = undefined
+            }
+            continue
+        }
+        if (line.startsWith('/*')) {
+            if (line.includes('*/')) doc = cleanDocComment([line])
+            else comment = [line]
+            continue
+        }
+        if (!line || line.startsWith('//')) continue
+
+        if (current) {
+            current.parts.push(line)
+        } else if (depth === 1) {
+            const match = line.match(SERVICE_CONTRACT_MEMBER)
+            if (match) {
+                current = { name: match[2] ?? match[3], optional: Boolean(match[4]), doc, parts: [match[5]] }
+            }
+        }
+        doc = undefined
+        for (const char of line) {
+            if (char === '{' || char === '(' || char === '[') depth++
+            else if (char === '}' || char === ')' || char === ']') depth--
+        }
+        if (current && depth === 1) {
+            const type = normalizeTypeText(current.parts.join(' '))
+            if (type) {
+                members.set(current.name, {
+                    type,
+                    optional: current.optional,
+                    ...(current.doc ? { doc: current.doc } : {}),
+                })
+                current = undefined
+            }
+        }
+        if (depth <= 0 && index > header) break
+    }
+    return members
+}
+
+interface StudioServiceSource {
+    /** The `Services` interface members; undefined when it could not be read. */
+    contract?: Map<string, StudioServiceContractMember>
+    declarations: Map<string, StudioHostApiDeclaration>
+    error?: string
+}
+
+/**
+ * Source-accurate half of `getPluginService`: the `Services` interface and the
+ * declarations the requested names reference. Best-effort, like the capability
+ * reader — without `dev.hostApi` the live shape is still reported.
+ */
+const readServiceSource = async (deps: StudioToolDeps, names: string[]): Promise<StudioServiceSource> => {
+    const source: StudioServiceSource = { declarations: new Map() }
+    const dev = deps.getDev?.()
+    if (typeof dev?.hostApi !== 'function') {
+        source.error =
+            '当前宿主没有 dev.hostApi（Web 端或旧桌面端），拿不到契约类型与源码声明；members 仍是运行中实例的真实成员。'
+        return source
+    }
+
+    try {
+        const file = await dev.hostApi({ ...SERVICE_CONTRACT_SOURCE })
+        if (file.kind !== 'file') throw new Error('宿主 dev.hostApi 返回了意外的结果（期望 file）')
+        const contract = parseServiceContract(file.contents)
+        if (contract.size === 0) {
+            throw new Error(
+                `没能在 ${SERVICE_CONTRACT_SOURCE.package} 的 ${SERVICE_CONTRACT_SOURCE.path} 里解析出 Services 接口`,
+            )
+        }
+        source.contract = contract
+
+        const symbols = [...new Set(names.flatMap((name) => typeSymbolsIn(contract.get(name)?.type)))].slice(
+            0,
+            MAX_SERVICE_DECLARATION_SYMBOLS,
+        )
+        if (symbols.length === 0) return source
+
+        const declarations = await dev.hostApi({ package: SERVICE_CONTRACT_SOURCE.package, symbols })
+        if (declarations.kind !== 'declarations') {
+            throw new Error('宿主 dev.hostApi 返回了意外的结果（期望 declarations）')
+        }
+        for (const declaration of declarations.declarations) {
+            source.declarations.set(declaration.symbol, {
+                ...declaration,
+                text: clipDeclarationText(declaration.text),
+            })
+        }
+    } catch (error) {
+        source.error = error instanceof Error ? error.message : String(error)
+    }
+    return source
+}
+
+const quotePropertyKey = (name: string): string =>
+    /^[A-Za-z_$][\w$]*$/.test(name) ? name : `'${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+
+const quoteServiceName = (name: string): string => `'${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+
+const serviceCallLines = (name: string): string[] => {
+    const literal = quoteServiceName(name)
+    return [
+        "import { resolveOptionalService, useOptionalService } from '@kn/common'",
+        `const service = resolveOptionalService(${literal})   // 非 React 代码`,
+        `const service = useOptionalService(${literal})       // 组件里（注册/卸载时会重渲染）`,
+        'if (!service) return   // 宿主没注册 / 提供它的插件没装：降级，不要抛',
+    ]
+}
+
+/**
+ * A module augmentation for a name the host contract does not declare (a
+ * service another plugin provides). Built from the live members, so the names
+ * are real; the signatures are placeholders the author has to fill in.
+ */
+const serviceTypingSkeleton = (
+    name: string,
+    shape: { kind: string; members: StudioServiceMember[] },
+): string[] => {
+    const key = quotePropertyKey(name)
+    const head = ["declare module '@kn/common' {", '    interface Services {']
+    const tail = ['    }', '}']
+    if (shape.kind === 'function') return [...head, `        ${key}?: (...args: unknown[]) => unknown`, ...tail]
+    if (shape.members.length === 0) return [...head, `        ${key}?: unknown`, ...tail]
+    return [
+        ...head,
+        `        ${key}?: {`,
+        ...shape.members.map((member) =>
+            member.kind === 'method'
+                ? `            ${quotePropertyKey(member.name)}(...args: unknown[]): unknown`
+                : `            ${quotePropertyKey(member.name)}: unknown`,
+        ),
+        '        }',
+        ...tail,
+    ]
 }
 
 const normalizeExternals = (value: unknown): string[] => {
@@ -2422,7 +2820,7 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
                 group: {
                     type: 'string',
                     description:
-                        '可选。只看一组：system|app|window|dialog|fs|capture|http|net|shell|secrets|storage|notification|background|credentials|ssh|dev。',
+                        '可选。只看一组：system|app|window|dialog|fs|capture|http|net|shell|secrets|storage|notification|background|ssh|dev。',
                 },
                 detail: {
                     type: 'string',
@@ -2745,35 +3143,29 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
             '列出宿主里已经注册的 service（服务）以及每个服务由谁提供（core=宿主，或某个已安装插件的运行时名字）。' +
             '开发插件要复用宿主/其他插件的能力时先查这里：拿到服务名后用 resolveOptionalService(name)（非 React 代码）或 useOptionalService(name)（组件里）调用，' +
             '拿不到就说明宿主没注册或该插件没装。服务是插件之间唯一正式的互调通道；插件不能覆盖宿主或别的插件已注册的服务（重名注册会失败）。' +
-            '每个服务的 TS 签名在 @kn/common 的 src/core/types.ts 的 Services 接口里（先用 searchHostApi 搜 "Services"，再 readHostApiFile 读该文件）。',
+            '这里只回服务名与提供者；要知道一个服务**怎么调**（有哪些方法、契约类型、源码声明），用 getPluginService({ names })。',
         inputSchema: {
             type: 'object',
             properties: {
                 owner: {
                     type: 'string',
                     description:
-                        '可选。只列某个提供者：传插件运行时名字（见 listPluginProjects / 宿主的已安装列表），或传 "core" 只看宿主注册的服务。',
+                        '可选。只列某个提供者：传插件的 pluginKey 或运行时名字（见 listPluginProjects / 宿主的已安装列表），或传 "core" 只看宿主注册的服务。',
                 },
-                query: { type: 'string', description: '可选。服务名子串过滤（大小写不敏感），例如 "page"、"upload"。' },
+                query: {
+                    type: 'string',
+                    description:
+                        '可选。子串过滤（大小写不敏感），匹配服务名，也匹配服务的成员名（命中的成员在 matchedMembers 里），例如 "page"、"upload"。',
+                },
             },
         },
         readOnly: true,
         execute: async (args: { owner?: string; query?: string }) => {
-            const registry = deps.getServiceRegistry?.()
-            if (!registry || typeof registry.getAll !== 'function') {
-                throw new Error(
-                    '当前宿主没有暴露服务注册表（缺少 bound ServiceRegistry），无法列出服务。请升级 KN 宿主。',
-                )
-            }
+            const registry = requireServiceRegistry(deps)
             const all = registry.getAll() ?? {}
             const entries = Object.keys(all)
                 .sort()
-                .map((name) => {
-                    const owner = registry.getOwner?.(name)
-                    const ownerType = owner?.type ?? 'unknown'
-                    const ownerName = ownerType === 'plugin' ? (owner?.pluginName ?? 'plugin') : ownerType
-                    return { name, owner: ownerName, ownerType }
-                })
+                .map((name) => ({ name, ...serviceOwnerOf(registry, name) }))
 
             /** "这个插件有什么 service" — grouped by provider. */
             const byPlugin: Record<string, string[]> = {}
@@ -2789,10 +3181,14 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
 
             const ownerFilter = typeof args?.owner === 'string' && args.owner.trim() ? args.owner.trim() : undefined
             const needle = typeof args?.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined
-            const filtered = entries.filter((entry) => {
-                if (ownerFilter && entry.owner !== ownerFilter) return false
-                if (needle && !entry.name.toLowerCase().includes(needle)) return false
-                return true
+            const filtered = entries.flatMap((entry) => {
+                if (ownerFilter && entry.owner !== ownerFilter && entry.ownerKey !== ownerFilter) return []
+                if (!needle || entry.name.toLowerCase().includes(needle)) return [entry]
+                // Not in the name: an intent like "upload" may still name a method.
+                const matchedMembers = describeServiceShape(all[entry.name])
+                    .members.map((member) => member.name)
+                    .filter((member) => member.toLowerCase().includes(needle))
+                return matchedMembers.length > 0 ? [{ ...entry, matchedMembers }] : []
             })
 
             return {
@@ -2809,8 +3205,126 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
                 hint:
                     '服务名必须先在 @kn/common 的 src/core/types.ts 的 Services 接口里声明才能带类型使用（插件工程通过宿主注入的 @kn/common 拿到这些类型）；' +
                     '运行时不校验名字，但 typecheck 与补全依赖它。自己对外提供服务用插件 config 的 services 字段（重名会注册失败，不要试图覆盖别人的）。' +
-                    '只想看某个插件提供了什么，传 owner=<插件名>。',
+                    '只想看某个插件提供了什么，传 owner=<pluginKey 或插件名>。' +
+                    '拿到名字后用 getPluginService({ names }) 看成员与契约，再写调用。',
             }
+        },
+    },
+
+    /**
+     * One call, how to use a service: who provides it, what the live object
+     * exposes, and the contract the host source declares for it.
+     *
+     * A name is not enough to call anything, and the two halves cover different
+     * services. A host service is declared in `Services`, so its types can be
+     * inlined from source; a service another plugin provides is declared in that
+     * plugin, which the host packages do not contain — there the live members are
+     * the only thing the studio can honestly report.
+     */
+    getPluginService: {
+        description:
+            '一次拿全一个/多个已注册 service 的“怎么用”：提供者（owner / ownerKey）、运行中实例的真实成员（members：方法名 + 参数个数、属性、访问器）、' +
+            '宿主契约里的类型表达式与说明（type / doc，来自 @kn/common 的 Services 接口），以及从宿主源码内联的真实 TS 声明（declarations）、可直接照抄的调用式（call）。' +
+            'registered: false 表示契约里声明了但当前宿主没注册（Web 端没有 desktop、提供它的插件没装），代码里必须按可空处理。' +
+            'declared: false 表示这是别的插件提供的服务，宿主包里没有它的类型：按 members 调用，并用 typing 给出的模块扩充骨架在自己工程里补类型。' +
+            '名字先用 listPluginServices({ query }) 找；需要更细的定义时按 readMore 用 readHostApiFile 精读。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                names: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: '服务名数组，1–8 个，如 ["fileService", "spacePageService"]。',
+                },
+            },
+            required: ['names'],
+        },
+        readOnly: true,
+        execute: async (args: { names?: string[] }) => {
+            const names = normalizeServiceNames(args?.names)
+            const registry = requireServiceRegistry(deps)
+            const all = registry.getAll() ?? {}
+            const source = await readServiceSource(deps, names)
+            const services: StudioServiceDetail[] = []
+            const missing: string[] = []
+
+            for (const name of names) {
+                const live = Object.prototype.hasOwnProperty.call(all, name) ? all[name] : undefined
+                const registered = live !== undefined && live !== null
+                const contract = source.contract?.get(name)
+                if (!registered && !contract) {
+                    missing.push(name)
+                    continue
+                }
+
+                const shape = registered ? describeServiceShape(live) : undefined
+                const wanted = typeSymbolsIn(contract?.type)
+                const declarations = wanted
+                    .map((symbol) => source.declarations.get(symbol))
+                    .filter((declaration): declaration is StudioHostApiDeclaration => Boolean(declaration))
+                const skipped = wanted.filter((symbol) => !source.declarations.has(symbol))
+                // Declared nowhere in the host contract: another plugin's service.
+                const foreign = Boolean(source.contract) && !contract
+                const notes = [
+                    ...(registered
+                        ? []
+                        : ['契约里声明了，但当前宿主没有注册（Web 端没有 desktop；提供它的插件没装或没激活）。代码里必须按可空处理。']),
+                    ...(foreign
+                        ? [
+                              '宿主契约（Services 接口）里没有这个名字：它的类型由提供方插件自己声明，宿主包里查不到。' +
+                                  'members 是运行中实例的真实成员；参数与返回值向提供方确认，并在自己工程里按 typing 写模块扩充后再带类型调用。',
+                          ]
+                        : []),
+                    ...(name === 'desktop'
+                        ? ['桌面能力面在 desktop.invoke 与类型化组下面：用 listDesktopCapabilities({ query }) + getDesktopCapability({ names }) 查，不要只看这里的成员名。']
+                        : []),
+                ]
+
+                services.push({
+                    name,
+                    registered,
+                    ...(registered ? serviceOwnerOf(registry, name) : {}),
+                    ...(shape
+                        ? {
+                              kind: shape.kind,
+                              members: shape.members,
+                              ...(shape.truncated ? { membersTruncated: true } : {}),
+                          }
+                        : {}),
+                    ...(source.contract ? { declared: Boolean(contract) } : {}),
+                    ...(contract
+                        ? {
+                              type: contract.type,
+                              optional: contract.optional,
+                              ...(contract.doc ? { doc: contract.doc } : {}),
+                          }
+                        : {}),
+                    ...(declarations.length > 0 ? { declarations } : {}),
+                    ...(skipped.length > 0 ? { declarationsSkipped: skipped } : {}),
+                    call: serviceCallLines(name),
+                    ...(foreign && shape ? { typing: serviceTypingSkeleton(name, shape) } : {}),
+                    ...(declarations[0]
+                        ? {
+                              readMore: `readHostApiFile({ package: '${declarations[0].package}', path: '${declarations[0].path}', symbol: '${declarations[0].symbol}' })`,
+                          }
+                        : contract
+                          ? {
+                                readMore: `readHostApiFile({ package: '${SERVICE_CONTRACT_SOURCE.package}', path: '${SERVICE_CONTRACT_SOURCE.path}', symbol: '${SERVICE_CONTRACT_SOURCE.symbol}' })`,
+                            }
+                          : {}),
+                    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+                })
+            }
+
+            return {
+                requested: names.length,
+                found: services.length,
+                missing,
+                services,
+                ...(missing.length > 0 ? { registeredNames: Object.keys(all).sort() } : {}),
+                ...(source.error ? { sourceError: source.error } : {}),
+                hint: SERVICE_DISCOVERY_HINT,
+            } satisfies StudioServiceDetailResult
         },
     },
 
@@ -2931,6 +3445,114 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
                     '栏位图标：把 importLine 加进 src/index.tsx，再把该面板的 icon 换成 railIcon（或组件里的 jsx）。' +
                     '清单/市场图标：用 generatePluginIcon（生成 assets/icon.svg 并写进 knPluginStudio.icon，上架时自动上传）。' +
                     '同一个插件两张图最好用同一个字形，看起来才是一套。',
+            }
+        },
+    },
+
+    /**
+     * `@kn/ui` discovery. The host hands plugins its whole component library
+     * through `__KN__.ui`, but a model that cannot see the export list falls
+     * back to bare `<button>`s and inline styles. This tool makes the library
+     * visible: real export names from the live namespace, grouped and explained
+     * by the curated catalogue, each with a pasteable import + snippet.
+     */
+    listUiComponents: {
+        description:
+            '查宿主真实提供的 @kn/ui 组件（shadcn 风格：Button/Input/Select/Dialog/Table/toast/cn…），写插件界面前先调它——' +
+            '有对应组件就不要手写 <button>/<input>/<select> 或 inline style。' +
+            '返回按家族分组的组件：一行用途、可粘贴的 import 与最小 JSX、源码位置（props 细节用 readHostApiFile 看那个文件），以及必须遵守的 UI 规则。' +
+            '不传参数拿全部核心组件概览；传 query（如 "下拉 选择"、"dialog"、"toast"）或 family 缩小范围。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                query: {
+                    type: 'string',
+                    description: '可选。按名字/用途搜索（中英文都行），例如 "select"、"确认 弹窗"、"表格"。',
+                },
+                family: {
+                    type: 'string',
+                    description: '可选。只看一个家族：form | layout | overlay | navigation | feedback | data | chart | utility。',
+                },
+                limit: { type: 'number', description: '可选。最多返回多少个条目，默认 24，上限 80。' },
+            },
+        },
+        readOnly: true,
+        execute: async (args: { query?: string; family?: string; limit?: number }) => {
+            const toolkit = deps.getUiToolkit?.()
+            if (!toolkit) {
+                return {
+                    available: false,
+                    count: 0,
+                    components: [],
+                    hint: '这台宿主没有发布 @kn/ui（window.__KN__.ui 为空），插件只能用 Tailwind 类名自己画；不要 import "@kn/ui"。',
+                }
+            }
+
+            const query = typeof args?.query === 'string' ? args.query.trim() : ''
+            const familyIds = new Set(toolkit.families.map((f) => f.id))
+            const family = typeof args?.family === 'string' && familyIds.has(args.family.trim()) ? args.family.trim() : undefined
+            const limit = Math.min(Math.max(Math.floor(args?.limit ?? 24) || 24, 1), 80)
+
+            let exportNames: string[] = []
+            try {
+                exportNames = toolkit.exportNames()
+            } catch {
+                exportNames = []
+            }
+            const exported = exportNames.length > 0 ? new Set(exportNames) : undefined
+
+            const matches = toolkit.search(toolkit.catalog, { query, family })
+            const components = matches.slice(0, limit).map((entry) => {
+                const names = [entry.name, ...(entry.parts ?? [])]
+                return {
+                    name: entry.name,
+                    family: entry.family,
+                    summary: entry.summary,
+                    parts: entry.parts ?? [],
+                    importLine: toolkit.importLine(names),
+                    snippet: entry.snippet,
+                    notes: entry.notes,
+                    at: entry.at,
+                    available: toolkit.availability(entry, exported),
+                    readMore:
+                        entry.declared === false
+                            ? `readHostApiFile({ package: '@kn/ui', path: '${entry.at}' })`
+                            : `readHostApiFile({ package: '@kn/ui', path: '${entry.at}', symbol: '${entry.name}' })`,
+                }
+            })
+
+            // The catalogue is curated, the namespace is not: names the host
+            // exports without a write-up stay findable, by name, on a query.
+            // A family-only call has nothing to match them against.
+            const unfilteredOverview = !query && !family
+            const uncataloguedAll = exported ? toolkit.uncatalogued(toolkit.catalog, exportNames) : []
+            const uncataloguedMatched = query ? toolkit.matchNames(uncataloguedAll, query) : unfilteredOverview ? uncataloguedAll : []
+            const uncatalogued = uncataloguedMatched.slice(0, unfilteredOverview ? 120 : 40)
+
+            return {
+                available: true,
+                count: components.length,
+                totalMatched: matches.length,
+                totalCatalogued: toolkit.catalog.length,
+                totalExported: exportNames.length,
+                query: query || undefined,
+                family,
+                families: toolkit.families,
+                rules: toolkit.rules,
+                components,
+                uncatalogued,
+                uncataloguedTotal: uncataloguedMatched.length,
+                hint:
+                    (components.length === 0
+                        ? uncatalogued.length > 0
+                            ? '目录里没有匹配的条目，但宿主导出了名字相近的 uncatalogued；'
+                            : '没有匹配的条目：换个词（中文/英文都可以），或不传 query 看全部家族；'
+                        : '每条的 importLine 直接粘到文件顶部（用不到的名字删掉），snippet 是最小用法；') +
+                    'props 细节以 readMore 那个文件为准（readHostApiFile），不要凭记忆猜 prop 名。' +
+                    (uncatalogued.length > 0
+                        ? ' uncatalogued 是宿主同样导出、但这里没写说明的名字：先 searchHostApi({ query: <名字>, package: \'@kn/ui\' }) 找到声明再用。' +
+                          (uncataloguedMatched.length > uncatalogued.length ? '（列表已截断，传 query 按名字缩小范围。）' : '')
+                        : ''),
             }
         },
     },

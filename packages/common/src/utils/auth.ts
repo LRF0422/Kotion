@@ -5,7 +5,6 @@
 
 import type { ContextTokenResponse, TokenContextState } from '../api/types'
 import { clearCachedPluginSecrets } from '../services/plugin-secrets'
-import { getBoundServiceRegistry } from '../services/service-resolver'
 
 const ACCESS_TOKEN_KEY = 'knowledge-access-token';
 const REFRESH_TOKEN_KEY = 'knowledge-refresh-token';
@@ -97,9 +96,10 @@ const REMEMBERED_ACCOUNT_KEY = 'knowledge-remembered-account';
  *
  * - auth tokens are cleared
  * - the remembered account name is cleared
- * - remembered credentials on the desktop app are cleared through the core
- *   service the desktop bridge is registered under (keyed by name so @kn/common
- *   does not need to import the desktop bridge itself)
+ * - remembered credentials on the desktop app are cleared by the cleanup the
+ *   app shell registered through `onSignOut` (the `credentials.*` channels are
+ *   host-internal and not reachable from @kn/common, see
+ *   packages/core/src/auth/saved-credentials.ts)
  *
  * The caller remains responsible for revoking the server-side session /
  * refresh token, and for navigating to the login page.
@@ -113,17 +113,28 @@ export async function signOut(): Promise<void> {
             // Storage can be unavailable in privacy-restricted browser contexts.
         }
     }
-    try {
-        const registry = getBoundServiceRegistry();
-        const desktop = registry?.get('desktop' as never) as
-            | { has(capability: string): boolean; invoke(capability: string): Promise<unknown> }
-            | undefined;
-        if (desktop?.has('credentials.clear')) {
-            await desktop.invoke('credentials.clear');
+    for (const cleanup of [...signOutCleanups]) {
+        try {
+            await cleanup();
+        } catch {
+            // Signing out locally must succeed even when one cleanup fails.
         }
-    } catch {
-        // Signing out locally must succeed even when the desktop bridge is gone.
     }
+}
+
+const signOutCleanups = new Set<() => void | Promise<void>>();
+
+/**
+ * Register work that `signOut()` must run after the tokens are gone (the app
+ * shell uses it to forget the desktop-remembered password). Returns the
+ * unregister function. Cleanups run in registration order; a failure in one
+ * is swallowed so it cannot keep the user signed in.
+ */
+export function onSignOut(cleanup: () => void | Promise<void>): () => void {
+    signOutCleanups.add(cleanup);
+    return () => {
+        signOutCleanups.delete(cleanup);
+    };
 }
 
 export function subscribeToContextChanges(listener: (contextId?: string) => void): () => void {

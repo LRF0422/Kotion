@@ -463,10 +463,14 @@ export const ${exportName} = new DevPlugin({
 })
 `
         files['src/DevPanel.tsx'] = `import React, { useState } from 'react'
+import { Button } from '@kn/ui'
 
 /**
  * Contributed dock panel. Rendered by the host, so it must not import its own
  * React — the host's copy is injected at bundle time.
+ *
+ * UI comes from the host's component library (\`@kn/ui\`): use its Button /
+ * Input / Select / Dialog … instead of hand-written native controls.
  */
 export const DevPanel: React.FC = () => {
     const [count, setCount] = useState(0)
@@ -476,12 +480,14 @@ export const DevPanel: React.FC = () => {
             <p className="text-muted-foreground">
                 这是 ${pluginKey} 贡献的侧边面板。编辑 src/DevPanel.tsx 保存后会自动热更。
             </p>
-            <button
-                className="rounded-md border px-3 py-1.5 hover:bg-accent"
+            <Button
+                size="sm"
+                variant="outline"
+                className="self-start"
                 onClick={() => setCount((value) => value + 1)}
             >
                 clicked {count}
-            </button>
+            </Button>
         </div>
     )
 }
@@ -517,18 +523,25 @@ export const ${exportName} = new PagePlugin({
 `
         files['src/CanvasPage.tsx'] = `import React from 'react'
 import type { PageRendererProps } from '@kn/common'
+import { Badge } from '@kn/ui'
 
 /**
  * Whole-page renderer: the host mounts it for every page of this plugin's page
  * type, in the editing view and in the read-only shared view.
+ *
+ * UI comes from the host's component library (\`@kn/ui\`): use its Button /
+ * Card / Table / Dialog … instead of hand-written native controls.
  */
 export const CanvasPage: React.FC<PageRendererProps> = ({ page, pageId, spaceId, active, readOnly, mode }) => (
     <div className="flex h-full flex-col gap-3 overflow-auto p-6 text-sm">
         <h1 className="text-lg font-semibold">{page?.title || 'Untitled'}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">{mode}</Badge>
+            {readOnly ? <Badge variant="outline">read-only</Badge> : null}
+            {active ? <Badge variant="outline">active</Badge> : null}
+        </div>
         <p className="text-muted-foreground">
-            space: {spaceId} · page: {pageId} · mode: {mode}
-            {readOnly ? ' · read-only' : ''}
-            {active ? ' · active' : ''}
+            space: {spaceId} · page: {pageId}
         </p>
         <p className="text-muted-foreground">编辑 src/CanvasPage.tsx 保存后会自动热更。</p>
     </div>
@@ -646,6 +659,7 @@ export const ${exportName} = new MyPlugin({
 - 清单：\`package.json\` 的 \`knPluginStudio\` 字段（pluginKey / entry / displayName / template）
 - 入口：\`src/index.tsx\`，导出一个 \`KPlugin\` 实例
 - 依赖 \`react\`、\`@kn/common\`、\`@kn/ui\` 等由宿主提供，不要打包进产物
+- 界面用 \`@kn/ui\` 的组件（Button / Input / Select / Dialog / Table / toast …）和 Tailwind 语义色类，不要手写原生控件或 inline style
 - 构建产物是标准插件 UMD 包，可直接上架插件市场
 
 下一步：${nextStep}

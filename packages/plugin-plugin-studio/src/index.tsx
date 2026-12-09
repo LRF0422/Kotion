@@ -39,13 +39,16 @@ import {
 } from '@kn/common'
 import { Wrench } from '@kn/icon'
 import * as KN_ICONS from '@kn/icon'
+import * as KN_UI from '@kn/ui'
 import { StudioPage } from './StudioPage'
 import {
     createStudioTools,
     type StudioDesktopCatalog,
     type StudioDesktopCatalogEntry,
+    type StudioUiToolkit,
 } from './studio-tools'
 import * as iconArt from './icons/icon-art'
+import * as uiCatalog from './ui/ui-catalog'
 import { STUDIO_ARTIFACT_MAPPERS, backgroundArtifactForTool } from './artifacts/surface'
 import { STUDIO_ARTIFACT_RENDERERS, STUDIO_TOOL_RENDERERS } from './artifacts'
 import { pluginAuthoringSkill } from './skills/plugin-authoring'
@@ -73,6 +76,31 @@ const iconToolkit = {
     readDeclaredIcon: iconArt.readDeclaredIcon,
     iconMimeType: iconArt.iconMimeType,
     isUploadableIcon: iconArt.isUploadableIcon,
+}
+
+/**
+ * The `@kn/ui` toolkit: the curated catalogue from `./ui/ui-catalog`, checked
+ * against the host's real `@kn/ui` namespace. Same reasoning as the icons — the
+ * namespace is a host module, so the export list is the running host's, and an
+ * entry the catalogue describes but this host does not ship is reported as such
+ * instead of being recommended.
+ */
+const uiToolkit: StudioUiToolkit = {
+    exportNames: () => Object.keys(KN_UI),
+    families: uiCatalog.UI_FAMILIES,
+    rules: uiCatalog.UI_RULES,
+    catalog: uiCatalog.UI_CATALOG,
+    search: (catalog, options) =>
+        uiCatalog.searchUiCatalog(catalog as readonly uiCatalog.UiCatalogEntry[], {
+            query: options.query,
+            family: options.family as uiCatalog.UiFamily | undefined,
+        }),
+    availability: (entry, exportNames) =>
+        uiCatalog.entryAvailability(entry as uiCatalog.UiCatalogEntry, exportNames),
+    uncatalogued: (catalog, exportNames) =>
+        uiCatalog.uncataloguedUiExports(catalog as readonly uiCatalog.UiCatalogEntry[], exportNames),
+    matchNames: uiCatalog.matchUiExportNames,
+    importLine: uiCatalog.uiImportLine,
 }
 
 /**
@@ -187,6 +215,7 @@ const studioTools = createStudioTools({
     },
     /** Icon art + the host's icon namespace; see `./icons/icon-art`. */
     getIconToolkit: () => iconToolkit,
+    getUiToolkit: () => uiToolkit,
     /**
      * A finished build becomes the conversation's working target, so the side
      * pane shows the artifact the agent just produced. `openAgentArtifact` is

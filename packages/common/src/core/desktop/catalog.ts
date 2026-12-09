@@ -53,7 +53,6 @@ export type DesktopCapabilityGroup =
     | 'notification'
     | 'background'
     | 'task'
-    | 'credentials'
     | 'ssh'
     | 'dev'
 
@@ -97,7 +96,7 @@ export const DESKTOP_CAPABILITY_GUARDS: Record<DesktopCapabilityGuard, string> =
     'user-interaction':
         '会弹原生 UI 或需要用户操作（对话框、截屏遮罩、系统浏览器），可能被取消，返回可以是“没有结果”。',
     sensitive:
-        '返回敏感明文（如 storage.secretGet / credentials.load）。只在你确实需要时读，不要顺手读、不要落日志。',
+        '返回敏感明文（如 storage.secretGet）。只在你确实需要时读，不要顺手读、不要落日志。',
     destructive: '不可逆操作（删除文件/远端文件/整个工程）。执行前先向用户确认。',
     developer: '面向开发台的工具能力（dev.*），只有插件开发台这类工具插件需要；普通插件不要调用。',
 }
@@ -267,13 +266,6 @@ export const DESKTOP_CAPABILITY_GROUPS: readonly DesktopCapabilityGroupMeta[] = 
         summary:
             '插件长任务的通用状态：进度、增量日志（seq 游标）、取消与跨刷新保留；宿主不解释任务内容。',
         typesAt: `${DESKTOP}/tasks.ts`,
-    },
-    {
-        id: 'credentials',
-        title: '记住登录凭证',
-        summary: '宿主自己“记住登录”的凭证（safeStorage 加密）。宿主登录态专用，插件不应读取。',
-        guards: ['keychain'],
-        typesAt: `${DESKTOP}/credentials.ts`,
     },
     {
         id: 'ssh',
@@ -804,36 +796,6 @@ export const DESKTOP_CAPABILITY_CATALOG = [
         access: { via: 'bridge', bridge: 'task', method: 'cancel' },
         notes:
             '取消是协作式的：宿主不会杀渲染进程里的工作。runLongTask 会把 cancel-request 映射成 AbortSignal。',
-    },
-
-    /* ---- credentials --------------------------------------------- */
-    {
-        name: 'credentials.available',
-        group: 'credentials',
-        summary: '本机是否能加密保存登录凭证（宿主登录页用它决定是否显示“记住密码”）。',
-        access: DEV,
-        notes: '宿主登录态专用。插件要存凭据请用 storage.secret*，不要读这里。',
-    },
-    {
-        name: 'credentials.load',
-        group: 'credentials',
-        summary: '读取宿主“记住登录”的账号/密码（明文）。',
-        access: DEV,
-        guards: ['sensitive'],
-        notes: '这是宿主自己的登录凭证，插件不应顺手读取（可信代码模型下没有强制隔离，靠自觉）。',
-    },
-    {
-        name: 'credentials.save',
-        group: 'credentials',
-        summary: '保存宿主“记住登录”的凭证（safeStorage 加密落盘）。',
-        access: DEV,
-        guards: ['sensitive'],
-    },
-    {
-        name: 'credentials.clear',
-        group: 'credentials',
-        summary: '清除宿主保存的登录凭证。',
-        access: DEV,
     },
 
     /* ---- ssh ----------------------------------------------------- */

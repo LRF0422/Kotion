@@ -13,14 +13,20 @@ import type { ConfirmRequestPayload } from '../../shared/confirm'
  *
  * The main process scopes both the payload (`dialog.confirm.context`) and the
  * answer (`dialog.confirmResult`) to this window's webContents, so renderer
- * plugins cannot read or answer a prompt on the user's behalf.
+ * plugins cannot read or answer a prompt on the user's behalf. The channels are
+ * host-internal (not in the plugin capability list): this page reaches them
+ * through the once-only `claimHost()` handle, which it takes at module load.
  */
 
 type DesktopBridge = {
     invoke(capability: string, params?: unknown): Promise<unknown>
 }
 
-const bridge = (window as unknown as { knDesktop?: DesktopBridge }).knDesktop
+type DesktopHostBridge = {
+    claimHost?: () => DesktopBridge | undefined
+}
+
+const bridge = (window as unknown as { knDesktop?: DesktopHostBridge }).knDesktop?.claimHost?.()
 const isZh = (): boolean =>
     (localStorage.getItem('language') || navigator.language || '').toLowerCase().startsWith('zh')
 

@@ -77,11 +77,6 @@ export type DesktopCapability =
     | 'task.remove'
     | 'task.finish'
     | 'task.cancel'
-    // ---- remembered login credentials (OS keychain via safeStorage) --------
-    | 'credentials.available'
-    | 'credentials.load'
-    | 'credentials.save'
-    | 'credentials.clear'
     // ---- plugin development (plugin-studio) --------------------------------
     | 'dev.start'
     | 'dev.stop'
