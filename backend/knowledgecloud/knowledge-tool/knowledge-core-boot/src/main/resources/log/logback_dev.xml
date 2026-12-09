@@ -29,10 +29,18 @@
             <charset>utf8</charset>
         </encoder>
     </appender>
+    <!-- 控制台走异步：ConsoleAppender 是同步加锁写 stdout，IDE 终端 / 管道不再读时，
+         所有打日志的请求线程会一起卡住。neverBlock 下队列满了丢日志，不阻塞业务线程。 -->
+    <appender name="ASYNC_STDOUT" class="ch.qos.logback.classic.AsyncAppender">
+        <queueSize>2048</queueSize>
+        <discardingThreshold>0</discardingThreshold>
+        <neverBlock>true</neverBlock>
+        <appender-ref ref="STDOUT" />
+    </appender>
 
     <!-- 日志输出级别 -->
     <root level="INFO">
-        <appender-ref ref="STDOUT" />
+        <appender-ref ref="ASYNC_STDOUT" />
     </root>
 
     <logger name="net.sf.ehcache" level="INFO"/>

@@ -40,6 +40,13 @@ import java.util.concurrent.TimeUnit;
 public class RequestLogAspect {
 
 	/**
+	 * 单条日志里参数 / 返回值 JSON 的字符上限。agent 的建 run、checkpoint、events
+	 * 请求体可达数百 KB，整段同步写控制台时，一旦终端不再读 stdout，请求线程会卡在
+	 * 进入控制器之前。
+	 */
+	private static final int MAX_LOG_JSON_CHARS = 4000;
+
+	/**
 	 * AOP 环切 控制器 R 返回值
 	 *
 	 * @param point JoinPoint
@@ -120,7 +127,7 @@ public class RequestLogAspect {
 			beforeReqLog.append("\n");
 		} else {
 			beforeReqLog.append(" Parameters: {}\n");
-			beforeReqArgs.add(JsonUtil.toJson(paraMap));
+			beforeReqArgs.add(abbreviate(JsonUtil.toJson(paraMap)));
 		}
 		// 打印请求头
 		Enumeration<String> headers = request.getHeaderNames();
@@ -144,7 +151,7 @@ public class RequestLogAspect {
 			Object result = point.proceed();
 			// Signed upload targets are bearer credentials and must never enter logs.
 			afterReqLog.append("===Result===  {}\n");
-			afterReqArgs.add(isSensitiveUploadResponse(requestURI) ? "[REDACTED]" : JsonUtil.toJson(result));
+			afterReqArgs.add(isSensitiveUploadResponse(requestURI) ? "[REDACTED]" : abbreviate(JsonUtil.toJson(result)));
 			return result;
 		} finally {
 			long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
@@ -155,6 +162,13 @@ public class RequestLogAspect {
 			afterReqLog.append("================  Response End   ================\n");
 			log.info(afterReqLog.toString(), afterReqArgs.toArray());
 		}
+	}
+
+	private static String abbreviate(String json) {
+		if (json == null || json.length() <= MAX_LOG_JSON_CHARS) {
+			return json;
+		}
+		return json.substring(0, MAX_LOG_JSON_CHARS) + "...[truncated, " + json.length() + " chars total]";
 	}
 
 	private static boolean isSensitiveHeader(String headerName) {
