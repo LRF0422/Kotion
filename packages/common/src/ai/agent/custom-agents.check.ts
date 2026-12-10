@@ -4,6 +4,7 @@
 
 import { strict as assert } from 'node:assert'
 import {
+    buildCapabilityGapNote,
     buildCustomAgentNote,
     customAgentAllowedToolNames,
     customAgentCapabilities,
@@ -226,6 +227,47 @@ function checkAllowedToolNamesIncludeSkillTools(): void {
     assert.deepEqual([...allowed].sort(), ['load_skill', 'readChunk', 'searchInDocument', 'write'])
 }
 
+/**
+ * A plugin that has not registered yet must not turn a configured agent into a
+ * dead one: the discovery bridge stays available, so `load_skill` can deliver
+ * the skill the moment it lands (its source reads the live catalog).
+ */
+function checkUnresolvedConfiguredSkillKeepsDiscovery(): void {
+    const catalog: AgentCapabilityCatalog = {
+        skills: [],
+        tools: [tool('write'), tool('load_skill')],
+        version: 'empty',
+    }
+    const filtered = filterCatalogForCustomAgent(catalog, agentWith({
+        mode: 'custom',
+        skills: ['plugin-authoring'],
+        tools: [],
+    }))
+    assert.deepEqual(filtered.tools.map(item => item.function.name), ['load_skill'],
+        'the discovery bridge must survive a temporarily missing skill')
+    assert.deepEqual(filtered.skills, [])
+}
+
+function checkCapabilityGapNote(): void {
+    const catalog = fixtureCatalog()
+    // Nothing missing → no note.
+    assert.equal(buildCapabilityGapNote(catalog, null), undefined)
+    assert.equal(buildCapabilityGapNote(catalog, agentWith(undefined)), undefined)
+    assert.equal(buildCapabilityGapNote(catalog, agentWith({
+        mode: 'custom', skills: ['doc-review'], tools: ['write'],
+    })), undefined)
+
+    const note = buildCapabilityGapNote(catalog, agentWith({
+        mode: 'custom',
+        skills: ['doc-review', 'plugin-authoring'],
+        tools: ['write', 'readPluginProjectFile'],
+    }))!
+    assert.ok(note.includes('plugin-authoring'), note)
+    assert.ok(note.includes('readPluginProjectFile'), note)
+    assert.ok(!note.includes('- 技能：doc-review'), 'available capabilities are not "missing"')
+    assert.ok(note.includes('不要假装调用过'), 'the model must not fake the work')
+}
+
 function checkUnavailableCapabilities(): void {
     const catalog = fixtureCatalog()
     const missing = unavailableCapabilityNames(catalog, {
@@ -284,6 +326,8 @@ function main(): void {
     checkFilterKeepsConfiguredSkillsAndTheirTools()
     checkFilterDropsDiscoveredButUnconfiguredSkills()
     checkAllowedToolNamesIncludeSkillTools()
+    checkUnresolvedConfiguredSkillKeepsDiscovery()
+    checkCapabilityGapNote()
     checkUnavailableCapabilities()
     checkResolveCapabilitiesOnSave()
     console.log('custom-agents checks passed')

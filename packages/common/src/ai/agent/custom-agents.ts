@@ -300,9 +300,46 @@ export function customAgentAllowedToolNames(
         for (const name of skillOwnedToolNames(skill)) allowed.add(name)
     }
     // Enabling a skill without its discovery tool would advertise a capability
-    // whose instructions the run can never load.
-    if (skills.length > 0) allowed.add(SKILL_DISCOVERY_TOOL_NAME)
+    // whose instructions the run can never load. `skills` holds the ones that
+    // RESOLVED in the live catalog; a configured skill whose plugin has not
+    // registered yet (startup race, plugin about to be re-enabled) must keep the
+    // channel open too — `load_skill` reads the live source, so it succeeds the
+    // moment the skill lands instead of the run being permanently tool-less.
+    if (skills.length > 0 || caps.skills.length > 0) allowed.add(SKILL_DISCOVERY_TOOL_NAME)
     return allowed
+}
+
+/**
+ * A per-turn note for a custom agent whose configured capabilities are missing
+ * from the live catalog.
+ *
+ * <p>Without it the model only sees a smaller tool list and invents an
+ * explanation ("本轮工具不可用，请切到别的会话") — the user cannot tell whether
+ * their configuration is broken, a plugin is disabled, or the app is still
+ * loading. Naming the missing capability (and the likely cause) lets the model
+ * ask for the right fix instead of guessing, and leaves a trace in the
+ * transcript when a plugin silently failed to load.
+ */
+export function buildCapabilityGapNote(
+    catalog: Pick<AgentCapabilityCatalog, 'skills' | 'tools'>,
+    agent: CustomAgent | null | undefined,
+): string | undefined {
+    const caps = customAgentCapabilities(agent)
+    if (!caps) return undefined
+    const missing = unavailableCapabilityNames(catalog, caps)
+    if (missing.skills.length === 0 && missing.tools.length === 0) return undefined
+    const lines = [
+        '【配置的能力当前不可用】',
+        '这个自定义 Agent 只被允许使用用户勾选过的技能与工具，但下面这些在当前环境里找不到：',
+    ]
+    if (missing.skills.length > 0) lines.push(`- 技能：${missing.skills.join('、')}`)
+    if (missing.tools.length > 0) lines.push(`- 工具：${missing.tools.join('、')}`)
+    lines.push(
+        '可能的原因：对应插件还没加载完、被禁用，或更新后改了名字。',
+        '需要这些能力时，如实告诉用户缺的是哪一个、让他检查或重新打开对应插件后重试；'
+            + '不要假装调用过，也不要用别的工具猜结果。',
+    )
+    return lines.join('\n')
 }
 
 /**

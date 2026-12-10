@@ -201,6 +201,7 @@ export {
     resolveCustomAgentCapabilities,
     findCustomAgent,
     buildCustomAgentNote,
+    buildCapabilityGapNote,
     readCustomAgentsConfig,
     upsertCustomAgent,
     removeCustomAgent,

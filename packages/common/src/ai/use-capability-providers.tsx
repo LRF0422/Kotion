@@ -301,16 +301,30 @@ export function useCapabilityProviders(
      * editor at CALL time (see `plugin-agent/live-editor`), so an editor swap
      * neither drops them from the provider nor leaves them bound to a dead
      * instance.
+     *
+     * `null` means "the resolution could not be trusted" (no manager yet, or it
+     * threw) — NOT "no plugin contributes tools". The caller must keep the
+     * previous set: an empty array here is authoritative and drops everything,
+     * which is exactly how a transient startup failure used to make every plugin
+     * tool vanish for the rest of the session.
      */
-    const collectPluginToolsByPlugin = useCallback((targetEditor: Editor | null): ResolvedPluginToolGroup[] => {
-        if (!pluginManager) return []
-        try {
-            return (pluginManager.resolvePluginToolGroups?.(targetEditor) as ResolvedPluginToolGroup[]) || []
-        } catch (error) {
-            console.warn('[Agent] Plugin tool resolution failed:', error)
-            return []
-        }
-    }, [pluginManager])
+    const collectPluginToolsByPlugin = useCallback(
+        (targetEditor: Editor | null): ResolvedPluginToolGroup[] | null => {
+            if (!pluginManager?.resolvePluginToolGroups) return null
+            try {
+                return (pluginManager.resolvePluginToolGroups(targetEditor) as ResolvedPluginToolGroup[]) || []
+            } catch (error) {
+                console.error('[Agent] Plugin tool resolution failed; keeping the previous tool set:', error)
+                return null
+            }
+        }, [pluginManager])
+
+    // A failed resolution is retried once shortly after: at startup a plugin's
+    // services/contributions can settle a moment after the first pass, and a
+    // chat with no document never rebinds again on its own.
+    const pluginToolRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const pluginToolRetryAttemptsRef = useRef(0)
+    const rebindRef = useRef<(editor: Editor | null) => ToolsRecord>(() => ({}))
 
     /**
      * Rebind built-in + plugin tools to `nextEditor`, synchronously, and return
@@ -327,6 +341,23 @@ export function useCapabilityProviders(
         perEditorToolsRef.current = new WeakMap()
 
         const groups = collectPluginToolsByPlugin(target)
+        if (groups === null) {
+            // Do NOT call syncPluginTools with an empty array: that would delete
+            // every plugin tool and its metadata, and with them the agent's
+            // access to that plugin for the whole session.
+            if (pluginToolRetryRef.current === null
+                && pluginToolRetryAttemptsRef.current < 2) {
+                pluginToolRetryAttemptsRef.current += 1
+                pluginToolRetryRef.current = setTimeout(() => {
+                    pluginToolRetryRef.current = null
+                    // Retry against the LIVE editor: the page may have changed
+                    // while the timer ran.
+                    rebindRef.current(editorRef.current)
+                }, 400)
+            }
+            return toolProvider.getAllTools()
+        }
+        pluginToolRetryAttemptsRef.current = 0
         for (const group of groups) {
             const count = Object.keys(group.tools).length
             if (count > 0) {
@@ -338,7 +369,13 @@ export function useCapabilityProviders(
         // no-longer-resolvable plugin stopped contributing.
         toolProvider.syncPluginTools(groups)
         return toolProvider.getAllTools()
-    }, [toolProvider, pluginManager, syncPluginSkillCatalog, collectPluginToolsByPlugin, resolveBoundEditor])
+    }, [toolProvider, syncPluginSkillCatalog, collectPluginToolsByPlugin, resolveBoundEditor])
+    rebindRef.current = rebindEditor
+
+    useEffect(() => () => {
+        if (pluginToolRetryRef.current) clearTimeout(pluginToolRetryRef.current)
+        pluginToolRetryRef.current = null
+    }, [])
 
     /**
      * Build (or reuse) the tool record bound to an arbitrary editor: the same
@@ -352,7 +389,9 @@ export function useCapabilityProviders(
         if (cached) return cached
 
         const record = toolProvider.buildToolsFor(targetEditor)
-        for (const group of collectPluginToolsByPlugin(targetEditor)) {
+        // null = resolution failed: fall back to the built-ins for this editor
+        // instead of caching a permanently tool-less record for it.
+        for (const group of collectPluginToolsByPlugin(targetEditor) ?? []) {
             Object.assign(record, group.tools)
         }
         perEditorToolsRef.current.set(targetEditor, record)
@@ -405,9 +444,34 @@ export function useCapabilityProviders(
     // `useSyncExternalStore` also closes the render→effect window, so a build
     // that lands while this hook is mounting cannot be missed.
     const registryVersion = useRegistryVersion(pluginManager)
+
+    /**
+     * Services can be registered AFTER the first plugin-tool resolution (a
+     * plugin activating, a hot reload). A tool factory that captured
+     * `resolveOptionalService(...)` at creation time then holds `undefined` for
+     * the rest of the session — the tool is listed but cannot work. The registry
+     * has no version, so count its notifications; a burst (plugin boot registers
+     * several services) is coalesced into one rebind.
+     */
+    const [serviceEpoch, setServiceEpoch] = useState(0)
+    useEffect(() => {
+        const registry = pluginManager?.serviceRegistry
+        if (!registry?.subscribe) return
+        let scheduled = false
+        return registry.subscribe(() => {
+            if (scheduled) return
+            scheduled = true
+            Promise.resolve().then(() => {
+                scheduled = false
+                handleReload()
+                setServiceEpoch(epoch => epoch + 1)
+            })
+        })
+    }, [pluginManager, handleReload])
+
     useEffect(() => {
         rebindEditor(editorRef.current)
-    }, [rebindEditor, registryVersion])
+    }, [rebindEditor, registryVersion, serviceEpoch])
 
     // Initialize skill registry and load installed skills.
     useEffect(() => {

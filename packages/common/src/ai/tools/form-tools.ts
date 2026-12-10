@@ -278,6 +278,10 @@ export const createFormTools = (_editor?: unknown, _onUserChoiceRequest?: unknow
             required: ['title', 'fields'],
         },
         readOnly: true,
+        // Waits for the user to fill the form: the executor must not kill it at
+        // its generic deadline. The tool's own timeoutMs (default 5 min) is the
+        // only budget, and even that is not a failure.
+        waitsForUser: true,
         execute: async (
             args: {
                 title?: string
@@ -397,6 +401,9 @@ export const createFormTools = (_editor?: unknown, _onUserChoiceRequest?: unknow
             },
         },
         readOnly: true,
+        // `wait: true` (the default) parks on the user, exactly like the form
+        // creation call; `wait: false` returns immediately and is unaffected.
+        waitsForUser: true,
         execute: async (
             args: { formId?: string; wait?: boolean; timeoutMs?: number },
             _callId?: string,

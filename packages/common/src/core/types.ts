@@ -7,6 +7,7 @@ import type { PluginMarketplaceService } from "./plugin-marketplace";
 import type { RuntimeMenuService } from "./runtime-menu";
 import type { PinnedPagesService } from "./pinned-pages";
 import type { StorageService } from "../storage/types";
+import type { AgentRuntimeService } from "../ai/plugin-agent/runtime";
 
 export type KeysWithTypeOf<T, Type> = { [P in keyof T]: T[P] extends Type ? P : never }[keyof T];
 export type ValuesOf<T> = T[keyof T];
@@ -208,6 +209,55 @@ export interface FileDownloadOptions {
 }
 
 /**
+ * Office renderer used for an inline preview.
+ *
+ * Kept intentionally coarse: callers only need to know which renderer to ask
+ * for, not which library backs it.
+ */
+export type OfficePreviewKind = 'word' | 'excel' | 'ppt';
+
+/**
+ * Where an Office preview should read its bytes from.
+ *
+ * `fileId` is preferred because it goes through the authenticated file-center
+ * download API. `blob` lets a caller preview bytes it already holds, and `url`
+ * covers records without a file-center id (for example an OSS object key that
+ * was expanded into a signed URL).
+ */
+export interface OfficePreviewSource {
+    /** File-center record id. */
+    fileId?: string;
+    /** Already-loaded document bytes. */
+    blob?: Blob;
+    /** Absolute or same-origin URL to fetch when no id/blob is available. */
+    url?: string;
+}
+
+/** Options accepted by `FileService.renderOfficePreview`. */
+export interface OfficePreviewOptions {
+    /** Original file name; used to infer the renderer when `kind` is omitted. */
+    fileName: string;
+    /** Explicit renderer, bypassing file-name inference. */
+    kind?: OfficePreviewKind;
+    /** Target width in CSS pixels; defaults to the container width. */
+    width?: number;
+    /** Viewport height in CSS pixels (PowerPoint `slide` mode only). */
+    height?: number;
+    /** PowerPoint display mode; `list` stacks all slides vertically. */
+    mode?: 'list' | 'slide';
+}
+
+/** Handle returned after an Office preview has been rendered. */
+export interface OfficePreviewHandle {
+    /** Renderer that was actually used. */
+    kind: OfficePreviewKind;
+    /** True when the document was too large and only a prefix was rendered. */
+    truncated?: boolean;
+    /** Remove the rendered DOM and release renderer resources. */
+    destroy: () => void;
+}
+
+/**
  * FileService interface - centralized file operations for the entire application
  * All plugins must use this interface for file operations instead of direct API calls
  */
@@ -244,6 +294,20 @@ export interface FileService {
         repositoryKey?: string,
         options?: Omit<UploadOptions, 'mimeTypes' | 'multiple'>,
     ) => Promise<any>;
+    /**
+     * Render a Word / Excel / PowerPoint record into `container` with a
+     * client-side renderer.
+     *
+     * The service owns byte fetching (authenticated file-center download),
+     * renderer selection, scaling and cleanup; the caller only owns the host
+     * element and shows loading/error chrome. Resolves after the first paint
+     * so callers can hide their spinner.
+     */
+    renderOfficePreview?: (
+        source: OfficePreviewSource,
+        container: HTMLElement,
+        options: OfficePreviewOptions,
+    ) => Promise<OfficePreviewHandle>;
 }
 
 /**
@@ -343,6 +407,12 @@ export interface Services {
      * which binds their own `plugin.<key>` namespace.
      */
     storage?: StorageService;
+    /**
+     * Host-owned Agent runtime. Plugins call `forPlugin(pluginKey)` to get a
+     * scoped facade for runs / direct capability invocation. Registered by the
+     * host on every platform that can execute a client-hosted run.
+     */
+    agentRuntime?: AgentRuntimeService;
     /**
      * Rail entries that may appear and disappear while the app runs (pages the
      * user pinned, session shortcuts). Merged next to the plugin menus by the

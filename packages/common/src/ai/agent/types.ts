@@ -156,6 +156,11 @@ export interface CreateRunInput {
     maxTokens?: number
     /** Pure-text mode: no tools offered to the model at all. */
     noTools?: boolean
+    /**
+     * Step budget for this run. Sent on create; the backend clamps it. Omitted
+     * means the host/agent default.
+     */
+    maxSteps?: number
     spaceId?: string
     pageId?: string
 }

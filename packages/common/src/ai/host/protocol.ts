@@ -238,7 +238,12 @@ export interface AgentEventAppendResult {
 // Inputs (durable intent)
 // ============================================================================
 
-/** A user turn adopted mid-run (the loop folds it in at a safe boundary). */
+/**
+ * A user turn adopted mid-run. The loop folds it in at a safe boundary only
+ * (no assistant `tool_calls` may be left without its tool result), and frames
+ * it with the steering note so the model can judge urgency instead of being
+ * forced to abandon the work in flight (see `engine/steering.ts`).
+ */
 export interface AgentUserMessageInput {
     kind: 'user_message'
     content: string

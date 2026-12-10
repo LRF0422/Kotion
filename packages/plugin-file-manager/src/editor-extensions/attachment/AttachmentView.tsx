@@ -3,7 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useFileService } from "@kn/common";
 import { cn } from "@kn/ui";
 import { useI18n } from "../../i18n/use-i18n";
-import { isPreviewable } from "../../utils/fileUtils";
+import { getOfficePreviewKind, isPreviewable } from "../../utils/fileUtils";
 import { useDownloadFile } from "../../hooks/useDownloadFile";
 import { FilePreviewDialog } from "../component/dialogs";
 import type { FileItem } from "../component/FileContext";
@@ -116,8 +116,12 @@ export const AttachmentView: React.FC<NodeViewProps> = (props) => {
         return fileService.getDownloadUrl(path);
     }, [path, fileService]);
 
-    // Whether the file can be previewed inline (images, video, audio, PDF, text)
-    const canPreview = !!name && !!downloadUrl && isPreviewable(name);
+    // Whether the file can be previewed inline. Office records can be rendered
+    // from their file-center id even when the attachment carries no OSS path;
+    // images/media/PDF/text still need a URL.
+    const canPreview = !!name
+        && isPreviewable(name)
+        && (!!downloadUrl || (!!id && !!getOfficePreviewKind(name)));
 
     // Minimal FileItem for the shared preview dialog
     const previewFile = useMemo<FileItem>(() => ({

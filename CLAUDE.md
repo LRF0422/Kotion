@@ -266,6 +266,23 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 （`common/src/ai/tools/custom-agent-tools.ts`，core 注册）。详见 **[docs/CUSTOM_AGENTS.md](docs/CUSTOM_AGENTS.md)**；
 自测 `pnpm --filter @kn/common check:custom-agents`。
 
+## 插件调用 Agent（P0.1）
+
+插件不再只能"给 Agent 加工具"：宿主注册 `Services.agentRuntime`，插件用
+`usePluginAgentRuntime(pluginKey)`（React）或 `resolvePluginAgentRuntime(pluginKey)`（非 React）拿到
+按插件绑定的门面。
+
+- `capabilities.invoke`：直接执行只读能力，不经过 LLM；
+- `run` / `ask`：发起一次受控的 `host=client` 运行，返回事件流和最终答复；
+- 目录策略：`own` / `own+readonly`（默认）/ 显式工具名；跨插件写入型工具拒绝，页面工具不进入；
+- 写入默认 `approval: 'deny'`（模型收到 `APPROVAL_REQUIRED`）；显式 `approval: 'require'` 才走审批，
+  由右下角全局「插件请求审批」收件箱或 `runtime.approvals` 处理；切换会话不再自动拒绝；
+- 当前仅默认 Agent、无文档目标、不支持 delegate（会明确失败），**不是**安全沙箱。
+
+契约 `packages/common/src/ai/plugin-agent/runtime.ts`，实现
+`packages/core/src/ai/runtime/agent-runtime-service.ts`。详见 **[docs/PLUGIN_AGENT_RUNTIME.md](docs/PLUGIN_AGENT_RUNTIME.md)**；
+自测 `pnpm --filter @kn/common check:plugin-runtime`、`pnpm --filter @kn/core check:agent-runtime-service`。
+
 ## 持久目标（Goals，P0）
 
 目标是一等公民，run 是它的一次尝试：`agent_goal` / `agent_goal_run` / `agent_goal_event`（V50）+
@@ -298,7 +315,7 @@ agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skill
 后端只保留**状态存储** + **无状态 LLM 流式代理** + 出网能力端点（web_search/web_fetch）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
-- 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，73 项自检）
+- 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）
 - 宿主实现：`packages/core/src/ai/host/`（状态与 LLM 传输、`HostedAgentClient`、`ClientRunHost`）
 - 设计与迁移阶段（P0–P5）：**[docs/AGENT_CLIENT_HOSTED.md](docs/AGENT_CLIENT_HOSTED.md)**
 - 自测：`pnpm --filter @kn/common check:agent-host`、`check:agent-runtime`、`check:agent-manager`、

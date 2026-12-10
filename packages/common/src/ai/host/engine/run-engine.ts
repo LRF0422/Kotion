@@ -68,6 +68,7 @@ import {
     type AgentTeamPort,
     type AgentWebPort,
 } from './native-tools'
+import { USER_STEER_NOTE } from './steering'
 
 /** Context handed to the prompt builder; it owns system/skills/context blocks. */
 export interface AgentPromptContext {
@@ -132,6 +133,8 @@ export class AgentRunEngine {
     private inbox: AgentRunInputRecord[] = []
     private abort: AbortController | null = null
     private cancelled = false
+    /** Waiters parked on a cancellable tool call (see `raceCancel`). */
+    private readonly cancelWaiters = new Set<() => void>()
     private leaseLost = false
     private driving = false
     /** Terminal failure this engine wrote, for `RunView.errorCode/errorMessage`. */
@@ -235,8 +238,45 @@ export class AgentRunEngine {
 
     /** Cooperative cancel: stops the model stream and writes a terminal event. */
     async cancel(): Promise<void> {
+        if (this.cancelled) return
         this.cancelled = true
         this.abort?.abort()
+        // Children are part of the work the user stopped. Cancelling only the
+        // parent left delegated agents editing the page under their own run id —
+        // visually exactly "the old task is still running".
+        const children = (this.runState?.delegations ?? []).map(item => item.subRunId)
+        if (children.length > 0) {
+            void this.options.subAgents?.cancel?.(children)
+        }
+        for (const wake of Array.from(this.cancelWaiters)) wake()
+        this.cancelWaiters.clear()
+    }
+
+    /**
+     * Resolve with the promise's value, or as soon as the run is cancelled.
+     * Long-awaited tool calls (`wait_for_children`) park the drive loop where the
+     * loop's own `cancelled` check cannot run; without this the run sat
+     * "cancelling" until the call's own timeout (up to an hour).
+     */
+    private raceCancel<T>(promise: Promise<T>): Promise<{ value: T } | { cancelled: true }> {
+        if (this.cancelled) return Promise.resolve({ cancelled: true })
+        return new Promise((resolve, reject) => {
+            const wake = () => {
+                this.cancelWaiters.delete(wake)
+                resolve({ cancelled: true })
+            }
+            this.cancelWaiters.add(wake)
+            promise.then(
+                value => {
+                    this.cancelWaiters.delete(wake)
+                    resolve({ value })
+                },
+                error => {
+                    this.cancelWaiters.delete(wake)
+                    reject(error)
+                },
+            )
+        })
     }
 
     // ------------------------------------------------------------------
@@ -333,74 +373,107 @@ export class AgentRunEngine {
         if (this.inbox.length === 0) return
         const records = this.inbox
         this.inbox = []
-        let applied = 0
+        const deferred: AgentRunInputRecord[] = []
         for (const record of records) {
             if (record.status === 'consumed') continue
             if (this.runState!.appliedInputIds.includes(record.id)) continue
-            switch (record.input.kind) {
-                case 'tool_results':
-                    this.applyToolResults(record.input.results)
-                    break
-                case 'user_message':
-                    this.applyUserMessage(record.input.content)
-                    break
-                case 'plan_decision': {
-                    const callId = this.runState!.pendingPlanCallId
-                    if (callId) {
-                        this.runState!.messages.push({
-                            role: 'tool',
-                            tool_call_id: callId,
-                            name: 'present_plan',
-                            content: stringifyToolResult(
-                                record.input.approved
-                                    ? { approved: true }
-                                    : { approved: false, feedback: record.input.feedback ?? '' }
-                            ),
-                        })
-                        this.journal!.append({
-                            type: 'tool.completed',
-                            callId,
-                            tool: 'present_plan',
-                            ok: record.input.approved,
-                            result: { approved: record.input.approved },
-                            durationMs: 0,
-                        })
-                        this.recordObservation(
-                            'present_plan',
-                            callId,
-                            record.input.approved,
-                            stringifyToolResult({ approved: record.input.approved }),
-                            this.now(),
-                            { status: record.input.approved ? 'ok' : 'blocked', trust: 'user' }
-                        )
-                    }
-                    this.runState!.planGateOpen = record.input.approved
-                    this.runState!.pendingPlanCallId = undefined
-                    this.runState!.pendingPlan = undefined
-                    this.status = 'RUNNING'
-                    this.runState!.suspendReason = undefined
-                    break
-                }
-                case 'budget_decision':
-                    if (record.input.granted) {
-                        this.runState!.maxSteps += this.envelope!.maxSteps ?? DEFAULT_MAX_STEPS
-                        this.status = 'RUNNING'
-                        this.runState!.suspendReason = undefined
-                    }
-                    break
+            // A user turn may only land where the conversation is whole: after
+            // the tool batch it interrupted. Applying it now would split an
+            // assistant `tool_calls` message from the tool result it is owed
+            // (pending frontend calls, or a plan decision that becomes the
+            // `present_plan` result), which providers reject, and the model
+            // would lose the pairing it reads the result through. It stays
+            // pending and rides the next boundary.
+            if (record.input.kind === 'user_message' && this.owesToolResult()) {
+                deferred.push(record)
+                continue
             }
-            rememberAppliedInput(this.runState!, record.id)
-            applied++
+            this.applyInput(record)
         }
-        if (applied === 0) return
+        // Tool results in this same batch may have made the boundary safe: fold
+        // the steer in now instead of one more model step later.
+        if (deferred.length > 0 && !this.owesToolResult()) {
+            for (const record of deferred) this.applyInput(record)
+            deferred.length = 0
+        }
+        if (deferred.length > 0) this.inbox.unshift(...deferred)
+        const ackable = records
+            .filter(record => !deferred.some(item => item.id === record.id))
+            .map(record => record.id)
+        if (ackable.length === 0) return
         // Ack strictly after the resulting events are durable; a lost ack only
         // replays inputs, and `appliedInputIds` makes that replay a no-op.
         await this.journal!.flush()
         try {
-            await this.options.state.ackInputs(this.envelope!.runId, this.fence!, records.map(r => r.id))
+            await this.options.state.ackInputs(this.envelope!.runId, this.fence!, ackable)
         } catch (error) {
             this.options.onWarning?.('Agent input ack failed; inputs will replay safely', error)
         }
+    }
+
+    /**
+     * Is the conversation still owed a `tool` message for an assistant
+     * `tool_calls` turn? While it is, a `user` turn must wait: providers reject
+     * (and models misread) a user message wedged between the call and its result.
+     */
+    private owesToolResult(): boolean {
+        return this.runState!.pendingToolCalls.length > 0 || this.runState!.pendingPlanCallId !== undefined
+    }
+
+    private applyInput(record: AgentRunInputRecord): void {
+        switch (record.input.kind) {
+            case 'tool_results':
+                this.applyToolResults(record.input.results)
+                break
+            case 'user_message':
+                this.applyUserMessage(record.input.content)
+                break
+            case 'plan_decision': {
+                const callId = this.runState!.pendingPlanCallId
+                if (callId) {
+                    this.runState!.messages.push({
+                        role: 'tool',
+                        tool_call_id: callId,
+                        name: 'present_plan',
+                        content: stringifyToolResult(
+                            record.input.approved
+                                ? { approved: true }
+                                : { approved: false, feedback: record.input.feedback ?? '' }
+                        ),
+                    })
+                    this.journal!.append({
+                        type: 'tool.completed',
+                        callId,
+                        tool: 'present_plan',
+                        ok: record.input.approved,
+                        result: { approved: record.input.approved },
+                        durationMs: 0,
+                    })
+                    this.recordObservation(
+                        'present_plan',
+                        callId,
+                        record.input.approved,
+                        stringifyToolResult({ approved: record.input.approved }),
+                        this.now(),
+                        { status: record.input.approved ? 'ok' : 'blocked', trust: 'user' }
+                    )
+                }
+                this.runState!.planGateOpen = record.input.approved
+                this.runState!.pendingPlanCallId = undefined
+                this.runState!.pendingPlan = undefined
+                this.status = 'RUNNING'
+                this.runState!.suspendReason = undefined
+                break
+            }
+            case 'budget_decision':
+                if (record.input.granted) {
+                    this.runState!.maxSteps += this.envelope!.maxSteps ?? DEFAULT_MAX_STEPS
+                    this.status = 'RUNNING'
+                    this.runState!.suspendReason = undefined
+                }
+                break
+        }
+        rememberAppliedInput(this.runState!, record.id)
     }
 
     private applyToolResults(results: ResumeToolResult[]): void {
@@ -462,6 +535,12 @@ export class AgentRunEngine {
     }
 
     private applyUserMessage(content: string): void {
+        // A turn that arrives mid-run is an interjection, not a new task. Say so
+        // before the words themselves and let the model judge urgency: forcing
+        // the pivot lost in-flight work, while ignoring it would swallow the
+        // user's correction. Engine-authored (`__nudge__`), so the transcript
+        // projector drops this block and keeps the user's own message verbatim.
+        this.runState!.messages.push({ role: 'user', name: '__nudge__', content: USER_STEER_NOTE })
         this.runState!.messages.push({ role: 'user', content })
         this.journal!.append({ type: 'user.message', content, pending: 0 })
     }
@@ -583,6 +662,12 @@ export class AgentRunEngine {
         this.runState!.messages.push(assistant)
 
         for (const call of calls) {
+            // A cancel takes effect at the NEXT tool boundary, not after the
+            // whole batch: stopping used to still run every remaining call of a
+            // multi-call step (several page reads / fetches), which the user
+            // reads as "it kept working after I stopped it". Calls not started
+            // are not journaled, so the transcript has no half-turn for them.
+            if (this.cancelled) break
             const wanted = call.name!
             const resolved = resolveToolName(wanted, toolMap) ?? wanted
             assistant.tool_calls!.push({
@@ -765,6 +850,17 @@ export class AgentRunEngine {
             }
         }
 
+        // A batch interrupted by a cancel before its first call would otherwise leave
+// an assistant turn with `tool_calls: []`, which some providers reject. Keep
+// the text (if any) and drop the empty call list.
+        if (assistant.tool_calls!.length === 0) {
+            if (assistant.content) {
+                delete assistant.tool_calls
+            } else {
+                this.runState!.messages.pop()
+            }
+        }
+
         if (this.pendingCalls().length > 0) {
             await this.parkForTools()
             return 'parked'
@@ -792,6 +888,13 @@ export class AgentRunEngine {
                     pageId: this.envelope!.pageId,
                 }
             )
+            // The stop may have landed while spawn was in flight. A child that
+            // was never announced to the model is still work: cancel it instead
+            // of letting it run as an orphan the parent no longer tracks.
+            if (this.cancelled) {
+                void port.cancel?.([spawned.subRunId])
+                return { ok: false, error: '用户已停止运行，子 agent 已取消' }
+            }
             this.runState!.delegations.push({ callId, subRunId: spawned.subRunId, task })
             this.journal!.append({ type: 'sub.spawned', callId, subRunId: spawned.subRunId, task })
             return {
@@ -825,7 +928,13 @@ export class AgentRunEngine {
             ? Math.max(1, Math.min(3600, args.timeoutSec))
             : DEFAULT_WAIT_FOR_CHILDREN_SEC
         try {
-            const outcomes = await port.wait(watching.map(item => item.subRunId), timeoutSec * 1000)
+            const waited = await this.raceCancel(
+                port.wait(watching.map(item => item.subRunId), timeoutSec * 1000)
+            )
+            if ('cancelled' in waited) {
+                return { ok: false, error: '用户已停止运行，不再等待子 agent' }
+            }
+            const outcomes = waited.value
             const byId = new Map(outcomes.map(item => [item.subRunId, item]))
             const results = watching.map(item => {
                 const outcome = byId.get(item.subRunId)
@@ -921,6 +1030,7 @@ export class AgentRunEngine {
         const code = error instanceof LlmProxyError ? error.code : 'loop_error'
         const message = error instanceof Error ? error.message : String(error)
         this.failureState = { code, message }
+        this.preserveUnappliedSteers()
         this.transition({ type: 'run.failed' })
         // Best effort: the failure itself must be recorded even when the
         // checkpoint is what failed (a wedged/large snapshot used to swallow
@@ -950,12 +1060,44 @@ export class AgentRunEngine {
 
     private async finishCancelled(): Promise<void> {
         if (isTerminalStatus(this.status)) return
+        this.preserveUnappliedSteers()
         this.transition({ type: 'run.cancelled' })
         this.runState!.suspendReason = undefined
         await this.saveCheckpoint()
         this.journal!.append({ type: 'run.cancelled', usage: this.runState!.usage })
         await this.journal!.flush()
         await this.finalize()
+    }
+
+    /**
+     * Keep steers that never reached a safe boundary in the transcript.
+     *
+     * A user turn that arrived while a tool batch was pending is held back
+     * (see `consumeInbox`), because folding it in early would split the batch.
+     * A terminal run — stop or failure — will never reach a safe boundary, so
+     * the utterance would silently disappear from the durable transcript even
+     * though the user watched it being sent. The projector repairs the dangling
+     * tool pairing ahead of these turns, so the sequence it writes stays valid.
+     * The steering note is omitted: no model call follows.
+     */
+    private preserveUnappliedSteers(): void {
+        const stranded: AgentRunInputRecord[] = []
+        for (const record of this.inbox) {
+            if (record.input.kind === 'user_message' && !this.runState!.appliedInputIds.includes(record.id)) {
+                stranded.push(record)
+            }
+        }
+        if (stranded.length === 0) return
+        for (const record of stranded) {
+            if (record.input.kind === 'user_message') {
+                this.runState!.messages.push({ role: 'user', content: record.input.content })
+            }
+            rememberAppliedInput(this.runState!, record.id)
+        }
+        this.inbox = this.inbox.filter(record => !stranded.includes(record))
+        void this.options.state
+            .ackInputs(this.envelope!.runId, this.fence!, stranded.map(record => record.id))
+            .catch(error => this.options.onWarning?.('Agent steer ack failed; input will replay safely', error))
     }
 
     private async saveCheckpoint(): Promise<void> {

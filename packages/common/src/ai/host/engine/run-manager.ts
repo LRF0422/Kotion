@@ -103,6 +103,14 @@ export class AgentRunManager {
         this.subAgents = {
             spawn: (input, parent) => this.spawnSubAgent(input, parent),
             wait: (ids, timeoutMs) => this.waitForSubAgents(ids, timeoutMs),
+            // A cancelled parent cancels its children: on this host they are
+            // separate managed runs (own timer, own LLM calls), so leaving them
+            // alive means the stopped task keeps editing under a child id.
+            cancel: async ids => {
+                for (const id of ids) {
+                    await this.cancel(id).catch(() => undefined)
+                }
+            },
         }
         this.team = options.teamCall
             ? {

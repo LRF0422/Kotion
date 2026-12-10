@@ -2,7 +2,16 @@ import type { FileSelectorOptions, FileService, SelectedFile } from "../core/typ
 import { useService, useOptionalService } from "../hooks/use-service";
 
 /** @deprecated Import these contracts from the @kn/common root. */
-export type { FileAccessUrls, FileService, UploadedFile, UploadOptions } from "../core/types";
+export type {
+    FileAccessUrls,
+    FileService,
+    OfficePreviewHandle,
+    OfficePreviewKind,
+    OfficePreviewOptions,
+    OfficePreviewSource,
+    UploadedFile,
+    UploadOptions,
+} from "../core/types";
 
 /**
  * Host bridge for the in-app file selector.

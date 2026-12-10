@@ -33,6 +33,7 @@ import {
     useTranslation,
     useAgentPane,
     buildCustomAgentNote,
+    buildCapabilityGapNote,
     customAgentCapabilities,
     filterCatalogForCustomAgent,
     useCustomAgents,
@@ -581,6 +582,20 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         () => filterCatalogForCustomAgent(getCatalog(), selectedAgent),
         [getCatalog, selectedAgent],
     )
+    /**
+     * Per-turn context for the selected custom agent: its guidance, plus an
+     * explicit list of configured capabilities the live catalog does not have.
+     * Without the gap note the model just sees a shorter tool list and invents
+     * "本轮工具不可用，切到别的会话" — the user cannot tell that a plugin is
+     * disabled or still loading.
+     */
+    const customAgentContextNote = useMemo(
+        () => [
+            buildCustomAgentNote(selectedAgent),
+            buildCapabilityGapNote(getCatalog(), selectedAgent),
+        ].filter(Boolean).join('\n\n') || undefined,
+        [selectedAgent, getCatalog],
+    )
     const agentCapabilities = useMemo(
         () => customAgentCapabilities(selectedAgent),
         [selectedAgent],
@@ -1102,7 +1117,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     mode: 'execute',
                     temperature: modelParams.temperature,
                     maxTokens: modelParams.maxTokens,
-                    contextNote: buildCustomAgentNote(selectedAgent) || undefined,
+                    contextNote: customAgentContextNote,
                 })
                 .catch(err => setError(classifyError(err)))
         } : undefined,
@@ -1122,7 +1137,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     mode: 'execute',
                     temperature: modelParams.temperature,
                     maxTokens: modelParams.maxTokens,
-                    contextNote: buildCustomAgentNote(selectedAgent) || undefined,
+                    contextNote: customAgentContextNote,
                 })
                 .catch(err => setError(classifyError(err)))
         } : undefined,
@@ -1319,7 +1334,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
             : undefined
         // Per-turn context only: the bound page, and a selected custom agent's
         // guidance (which must not be able to rewrite the backend's prompt).
-        const contextNote = [boundPageNote, buildCustomAgentNote(selectedAgent)]
+        const contextNote = [boundPageNote, customAgentContextNote]
             .filter(Boolean)
             .join('\n\n') || undefined
 

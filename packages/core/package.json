@@ -20,10 +20,12 @@
     "check:memory": "rm -rf .tmp-check/memory && tsc src/components/settings/memory-utils.ts src/components/settings/memory-utils.check.ts --rootDir src --outDir .tmp-check/memory --module commonjs --target ES2020 --lib ES2020,DOM --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check/memory/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/memory/components/settings/memory-utils.check.js",
     "check:download": "rm -rf .tmp-check/download && tsc src/services/file/download-target.check.ts --rootDir src --outDir .tmp-check/download --module commonjs --target ES2020 --lib ES2020,DOM --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check/download/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/download/services/file/download-target.check.js",
     "check:download-flow": "rm -rf .tmp-check/download-flow && tsc -p checks/download-flow/tsconfig.json && node -e \"require('fs').writeFileSync('.tmp-check/download-flow/package.json', JSON.stringify({type: 'commonjs'}))\" && node -r ./checks/download-flow/preload.cjs .tmp-check/download-flow/checks/download-flow/download-flow.check.js",
+    "check:office-preview": "rm -rf .tmp-check/office-preview && tsc src/services/file/office-preview.ts src/services/file/office-preview-excel.ts src/services/file/office-preview.check.ts --rootDir src --outDir .tmp-check/office-preview --module commonjs --target ES2022 --lib ES2022,DOM --jsx react --skipLibCheck --esModuleInterop --noCheck && node -e \"require('fs').writeFileSync('.tmp-check/office-preview/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/office-preview/services/file/office-preview.check.js",
     "check:route-cache": "rm -rf .tmp-check/route-cache && tsc src/routing/route-cache.ts src/routing/route-cache.check.ts --rootDir src/routing --outDir .tmp-check/route-cache --module commonjs --target ES2020 --lib ES2020,DOM --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check/route-cache/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/route-cache/route-cache.check.js",
     "check:plugin-boot": "rm -rf .tmp-check/plugin-boot && tsc src/plugin-boot.ts src/plugin-boot.check.ts --rootDir src --outDir .tmp-check/plugin-boot --module commonjs --target ES2020 --lib ES2020,DOM --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check/plugin-boot/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/plugin-boot/plugin-boot.check.js",
-    "check": "pnpm check:space-page && pnpm check:agent-pages && pnpm check:document-title && pnpm check:agent && pnpm check:offscreen && pnpm check:dock && pnpm check:memory && pnpm check:route-cache && pnpm check:plugin-boot && pnpm check:download && pnpm check:download-flow",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "check": "pnpm check:space-page && pnpm check:agent-pages && pnpm check:document-title && pnpm check:agent && pnpm check:offscreen && pnpm check:dock && pnpm check:memory && pnpm check:route-cache && pnpm check:plugin-boot && pnpm check:agent-runtime-service && pnpm check:download && pnpm check:download-flow && pnpm check:office-preview",
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "check:agent-runtime-service": "node ../../scripts/check-agent-runtime-service.mjs"
   },
   "type": "module",
   "dependencies": {
@@ -32,7 +34,10 @@
     "@kn/icon": "workspace:*",
     "@kn/plugin-api": "workspace:*",
     "@kn/ui": "workspace:*",
-    "lodash": "^4.17.21"
+    "docx-preview": "^0.4.1",
+    "lodash": "^4.17.21",
+    "pptx-preview": "^1.0.7",
+    "xlsx": "^0.18.5"
   },
   "peerDependencies": {
     "react": "^18.2.0",

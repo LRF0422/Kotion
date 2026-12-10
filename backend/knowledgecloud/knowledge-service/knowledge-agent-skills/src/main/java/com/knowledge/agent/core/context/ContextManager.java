@@ -369,10 +369,10 @@ public class ContextManager {
 
     /**
      * Marker for engine-authored user turns that only steer the model — the
-     * truncation-continue nudge is the only producer today. They must reach the
-     * provider as {@code user} (a second system message is rejected by some
-     * providers) but they are not something the user said, so every projection
-     * and every "is this a real turn?" check filters them out.
+     * truncation-continue nudge and the mid-run steering note are the producers.
+     * They must reach the provider as {@code user} (a second system message is
+     * rejected by some providers) but they are not something the user said, so
+     * every projection and every "is this a real turn?" check filters them out.
      */
     public static final String SYSTEM_NUDGE_NAME = "__nudge__";
 
@@ -653,7 +653,19 @@ public class ContextManager {
         return buildContextMessage(toolsContext, STABLE_TOOLS_CONTEXT_NAME);
     }
 
-    private ChatMessage buildContextMessage(String body, String name) {
+    /**
+     * A per-turn context block built outside the create path.
+     *
+     * <p>The transcript projector needs one when it records a durable fact about
+     * the turn it just saw (a run ended because the user stopped it). Building it
+     * here keeps the {@code <context>} wrapper and the UI-hiding marker in ONE
+     * place, instead of the projector re-implementing the envelope.
+     */
+    public static ChatMessage injectedContextMessage(String body) {
+        return buildContextMessage(body, INJECTED_CONTEXT_NAME);
+    }
+
+    private static ChatMessage buildContextMessage(String body, String name) {
         if (body == null || body.trim().isEmpty()) {
             return null;
         }

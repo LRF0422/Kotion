@@ -29,6 +29,7 @@ import type { BackgroundTaskView } from '../agent/background-tasks'
 import type { FormRequestView } from '../agent/form-requests'
 import {
     buildCustomAgentNote,
+    buildCapabilityGapNote,
     customAgentCapabilities,
     filterCatalogForCustomAgent,
 } from '../agent/custom-agents'
@@ -282,9 +283,14 @@ export function useWorkspaceAgent(options: WorkspaceAgentOptions = {}): Workspac
         // at its next safe boundary. Idle → no run id → immediate false, no request.
         if (await agent.steer(messages)) return true
         // A selected custom agent's guidance is context, never part of the prompt.
-        const contextNote = [startOptions?.contextNote, buildCustomAgentNote(options.customAgent)]
-            .filter(Boolean)
-            .join('\n\n') || undefined
+        // The gap note names configured capabilities the live catalog is missing
+        // (plugin not loaded / disabled) instead of letting the model guess why
+        // its tool list is short.
+        const contextNote = [
+            startOptions?.contextNote,
+            buildCustomAgentNote(options.customAgent),
+            buildCapabilityGapNote(providers.getCatalog(), options.customAgent),
+        ].filter(Boolean).join('\n\n') || undefined
         await agent.start(messages, {
             model: startOptions?.model,
             mode: startOptions?.mode ?? 'execute',

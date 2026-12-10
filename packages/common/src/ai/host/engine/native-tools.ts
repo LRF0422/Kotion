@@ -285,6 +285,12 @@ export interface AgentSubAgentPort {
         subRunIds: string[],
         timeoutMs?: number
     ): Promise<Array<{ subRunId: string; status: string; text?: string }>>
+    /**
+     * Stop these children. Optional for scripted ports, but a real host must
+     * implement it: a delegated child that keeps editing after its parent was
+     * cancelled is the parent's work still running under another id.
+     */
+    cancel?(subRunIds: string[]): Promise<void>
 }
 
 export interface AgentWebPort {

@@ -7,7 +7,7 @@
  * hook never touches editor internals.
  */
 
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { OnToolExecution, ToolsRecord } from '../types'
 import { AgentClient } from './client'
 import { createConfiguredAgentClient } from './client-factory'
@@ -20,8 +20,9 @@ import { usePendingToolExecution } from './use-pending-tools'
 import { useAgentStream } from './use-agent-stream'
 import { useBackgroundTaskNotifications } from './use-background-task-notifications'
 import { useFormRequestNotifications } from './use-form-request-notifications'
-import type { BackgroundTaskView } from './background-tasks'
-import type { FormRequestView } from './form-requests'
+import { backgroundTasks, type BackgroundTaskView } from './background-tasks'
+import { formRequests, type FormRequestView } from './form-requests'
+import { USER_STOPPED_TURN_NOTE, joinContextNote } from './stopped-turn'
 import { isMissingRunError, isPermanentTransportError } from './retry-policy'
 import { createAgentPersistence, type AgentRunStore, type AgentTabLock } from './persistence'
 import type {
@@ -291,6 +292,15 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const startInFlightRef = useRef<Promise<void> | null>(null)
     /** Run created by the most recent successful `start` (fold-in target). */
     const lastStartRunIdRef = useRef<string | null>(null)
+    /**
+     * A user-initiated stop happened and the next run has not consumed it yet.
+     * The stopped turn's partial work is already in the transcript, so without
+     * this the next instruction reads as "finish what you started".
+     */
+    const stoppedByUserRef = useRef(false)
+    /** Set while `cancel()` is talking to the server; a dying run takes no steers. */
+    const cancelInFlightRef = useRef<Promise<void> | null>(null)
+    const [autoTurnsPaused, setAutoTurnsPaused] = useState(false)
     const conversationRef = useRef(conversationId)
     const stateRef = useRef(state)
     const attachRef = useRef<(runId?: string) => Promise<boolean>>(async () => false)
@@ -326,6 +336,20 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     allowedSkillsRef.current = options.allowedSkills
     const isToolAllowedRef = useRef(options.isToolAllowed)
     isToolAllowedRef.current = options.isToolAllowed
+
+    /**
+     * The run-input arrays are read at SEND time, not from the render that
+     * produced this closure.
+     *
+     * A plugin registry change (install / enable / hot reload) lands
+     * asynchronously and the host's catalog memo updates on the next render. A
+     * send that happens in between used to create the run from the previous
+     * arrays — the turn then had no tools for the plugin that had just become
+     * available, which reads exactly like "the tools disappeared". The run's
+     * catalog is frozen at creation, so the only place to fix it is here.
+     */
+    const runInputsRef = useRef({ tools, skills, deferredTools })
+    runInputsRef.current = { tools, skills, deferredTools }
 
     const executor = useMemo(
         () => new EditorToolExecutor({
@@ -421,6 +445,28 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         abortRef,
     })
 
+    /**
+     * Consume the "the user stopped the last turn" state for the next run.
+     *
+     * One-shot by design: the note describes what happened right before THIS
+     * turn, so it must not ride on every later run. While the surface was
+     * stopped, finished background tasks / answered forms were deliberately not
+     * turned into turns of their own (that is the other way a stopped task
+     * resumes); they are folded into this turn instead of being dropped.
+     */
+    const takeStoppedTurnContext = useCallback((): string | undefined => {
+        if (!stoppedByUserRef.current) return undefined
+        stoppedByUserRef.current = false
+        setAutoTurnsPaused(false)
+        const settled = backgroundTasks.takeUndelivered(conversationId)
+        const answered = formRequests.takeUndelivered(conversationId)
+        return joinContextNote([
+            USER_STOPPED_TURN_NOTE,
+            settled.length > 0 ? backgroundTasks.describe(settled) : undefined,
+            answered.length > 0 ? formRequests.describe(answered) : undefined,
+        ])
+    }, [conversationId])
+
     const start = useCallback(
         (messages: AgentChatMessage[], opts: StartTurnOptions = {}): Promise<void> => {
             followingRef.current = true
@@ -456,6 +502,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                 })()
             }
             const task = (async () => {
+                // A stop is still talking to the server: starting now would hit
+                // the lock this surface has not released yet (and would race the
+                // terminal event that releases it). Wait for the stop to land.
+                const pendingCancel = cancelInFlightRef.current
+                if (pendingCancel) await pendingCancel.catch(() => undefined)
                 const requestGeneration = generationRef.current
             const acquired = await lock.acquire(conversationId)
             if (!mountedRef.current || requestGeneration !== generationRef.current) {
@@ -494,22 +545,39 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                 // pin down a plugin tool that registered but never reached the
                 // catalog. Cheap (one line per run) and worth keeping until the
                 // plugin-tool registration path is confirmed end to end.
+                const runInputs = runInputsRef.current
+                const runTools = runInputs.tools ?? []
+                const runSkills = runInputs.skills ?? []
+                const runDeferred = runInputs.deferredTools ?? []
                 console.log('[Agent] run capabilities', {
-                    tools: (tools ?? []).map(t => t.name),
-                    skills: (skills ?? []).map(s => ({
+                    tools: runTools.map(t => t.name),
+                    skills: runSkills.map(s => ({
                         name: s.name,
                         requiredTools: s.requiredTools,
                         optionalTools: s.optionalTools?.length,
                     })),
-                    deferred: deferredTools?.length ?? 0,
+                    deferred: runDeferred.length,
                 })
+                if (runTools.length === 0 && runSkills.length === 0 && runDeferred.length === 0) {
+                    // A non-ask run with nothing to call is not normal: it means
+                    // the catalog was empty/stale or a capability filter removed
+                    // everything. The model cannot do anything with this run, so
+                    // leave a trace that names the conversation.
+                    console.warn('[Agent] run created with no tools, skills or deferred tools', {
+                        conversationId,
+                    })
+                }
                 const run = await client.createRun({
                     conversationId,
                     messages,
-                    tools,
-                    skills,
-                    deferredTools: deferredTools && deferredTools.length > 0 ? deferredTools : undefined,
-                    contextNote: opts.contextNote,
+                    tools: runTools,
+                    skills: runSkills,
+                    deferredTools: runDeferred.length > 0 ? runDeferred : undefined,
+                    // A stop is not a failed turn: the next run must be told the
+                    // previous work was abandoned, or its transcript (unfinished
+                    // todos + dangling tool calls) reads as "keep going" and the
+                    // user's new instruction turns into a continuation.
+                    contextNote: joinContextNote([takeStoppedTurnContext(), opts.contextNote]),
                     spaceId,
                     pageId,
                     model: opts.model,
@@ -569,7 +637,10 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         // discovery can move a tool from "withheld" to "deferred" WITHOUT touching
         // the advertised array (that is the whole point of the channel), and a
         // stale closure would then drop it from the next request.
-        [client, conversationId, tools, skills, deferredTools, spaceId, pageId, persist, store, lock, executor, startStream]
+        // `tools` / `skills` / `deferredTools` are deliberately NOT here: the run
+        // inputs are read from `runInputsRef` at send time, so a late plugin
+        // registration cannot be missed by a closure created one render earlier.
+        [client, conversationId, spaceId, pageId, persist, store, lock, executor, startStream, takeStoppedTurnContext]
     )
 
     // Frontend tool execution is its own concern (see ./use-pending-tools).
@@ -886,6 +957,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const steer = useCallback(async (messages: AgentChatMessage[]): Promise<boolean> => {
         const current = stateRef.current
         if (!current.runId) return false
+        // A run the user is stopping must not swallow the next turn: the server
+        // may still accept the input, and then the cancellation discards it (or
+        // the engine folds it into the task the user just abandoned). Let the
+        // host start a fresh run once the stop has landed.
+        if (cancelInFlightRef.current) return false
         const utterance = lastUserUtterance(messages)
         if (!hasUtteranceContent(utterance)) return false
         try {
@@ -921,35 +997,59 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const cancel = useCallback(async () => {
         const current = stateRef.current
         const ownsConversation = lock.owns(conversationId)
-        generationRef.current += 1
-        startInFlightRef.current = null
-        lastStartRunIdRef.current = null
-        followingRef.current = true
-        abortRef.current?.abort()
-        // A pending approval's promise must settle NOW: the tool is awaiting it
-        // and the surface is being torn down. Denying is the only safe answer.
-        toolApprovals.cancelScope(conversationId, TOOL_APPROVAL_CANCELLED_REASON)
-        resetPending()
-        executor.clearCache()
-        stopSubRuns()
-        resetReconnect()
-        if (attachRetryTimerRef.current) clearTimeout(attachRetryTimerRef.current)
-        attachRetryAttemptRef.current = 0
-        attachReplayThroughRef.current = 0
-        if (current.runId && ownsConversation) {
-            try {
-                await client.cancelRun(current.runId)
-            } catch (error: any) {
-                dispatch({ type: 'connection-stopped', error: error?.message ?? String(error) })
-                return false
-            }
+        // A stop is a decision about the WORK, not just about this stream.
+        // Remember it before the network round trip: the next run has to know
+        // the previous turn was abandoned, and auto-delivery must not turn the
+        // stopped task back on while the cancellation is in flight.
+        const live = Boolean(current.runId)
+            && current.phase !== 'completed'
+            && current.phase !== 'failed'
+            && current.phase !== 'cancelled'
+        if (live) {
+            stoppedByUserRef.current = true
+            setAutoTurnsPaused(true)
         }
-        const terminal = current.phase === 'completed' || current.phase === 'failed' || current.phase === 'cancelled'
-        if (current.runId && (ownsConversation || terminal)) store.clearToolResults(current.runId)
-        lock.release()
-        if (ownsConversation || terminal) store.clear(conversationId)
-        dispatch({ type: 'event', event: { seq: current.lastSeq, type: 'run.cancelled' } })
-        return true
+        // `start()` waits on this instead of hitting the tab lock the stop is
+        // about to release, and `steer()` refuses while it is set.
+        let landStop: () => void = () => undefined
+        const stopInFlight = new Promise<void>(resolve => { landStop = resolve })
+        cancelInFlightRef.current = stopInFlight
+        try {
+            generationRef.current += 1
+            startInFlightRef.current = null
+            lastStartRunIdRef.current = null
+            followingRef.current = true
+            abortRef.current?.abort()
+            // A pending approval's promise must settle NOW: the tool is awaiting it
+            // and the surface is being torn down. Denying is the only safe answer.
+            toolApprovals.cancelScope(conversationId, TOOL_APPROVAL_CANCELLED_REASON)
+            resetPending()
+            executor.clearCache()
+            stopSubRuns()
+            resetReconnect()
+            if (attachRetryTimerRef.current) clearTimeout(attachRetryTimerRef.current)
+            attachRetryAttemptRef.current = 0
+            attachReplayThroughRef.current = 0
+            if (current.runId && ownsConversation) {
+                try {
+                    await client.cancelRun(current.runId)
+                } catch (error: any) {
+                    dispatch({ type: 'connection-stopped', error: error?.message ?? String(error) })
+                    return false
+                }
+            }
+            const terminal = current.phase === 'completed' || current.phase === 'failed' || current.phase === 'cancelled'
+            if (current.runId && (ownsConversation || terminal)) store.clearToolResults(current.runId)
+            lock.release()
+            if (ownsConversation || terminal) store.clear(conversationId)
+            dispatch({ type: 'event', event: { seq: current.lastSeq, type: 'run.cancelled' } })
+            return true
+        } finally {
+            // A second stop may have replaced the gate while this one ran; do
+            // not clear (or resolve) the newer one out from under it.
+            if (cancelInFlightRef.current === stopInFlight) cancelInFlightRef.current = null
+            landStop()
+        }
     }, [client, conversationId, lock, store, executor, stopSubRuns])
 
     /**
@@ -1022,9 +1122,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         lastStartRunIdRef.current = null
         followingRef.current = true
         abortRef.current?.abort()
-        // The previous conversation's cards are gone with the switch: settle
-        // its approvals instead of leaving tools awaiting a decision forever.
-        toolApprovals.cancelScope(conversationRef.current, TOOL_APPROVAL_CANCELLED_REASON)
+        // Do NOT deny the previous conversation's approvals on a switch. The
+        // run is still owned by the host, and a plugin-initiated approval is
+        // also visible in the global inbox; a normal chat approval re-renders
+        // when the user returns. The registry's own timeout still bounds it, so
+        // a forgotten approval cannot hang forever.
         resetPending()
         executor.clearCache()
         resetReconnect()
@@ -1033,6 +1135,10 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         attachReplayThroughRef.current = 0
         lock.release()
         stopSubRuns()
+        // The stop note / paused auto-turns belong to the conversation that was
+        // stopped, not to the one this surface switches to.
+        stoppedByUserRef.current = false
+        setAutoTurnsPaused(false)
         conversationRef.current = conversationId
         dispatch({ type: 'reset' })
     }, [conversationId, executor, lock, stopSubRuns])
@@ -1092,7 +1198,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         busy: state.phase !== 'idle' || startInFlightRef.current !== null,
         isBusy: isBackgroundTurnBusy,
         onNotify: (tasks, note) => onBackgroundTaskSettledRef.current?.(tasks, note),
-        enabled: Boolean(options.onBackgroundTaskSettled),
+        // After a user stop, a finished task must not start a turn on its own:
+        // that turn IS the "old task" coming back, and it steals the user's next
+        // message as a steer. It stays pending and rides the next user turn
+        // (see takeStoppedTurnContext).
+        enabled: Boolean(options.onBackgroundTaskSettled) && !autoTurnsPaused,
     })
 
     /**
@@ -1108,7 +1218,9 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         busy: state.phase !== 'idle' || startInFlightRef.current !== null,
         isBusy: isBackgroundTurnBusy,
         onNotify: (requests, note) => onFormRequestAnsweredRef.current?.(requests, note),
-        enabled: Boolean(options.onFormRequestAnswered),
+        // Same rule as the background path: an answer that arrives after a stop
+        // must not resume the abandoned turn by itself.
+        enabled: Boolean(options.onFormRequestAnswered) && !autoTurnsPaused,
     })
 
     return { state, start, steer, attach, approvePlan, continueRun, retryConnection, cancel, detach, reset }

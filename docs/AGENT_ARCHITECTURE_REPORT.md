@@ -322,10 +322,13 @@ execute(callId, toolName, args, owner?)
   → isToolAllowed 拒绝
   → 未知工具给出提示
   → withDocumentWrite(documentId, run)（写工具）
-  → deadline（读 90s / 写 180s）
+  → deadline（读 90s / 写 180s；`waitsForUser: true` 的工具**没有** deadline）
 ```
 
 - 带 callId 缓存与 in-flight 去重，重复 `tool.requested` 不会执行两次。
+- **等人**的工具（`askUserChoice`、`requestUserForm`、`getFormRequest{wait:true}`）在定义上标
+  `waitsForUser: true`：超时等于替用户作答，模型会拿着"超时错误"继续往下做。这类工具只受自身
+  wait 预算约束（动态表单默认 5 分钟），执行器不掐。
 - `askForApproval` **fail-closed**：环境不支持审批时直接拒绝（"当前环境不支持人工审批，已拒绝该操作"）。
 - UI 工具带对图片 base64 打 `dataOmitted: true`，避免把大图塞进事件/checkpoint。
 

@@ -47,6 +47,7 @@ import {
     cacheHitRate,
     useTranslation,
     buildCustomAgentNote,
+    buildCapabilityGapNote,
     customAgentCapabilities,
     filterCatalogForCustomAgent,
     useCustomAgents,
@@ -281,8 +282,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         [catalog, loadedSkills, documentCapabilityActive],
     )
     // The selected agent's guidance rides in the per-turn context note, never in
-    // the backend-owned system prompt.
-    const customAgentNote = useMemo(() => buildCustomAgentNote(selectedAgent), [selectedAgent])
+    // the backend-owned system prompt. The gap note names configured
+    // capabilities the live catalog is missing (plugin not loaded / disabled).
+    const customAgentNote = useMemo(
+        () => [
+            buildCustomAgentNote(selectedAgent),
+            buildCapabilityGapNote(getCatalog(), selectedAgent),
+        ].filter(Boolean).join('\n\n') || undefined,
+        [selectedAgent, getCatalog],
+    )
     /** Set right after `useEditorAgent`: the completion callback needs `start`. */
     const agentRef = useRef<EditorAgentApi | null>(null)
 

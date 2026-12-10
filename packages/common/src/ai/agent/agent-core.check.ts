@@ -22,7 +22,32 @@ import { documentLockSnapshot, resetDocumentWriteLocks, withDocumentWrite } from
 import { SubRunWorker } from './sub-run-worker'
 import { mergeAgentDocument } from './document-merge'
 import { isMissingRunError } from './retry-policy'
+import { USER_STOPPED_TURN_NOTE, joinContextNote } from './stopped-turn'
 import type { AgentEvent } from './types'
+
+/**
+ * A user stop must not turn the next instruction into a continuation of the
+ * abandoned task. The note is the only signal the model gets, so both its
+ * content and the "no empty context block" rule are pinned here.
+ */
+function checkStoppedTurnContext(): void {
+    assert.equal(joinContextNote([]), undefined, 'no parts must mean no contextNote')
+    assert.equal(joinContextNote([undefined, null, '   ']), undefined, 'blank parts must not create a block')
+    assert.equal(joinContextNote([' a ', '', 'b']), 'a\n\nb', 'parts keep their order, joined by a blank line')
+    assert.ok(
+        USER_STOPPED_TURN_NOTE.includes('停止')
+            && USER_STOPPED_TURN_NOTE.includes('不是待办')
+            && USER_STOPPED_TURN_NOTE.includes('明确要求'),
+        'the note must say the turn was stopped, that its leftovers are not a todo list, and that only an explicit request resumes it: '
+            + USER_STOPPED_TURN_NOTE,
+    )
+    // The server dedupes its durable copy against this exact prefix
+    // (SessionTranscriptProjector.STOPPED_TURN_MARKER).
+    assert.ok(
+        USER_STOPPED_TURN_NOTE.startsWith('【上一轮已被中止】'),
+        'the marker prefix is the contract with the server-side projection: ' + USER_STOPPED_TURN_NOTE,
+    )
+}
 
 async function checkExecutorSingleFlight(): Promise<void> {
     let executions = 0
@@ -215,6 +240,33 @@ async function checkToolDeadlineUnsticksAHangingTool(): Promise<void> {
     const write = await executor.execute('deadline-w', 'hangWrite', {})
     assert.equal(write.ok, false, 'a hanging mutating tool must fail instead of hanging the run')
     assert.match(String(write.error), /工具执行超时/, 'the error names the deadline')
+}
+
+/**
+ * A tool parked on a person must never be timed out. The deadline would turn
+ * "waiting for the user" into an error the model reads as permission to keep
+ * going (askUserChoice 超时了 → 我直接做了).
+ */
+async function checkToolsWaitingForAUserOutliveTheDeadline(): Promise<void> {
+    const executor = new EditorToolExecutor({
+        resolveTools: () => ({
+            askUserChoice: {
+                description: 'waits for a human',
+                inputSchema: {},
+                waitsForUser: true,
+                execute: () => new Promise(resolve => setTimeout(
+                    () => resolve({ selectedOption: 'yes' }),
+                    80,
+                )),
+            },
+        }),
+        isReadOnlyTool: () => true,
+        executionTimeoutMs: { readOnly: 10, mutating: 10 },
+    })
+
+    const outcome = await executor.execute('wait-for-user', 'askUserChoice', {})
+    assert.equal(outcome.ok, true, 'a user-facing tool must outlive the generic deadline')
+    assert.equal((outcome.result as any)?.selectedOption, 'yes')
 }
 
 async function checkExecutorOwnerAndWriteLease(): Promise<void> {
@@ -968,6 +1020,7 @@ async function main(): Promise<void> {
     await checkStreamIdleWatchdog()
     await checkDocumentWriteSerialization()
     await checkToolDeadlineUnsticksAHangingTool()
+    await checkToolsWaitingForAUserOutliveTheDeadline()
     await checkExecutorOwnerAndWriteLease()
     await checkExecutorHonorsToolAllowList()
     await checkSubRunWorkersRunInParallel()
@@ -977,6 +1030,7 @@ async function main(): Promise<void> {
     await checkSettledChildIsNotRedriven()
     await checkLostSuspendFrameStillServes()
     checkMissingRunIsRecognised()
+    checkStoppedTurnContext()
     checkMergeRefusesToClobber()
     console.log('agent-core checks passed')
 }

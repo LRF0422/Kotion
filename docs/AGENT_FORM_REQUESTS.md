@@ -128,8 +128,8 @@ schema 是数据不是代码，模型按需声明，宿主负责渲染与校验�
 `FormRequestsPanel` 挂载时注册（`registerFormRequestHost`），当前界面没有渲染表单的能力时会
 **快速失败**并提示改用文字提问——而不是把 run 空等 5 分钟、后面却没有任何人看得见这张卡片。
 
-等待预算的语义和后台任务一致：**超时不是失败**。`requestUserForm` 超时后返回
-`status: 'pending'`、`timedOut: true`，表单**仍可填写**（用户可能只是去倒杯水了）；
+等待预算由表单工具自己掌控（它们是 `waitsForUser` 工具，执行器**不设** deadline）：**超时不是失败**。
+`requestUserForm` 超时后返回 `status: 'pending'`、`timedOut: true`，表单**仍可填写**（用户可能只是去倒杯水了）；
 之后 `getFormRequest({ formId, wait: true })` 可以再次把它「挂起等待」。
 
 结果状态只有三种：
@@ -227,8 +227,8 @@ plugin-ai 只保留「注册表 + 校验 + 提交」的适配层。面板列表�
   在某些嵌入式对话表面（没挂载 header 面板）里调用会**直接报错说明**，让模型改用普通文字提问，
   而不是创建一张永远没人能填的卡片。
 - **不是后台任务。** 表单必须由**用户交互**完成，`requestUserForm` 是 frontend tool：
-  等待期间这一步就是停在那里（服务端工具超时兜底），不会像 `background: true` 那样让 agent 继续干别的。
-  两者共享的只是「空闲才注入 + 恰好一次」的投递语义。
+  等待期间这一步就是停在那里（执行器不对 `waitsForUser` 工具设 deadline），不会像
+  `background: true` 那样让 agent 继续干别的。两者共享的只是「空闲才注入 + 恰好一次」的投递语义。
 - **只按会话隔离。** 列表与「省略 formId」只认调用方会话；显式传 `formId` 能读到别的会话的表单
   （诊断用），但答案通知永远不会跨会话。
 - **一批工具里多个 blocking `requestUserForm` 会串行。** 工具批次顺序执行，第二张表单要等第一张

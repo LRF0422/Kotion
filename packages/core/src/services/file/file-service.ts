@@ -8,6 +8,9 @@ import {
     UploadOptions,
     FileSelectorOptions,
     SelectedFile,
+    OfficePreviewHandle,
+    OfficePreviewOptions,
+    OfficePreviewSource,
     fileOpen,
     getAccessToken,
     getFileSelectorImpl,
@@ -16,6 +19,7 @@ import {
 } from "@kn/common";
 import { request, useApi, APIS as CORE_APIS } from "@kn/common";
 import { downloadTarget } from "./download";
+import { renderOfficePreviewBlob } from "./office-preview";
 
 /**
  * Host-owned `FileService` implementation.
@@ -132,6 +136,54 @@ export class FileServiceImpl implements FileService {
             // A missing/failed thumbnail is non-fatal: the caller keeps the type icon.
             silent: true,
         }) as unknown as Blob;
+        return blob;
+    }
+
+    /**
+     * Render a Word / Excel / PowerPoint record into a caller-owned element.
+     *
+     * This is the host-level capability behind every in-app Office preview:
+     * file-manager dialogs, attachment previews and future plugins all go
+     * through it. The renderers are loaded through dynamic imports, so
+     * code-splitting hosts only pay for them on the first preview.
+     */
+    // Arrow field: the method is safe to pass around (e.g. `const render =
+    // fileService.renderOfficePreview`) without losing `this`.
+    renderOfficePreview = async (
+        source: OfficePreviewSource,
+        container: HTMLElement,
+        options: OfficePreviewOptions,
+    ): Promise<OfficePreviewHandle> => {
+        const blob = await this.readOfficePreviewSource(source);
+        return renderOfficePreviewBlob(blob, container, options);
+    };
+
+    /**
+     * Resolve preview bytes: an explicit Blob wins, then the authenticated
+     * file-center download, then a caller-supplied URL.
+     */
+    private async readOfficePreviewSource(source: OfficePreviewSource): Promise<Blob> {
+        if (source.blob) {
+            return this.requireNonEmptyBlob(source.blob);
+        }
+
+        if (source.fileId) {
+            return this.requireNonEmptyBlob(await this.getFileBlob(source.fileId));
+        }
+
+        if (source.url) {
+            const response = await fetch(source.url);
+            if (!response.ok) {
+                throw new Error(`Office preview download failed (${response.status})`);
+            }
+            return this.requireNonEmptyBlob(await response.blob());
+        }
+
+        throw new Error('Office preview needs a fileId, blob or url');
+    }
+
+    private requireNonEmptyBlob(blob: Blob): Blob {
+        if (!blob || blob.size === 0) throw new Error('Office preview source is empty');
         return blob;
     }
 

@@ -229,6 +229,106 @@ console.log('\ntool call: park then resume')
 }
 
 // ============================================================================
+console.log('\nmid-run steering: safe boundary, model decides urgency')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'readPage', argumentsDelta: '{"pageId":"p1"}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('read it'),
+    ])
+    const engine = engineFor(state, llm)
+    const parked = await start(state, engine)
+    check('the run parks on its tool call before the steer arrives',
+        parked.status === 'WAITING_TOOLS', parked)
+
+    // The user types while the tool is still pending. The turn must not be
+    // inserted between the assistant tool_calls and its result.
+    const steer = await state.appendInput('run-1', {
+        kind: 'user_message',
+        content: '顺便把标题也改一下',
+    }, 'steer-1')
+    const stillParked = await engine.resume([steer])
+    check('a steer cannot break a pending tool batch open',
+        stillParked.status === 'WAITING_TOOLS' &&
+        !engine.state!.messages.some(message => message.role === 'user' && message.content === '顺便把标题也改一下'),
+        { status: stillParked.status, messages: engine.state!.messages })
+    check('the held steer stays durable and unacknowledged',
+        state.runs.get('run-1')!.inputs.find(input => input.id === steer.id)!.status === 'pending')
+
+    // The tool result lands; the steer is folded in after it, at a safe boundary.
+    const result = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { title: 'P1' } }],
+    }, 'result-1')
+    const resumed = await engine.resume([result])
+    const messages = engine.state!.messages
+    const toolIndex = messages.findIndex(message => message.role === 'tool')
+    const hintIndex = messages.findIndex(message =>
+        message.role === 'user' && message.name === '__nudge__'
+        && (message.content ?? '').includes('用户插话'))
+    const steerIndex = messages.findIndex(message =>
+        message.role === 'user' && message.content === '顺便把标题也改一下')
+
+    check('the steer is adopted once the batch is whole', resumed.status === 'COMPLETED', resumed)
+    check('the steer lands after the tool result, not inside the batch',
+        toolIndex >= 0 && steerIndex > toolIndex, { toolIndex, steerIndex, messages })
+    check('an engine-authored note tells the model this is an interjection',
+        hintIndex >= 0 && hintIndex === steerIndex - 1,
+        { hintIndex, steerIndex })
+    check('the model sees the note and the user turn in the next request',
+        JSON.stringify(llm.requests[1].messages).includes('用户插话') &&
+        JSON.stringify(llm.requests[1].messages).includes('顺便把标题也改一下'))
+    check('the adopted steer is acknowledged',
+        state.runs.get('run-1')!.inputs.find(input => input.id === steer.id)!.status === 'consumed')
+
+    // The note is prompt scaffolding, not conversation: the checkpoint carries it
+    // so a resume keeps the same context, and finalize carries it for the
+    // server projector, which drops `__nudge__` turns by name.
+    const projection = state.runs.get('run-1')!.finalProjection!
+    check('finalize carries the note so the projector can filter it by name',
+        projection.messages.some(message => message.name === '__nudge__') &&
+        projection.messages.some(message => message.content === '顺便把标题也改一下'),
+        projection.messages)
+}
+
+// ============================================================================
+console.log('\nmid-run steering: a stop keeps the held turn')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'readPage', argumentsDelta: '{"pageId":"p1"}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const steer = await state.appendInput('run-1', {
+        kind: 'user_message',
+        content: '先别改了',
+    }, 'steer-stop')
+    await engine.resume([steer])
+    await engine.cancel()
+    const cancelled = await engine.resume([])
+
+    check('the run stops', cancelled.status === 'CANCELLED', cancelled)
+    check('a steer held by the tool batch is not lost on stop',
+        engine.state!.messages.some(message => message.role === 'user' && message.content === '先别改了'))
+    const projection = state.runs.get('run-1')!.finalProjection!
+    check('the held steer reaches finalize so a reload keeps it',
+        projection.messages.some(message => message.content === '先别改了'), projection.messages)
+}
+
+// ============================================================================
 console.log('\nhallucinated tool name')
 // ============================================================================
 
@@ -451,6 +551,83 @@ console.log('\ncancel and lease loss')
 
     check('a stolen lease stops the old host without writing',
         outcome.reason === 'lease_lost' && eventsOf(state).length === 0, outcome)
+}
+
+// ============================================================================
+console.log('\ncancel stops the rest of the work')
+// ============================================================================
+
+{
+    // Three native calls in one step. The middle one parks the drive loop long
+    // enough for the user to hit stop; the remaining call must never start.
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([[
+        { type: 'start', requestId: 'req-1', model: 'test-model' },
+        { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'get_scratchpad', argumentsDelta: '{}' },
+        { type: 'tool_call.delta', index: 1, id: 'call-2', name: 'web_fetch', argumentsDelta: '{"url":"https://example.com"}' },
+        { type: 'tool_call.delta', index: 2, id: 'call-3', name: 'update_scratchpad', argumentsDelta: '{"content":"late"}' },
+        { type: 'finish', reason: 'tool_calls' },
+    ]])
+    let releaseFetch: (value: unknown) => void = () => undefined
+    let enteredFetch: () => void = () => undefined
+    const fetchStarted = new Promise<void>(resolve => { enteredFetch = resolve })
+    const fetchValue = new Promise(resolve => { releaseFetch = resolve })
+    const web = {
+        search: async () => ({ results: [] }),
+        fetch: async () => {
+            enteredFetch()
+            return fetchValue
+        },
+    }
+    const engine = engineFor(state, llm, undefined, web)
+    const running = start(state, engine)
+    await fetchStarted
+    await engine.cancel()
+    releaseFetch({ content: 'fetched' })
+    const outcome = await running
+
+    const requested = eventsOf(state)
+        .filter(event => event.type === 'tool.requested')
+        .map(event => (event as any).tool)
+    check('a cancel during a tool call ends the run as CANCELLED',
+        outcome.status === 'CANCELLED', outcome)
+    check('the calls after the cancel never start',
+        JSON.stringify(requested) === JSON.stringify(['get_scratchpad', 'web_fetch']), requested)
+    check('the batch leaves no half-started call behind',
+        !eventsOf(state).some(event => event.type === 'tool.requested' && (event as any).callId === 'call-3'))
+}
+
+{
+    // A parent parked on `wait_for_children` (up to an hour) must not ignore a
+    // stop, and the children it was waiting for are part of the stopped work.
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([[
+        { type: 'start', requestId: 'req-1', model: 'test-model' },
+        { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'delegate', argumentsDelta: '{"task":"write it"}' },
+        { type: 'tool_call.delta', index: 1, id: 'call-2', name: 'wait_for_children', argumentsDelta: '{}' },
+        { type: 'finish', reason: 'tool_calls' },
+    ]])
+    let enteredWait: () => void = () => undefined
+    const waitStarted = new Promise<void>(resolve => { enteredWait = resolve })
+    const cancelled: string[] = []
+    const subAgents = {
+        spawn: async () => ({ subRunId: 'child-1' }),
+        wait: async () => {
+            enteredWait()
+            return new Promise<Array<{ subRunId: string; status: string }>>(() => undefined)
+        },
+        cancel: async (ids: string[]) => { cancelled.push(...ids) },
+    }
+    const engine = engineFor(state, llm, undefined, undefined, subAgents)
+    const running = start(state, engine)
+    await waitStarted
+    await engine.cancel()
+    const outcome = await running
+
+    check('a cancel wakes a run parked on wait_for_children',
+        outcome.status === 'CANCELLED', outcome)
+    check('the delegated children are cancelled with the parent',
+        cancelled.includes('child-1'), cancelled)
 }
 
 // ============================================================================
@@ -686,6 +863,46 @@ console.log('\nplan mode')
         engine.state!.messages.some(message =>
             message.role === 'tool' && message.name === 'present_plan'
             && (message.content ?? '').includes('"approved":true')))
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ mode: 'plan', toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'plan-1', name: 'present_plan',
+                argumentsDelta: JSON.stringify({ plan: '1. read\n2. write' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('executing'),
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const steer = await state.appendInput('run-1', {
+        kind: 'user_message', content: '先加个目录',
+    }, 'steer-plan')
+    const held = await engine.resume([steer])
+    check('a steer cannot land between present_plan and its decision',
+        held.status === 'SUSPENDED' &&
+        !engine.state!.messages.some(message => message.role === 'user' && message.content === '先加个目录'),
+        held)
+
+    const decision = await state.appendInput('run-1', {
+        kind: 'plan_decision', approved: true,
+    }, 'plan-ok-2')
+    const completed = await engine.resume([decision])
+    const messages = engine.state!.messages
+    const planTool = messages.findIndex(message => message.role === 'tool' && message.name === 'present_plan')
+    const hint = messages.findIndex(message => message.role === 'user' && message.name === '__nudge__')
+    const user = messages.findIndex(message => message.role === 'user' && message.content === '先加个目录')
+
+    check('the plan result lands before the held steer',
+        completed.status === 'COMPLETED' && planTool >= 0 && hint > planTool && user === hint + 1,
+        { completed: completed.status, planTool, hint, user })
 }
 
 {

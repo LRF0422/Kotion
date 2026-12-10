@@ -9,6 +9,10 @@ import { validateRange } from "@kn/common"
 export const createUserChoiceTool = (onUserChoiceRequest?: OnUserChoiceRequest): ToolsRecord => ({
     askUserChoice: {
         description: '【必须优先使用】向用户询问选择。在执行任何修改操作前，必须先调用此工具征求用户确认',
+        // Parked on a human: no execution deadline. A timeout would answer the
+        // question with an error and let the model continue without the choice
+        // it just asked for (the exact "askUserChoice 超时了，我直接做掉" bug).
+        waitsForUser: true,
         inputSchema: z.object({
             question: z.string().describe("向用户提问的问题"),
             options: z.array(z.object({
@@ -74,8 +78,17 @@ export const createUserChoiceTool = (onUserChoiceRequest?: OnUserChoiceRequest):
                     }
                 }
             } catch (error) {
+                // A dismissed card is an ANSWER of sorts ("don't ask me"), but it
+                // is not permission to pick for the user: say that explicitly so
+                // the model ends the turn and waits instead of "assuming" an
+                // option and continuing with the work.
+                const dismissed = error instanceof Error && /cancel/i.test(error.message)
                 return {
-                    error: `User choice request failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+                    error: dismissed
+                        ? '用户关闭了选择卡（没有作答）。不要替用户选择任何选项，也不要继续执行原计划；'
+                            + '在回复里说明你在等这个选择，然后结束本回合。'
+                        : `选择请求失败：${error instanceof Error ? error.message : 'Unknown error'}。`
+                            + '不要替用户选择任何选项；如果选择卡无法弹出，就在回复里直接用文字提问并结束本回合。',
                     question
                 }
             }

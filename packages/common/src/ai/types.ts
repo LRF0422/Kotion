@@ -120,6 +120,16 @@ export interface ToolDefinition {
      * (see {@link ToolExecutionContext}).
      */
     execute: (args: any, callId?: string, context?: ToolExecutionContext) => Promise<any>
+    /**
+     * This tool blocks on a HUMAN and must never hit an execution deadline.
+     *
+     * A deadline here is the host deciding for the user: `askUserChoice` used to
+     * be killed after 90s/180s, the tool returned "超时", and the model went on
+     * to answer/act without the choice it had just asked for. Tools that park on
+     * a person (choice cards, dynamic forms) set this; their own wait budget —
+     * if they have one — is their business, not the executor's.
+     */
+    waitsForUser?: boolean
     // Allow additional properties that might be required by AI library
     [key: string]: any
 }

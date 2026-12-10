@@ -6,7 +6,13 @@ import { FileItem } from "../FileContext";
 import { FileManagerDialogShell } from "../FileManagerDialogShell";
 import { MediaPlayer } from "../media/MediaPlayer";
 import { useResolvedMediaKind } from "../media/useResolvedMediaKind";
-import { getPreviewKind, formatFileSize, type PreviewKind } from "../../../utils/fileUtils";
+import { OfficePreviewPane } from "../office/OfficePreviewPane";
+import {
+    getPreviewKind,
+    formatFileSize,
+    isOfficePreviewKind,
+    type PreviewKind,
+} from "../../../utils/fileUtils";
 import { decodeTextBytes, looksBinary, readPreviewBytes } from "../../../utils/text-preview";
 import { useI18n } from "../../../i18n/use-i18n";
 
@@ -47,6 +53,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
     const kind: PreviewKind = file && !file.isFolder
         ? getPreviewKind(file.name, file.mediaType)
         : "none";
+    const officeKind = isOfficePreviewKind(kind) ? kind : null;
     const shouldLoadPdfBlob = kind === "pdf"
         && !urlOverride
         && !!file?.id
@@ -289,6 +296,24 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
     };
 
     const renderBody = () => {
+        // Office documents are converted in the browser by the host file
+        // service. They do not need a remote URL when a file-center id exists,
+        // so handle them before the generic "no url" fallback.
+        if (officeKind) {
+            if (!file?.id && !url) {
+                return <FallbackBody message={t('preview.officePreviewNoSource')} onDownload={handleDownload} />;
+            }
+            return (
+                <OfficePreviewPane
+                    fileId={file?.id ? String(file.id) : undefined}
+                    fileName={file.name}
+                    url={file?.id ? undefined : url || undefined}
+                    kind={officeKind}
+                    onDownload={handleDownload}
+                />
+            );
+        }
+
         if (kind === "pdf" && shouldLoadPdfBlob) {
             if (errored) {
                 return (

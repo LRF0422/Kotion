@@ -366,6 +366,54 @@ POST /llm/stream
 `AGENT_LEASE_LOST` / `AGENT_LEASE_HELD` / `AGENT_SEQ_CONFLICT` / `AGENT_RUN_TERMINAL` /
 `AGENT_INPUT_DUPLICATE` / `AGENT_PROTOCOL_UNSUPPORTED`。客户端只按 code 分支，不匹配文案。
 
+### 4.11 停止语义（用户点「停止」之后）
+
+停止是**对工作的决定**，不只是断开这一条流。一次取消之后有三件事必须成立，否则"停下 → 换指令"
+会变成"继续上一轮"：
+
+- **不再接受 steer**：`cancel()` 在发请求前就置 `cancelInFlightRef`，`steer()` 直接返回 false。
+  否则在取消的往返窗口里发出的新指令会被旧 run 收下，然后随取消一起丢掉（或夹进用户刚放弃的任务里）。
+  host 侧把它当作"这一轮没接住"，排队/新起一个 run；`start()` 会先等停止落地（锁在取消末尾才释放）。
+- **下一轮知道上一轮是被人停的**：被取消的 run 仍会把半成品投影进 transcript（assistant 文本、
+  已执行的工具、写过的 todo）。下一轮读到的是"没做完的计划"，而 agent prompt 又要求"清单没做完就别收尾"。
+  因此停止后的**第一个** run 通过 `contextNote` 带上 `USER_STOPPED_TURN_NOTE`
+  （`agent/stopped-turn.ts`）：那一轮不是失败、不是完成，残留项不是待办，只有用户明确要求才继续。
+  一次性消费，不跟随后续轮次。
+- **自动续跑不替用户开工**：长任务完成 / 表单被补填的两个 `onNotify` 路径原本会在空闲时自动起一轮。
+  停止之后它们被暂停（`autoTurnsPaused`），结果留在注册表里；用户的下一条指令到来时，
+  `takeStoppedTurnContext()` 把它们一并 claim 进**那一轮**的 `contextNote`，不再单独起 run。
+
+已知边界：`stoppedByUserRef`（客户端即时副本）只在内存里；**跨刷新由服务端投影补齐**：
+`SessionTranscriptProjector.onRunTerminal` 在投影一个 `CANCELLED` 的**根 run** 时，会把同一条
+`STOPPED_TURN_NOTE` 作为注入上下文（`name=__context__`，UI 投影不可见）插在该 run 自己的
+边界之后、更新一轮的用户消息之前。客户端副本仍然保留，因为下一轮可能在 finalize 投影落地**之前**
+就开始了；服务端按 `【上一轮已被中止】` 标记在边界后的 10 条消息里查重，避免对模型说两遍。
+标记前缀是两端契约（`packages/common/src/ai/agent/stopped-turn.ts` ↔
+`SessionTranscriptProjector`），改文案要一起改。子 run（`parentRunId != null`）不投影，所以级联取消
+不会写多条。
+
+### 4.12 插话语义（运行中用户消息）
+
+`user_message` input 是**运行中插话**，不是新一轮 run。两条规则缺一不可：
+
+- **安全边界**：只在「欠着的 tool result 都落地」时折叠进消息表（`owesToolResult()`：还有
+  pending 前端工具，或 `present_plan` 已提交、等用户决策）。此时到达的插话保持 `pending`
+  （不 ack、不进 checkpoint 的 `messages`），等这一批结果落盘后再应用；同一批里既有 tool results /
+  plan_decision 又有插话时，先应用结果，再应用插话。否则插话会插在 assistant `tool_calls` 与
+  tool result 之间 —— provider 会拒绝这种序列，模型也读不出"这条结果对应哪个调用"。
+- **交给模型判断时机**：应用时先在用户消息前放一条引擎自写的 `__nudge__` 提示
+  （`packages/common/src/ai/host/engine/steering.ts` 的 `USER_STEER_NOTE`）：这是插话，不是新
+  一轮任务；要求停止、改向、纠正做法或带紧急约束就立即照办，只是补充信息/追加要求就先做完
+  手头的任务再一并处理。用户自己的消息保持原文跟在后面，引擎不改写、不吞掉。
+
+提示是 prompt scaffolding，不属于会话：checkpoint 里保留（resume 后同一轮上下文不变），
+服务端 finalize 投影按 `ContextManager.isEngineAuthoredUserTurn`（`name=__nudge__`）丢弃。
+插话本身（用户原文）正常投影进 transcript，下一轮历史读到的仍是用户真正说过的话。
+
+停止/失败时仍停在 inbox 的插话不会丢：`preserveUnappliedSteers()` 在终态收尾前把用户原文补进
+transcript（不带提示，因为不会再有模型调用），并 best-effort ack。服务端 `repairToolPairing`
+会把悬挂的 tool result 占位补在这条用户消息之前，写出的序列仍然合法。
+
 ---
 
 ## 5. 状态所有权矩阵
@@ -621,11 +669,11 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/engine/run-engine.ts` | 客户端 run 引擎（P1）：主循环、工具挂起/恢复、checkpoint、取消、截断续写 |
 | `packages/common/src/ai/host/engine/journal.ts` | 事件追加：本地 seq、批量、响应丢失幂等 |
 | `packages/common/src/ai/host/engine/in-memory-state.ts` | 测试用状态 API（强制 fence/CAS/幂等） |
-| `packages/common/src/ai/host/engine/run-engine.check.ts` | 73 项端到端引擎自检（含 prompt 组装） |
+| `packages/common/src/ai/host/engine/run-engine.check.ts` | 112 项端到端引擎自检（含 prompt 组装、插话安全边界） |
 | `packages/common/src/ai/host/prompt.ts` | 领域无关 system prompt（Java `AgentPrompts` 的 TS 版）+ 纯文本 instruction |
 | `packages/common/src/ai/host/engine/event-channel.ts` | 本地事件 fan-out（多订阅者 + `afterSeq` 回放） |
 | `packages/common/src/ai/host/engine/run-manager.ts` | 传输无关的 run 管理（claim/attach/事件/串行驱动/心跳/恢复），`HostedAgentClient` 只剩产品端口 |
-| `packages/common/src/ai/host/engine/run-manager.check.ts` | 13 项适配器级集成自检：创建→流→工具→resume→换 host 恢复→取消 |
+| `packages/common/src/ai/host/engine/run-manager.check.ts` | 24 项适配器级集成自检：创建→流→工具→resume→换 host 恢复→取消 |
 | `packages/common/src/ai/host/engine/native-tools.ts` | 引擎内联工具：todos/scratchpad/run_state/memory/web/plan + `delegate` / `wait_for_children`（子 run） |
 | `packages/core/src/ai/host/api-transport.ts` | 状态 API 的 HTTP 实现（映射 `AgentStateError`） |
 | `packages/core/src/ai/host/llm-transport.ts` | `/llm/stream` 的 SSE 客户端（解平台 `{code,success,data}` 信封） |
@@ -640,8 +688,8 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `backend/.../core/web/LlmStreamController.java` | 无状态 LLM SSE 代理 + 16 项单测 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（77 passed）、
-`pnpm --filter @kn/common check:agent-runtime`（73 passed）、
-`pnpm --filter @kn/common check:agent-manager`（13 passed）。
+`pnpm --filter @kn/common check:agent-runtime`（112 passed）、
+`pnpm --filter @kn/common check:agent-manager`（24 passed）。
 
 **运行时状态**：P1 引擎、P2 状态 API 与 UI 适配器都已接线——`HostedAgentClient` 在 core 启动时
 通过 `configureAgentClientFactory` 注册，`useEditorAgent` 取到它之后新聊天 run 由本地引擎执行。

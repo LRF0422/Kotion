@@ -85,6 +85,27 @@ public class SessionTranscriptProjector {
     /** Per-ask truncation inside the digest. */
     private static final int FOLD_INTENT_MAX_CHARS = 120;
 
+    /**
+     * Durable record that a run ended because the user stopped it (or a newer
+     * instruction superseded it). A cancelled run still projects its partial
+     * work — assistant text, the tool calls that ran, the todo list it wrote — and
+     * the next run reads that as an unfinished plan: stop, then ask something
+     * else, used to continue the abandoned task.
+     *
+     * <p>The client sends the same note immediately as per-turn context (it may
+     * start the next run before this projection lands), so the projection skips
+     * its copy when the transcript already carries one near the boundary. The
+     * marker prefix is the contract between the two; keep the wording in
+     * {@code packages/common/src/ai/agent/stopped-turn.ts} in step.
+     */
+    private static final String STOPPED_TURN_MARKER = "【上一轮已被中止】";
+    private static final String STOPPED_TURN_NOTE = STOPPED_TURN_MARKER + "\n"
+            + "上一轮运行被主动停止（用户点了「停止」，或新指令取代了它）：那一轮不是失败，也不算完成。\n"
+            + "那一轮留下的任务清单、未执行的工具调用和没写完的步骤都不是待办，不要自动接着做，也不要为了“收尾”再改文档或再跑工具。\n"
+            + "只处理用户本轮的新指令；只有用户本轮明确要求继续上一轮的工作时，才接着上一轮做。";
+    /** How far back a client-sent copy of the note may sit when deduping. */
+    private static final int STOPPED_NOTE_DEDUPE_WINDOW = 10;
+
     private final ChatSessionStore store;
     private final CheckpointStore checkpointStore;
     private final ObjectMapper objectMapper;
@@ -259,8 +280,9 @@ public class SessionTranscriptProjector {
                             }
                             // User turns adopted mid-run ARE conversation and must
                             // land in the log; the engine's own user turns (the
-                            // injected context block and the truncation nudge) are
-                            // prompt scaffolding and never context.
+                            // injected context block, the truncation nudge and the
+                            // mid-run steering note) are prompt scaffolding and
+                            // never context.
                             if ("user".equals(role)
                                     && ContextManager.isEngineAuthoredUserTurn(message)) {
                                 continue;
@@ -283,6 +305,13 @@ public class SessionTranscriptProjector {
                                 ? checkpoint.getInputMessageCount()
                                 : checkpoint.getInputMessageCount() - 1;
                         int insertAt = Math.min(Math.max(boundary, 0), state.messages.size());
+                        // A stop is a fact the transcript has to keep, or a
+                        // reload makes the abandoned turn look like work in
+                        // progress and the next run resumes it. Even a run that
+                        // produced nothing stopped the user's turn.
+                        if (userStopped(run) && !hasStoppedNoteNear(state, insertAt)) {
+                            produced.add(ContextManager.injectedContextMessage(STOPPED_TURN_NOTE));
+                        }
                         state.insertAll(insertAt, produced);
                     }
                     trim(state, run.getConversationId());
@@ -360,6 +389,29 @@ public class SessionTranscriptProjector {
     }
 
     // ==================== canonical ====================
+
+    /** A run the user brought to a stop: not a failure, not a completion. */
+    private static boolean userStopped(AgentRun run) {
+        return run != null && "CANCELLED".equalsIgnoreCase(run.getStatus());
+    }
+
+    /**
+     * The client already sent this stop's note as per-turn context (it may start
+     * the next run before this projection lands), so do not tell the model twice.
+     * Only the messages from the run's own boundary on are considered: a stop in
+     * an earlier turn must not suppress this one.
+     */
+    private static boolean hasStoppedNoteNear(State state, int fromIndex) {
+        int start = Math.max(fromIndex, state.messages.size() - STOPPED_NOTE_DEDUPE_WINDOW);
+        for (int i = state.messages.size() - 1; i >= start; i--) {
+            ChatMessage message = state.messages.get(i);
+            if (message != null && message.getContent() != null
+                    && message.getContent().contains(STOPPED_TURN_MARKER)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private void appendInput(State state, List<ChatMessage> input) {
         if (input == null) {

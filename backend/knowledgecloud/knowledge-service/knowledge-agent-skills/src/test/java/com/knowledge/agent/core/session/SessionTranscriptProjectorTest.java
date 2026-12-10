@@ -140,6 +140,118 @@ class SessionTranscriptProjectorTest {
     }
 
     @Test
+    void cancelledRunRecordsADurableStopNote() throws Exception {
+        // The user stopped the run after it produced a partial answer. The
+        // transcript must keep that fact, or a reload makes the abandoned turn
+        // look like work in progress and the next run resumes it.
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setCreateTime(100L);
+        existing.setModelMessagesJson("[{\"role\":\"user\",\"content\":\"hi\"}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setInputMessageCount(2);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("sys").build(),
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("started the task").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        AgentRun cancelled = run("run-1");
+        cancelled.setStatus("CANCELLED");
+        projector.onRunTerminal(cancelled);
+
+        AgentChatSessionEntity saved = captureSaved();
+        JsonNode model = mapper.readTree(saved.getModelMessagesJson());
+        assertEquals(3, model.size(), "user + partial assistant + stop note");
+        JsonNode note = model.get(2).path("m");
+        assertEquals("user", note.path("role").asText());
+        assertEquals("__context__", note.path("name").asText());
+        String noteText = note.path("content").asText();
+        assertTrue(noteText.contains("【上一轮已被中止】"), noteText);
+        assertTrue(noteText.contains("不是待办"), noteText);
+        // Hidden from the UI projection — it is model context, not a bubble.
+        JsonNode ui = mapper.readTree(saved.getMessagesJson());
+        assertEquals(2, ui.size());
+    }
+
+    @Test
+    void stopNoteIsNotDuplicatedWhenTheClientAlreadySentIt() throws Exception {
+        // The client sends the same note immediately with the next turn (it may
+        // start before this projection lands); the durable copy must not repeat
+        // it in the model log.
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setCreateTime(100L);
+        existing.setModelMessagesJson("[{\"role\":\"user\",\"content\":\"hi\"},"
+                + "{\"role\":\"user\",\"name\":\"__context__\","
+                + "\"content\":\"<context>\\n【上一轮已被中止】\\n那一轮不是失败。\\n</context>\"}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setInputMessageCount(2);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("sys").build(),
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("started the task").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        AgentRun cancelled = run("run-1");
+        cancelled.setStatus("CANCELLED");
+        projector.onRunTerminal(cancelled);
+
+        AgentChatSessionEntity saved = captureSaved();
+        JsonNode model = mapper.readTree(saved.getModelMessagesJson());
+        int notes = 0;
+        for (JsonNode node : model) {
+            if (node.path("m").path("content").asText("").contains("【上一轮已被中止】")) {
+                notes++;
+            }
+        }
+        assertEquals(1, notes, "the client copy already told the model");
+    }
+
+    @Test
+    void completedRunHasNoStopNote() throws Exception {
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setCreateTime(100L);
+        existing.setModelMessagesJson("[{\"role\":\"user\",\"content\":\"hi\"}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setInputMessageCount(2);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("sys").build(),
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("done").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        AgentRun completed = run("run-1");
+        completed.setStatus("COMPLETED");
+        projector.onRunTerminal(completed);
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(2, model.size());
+    }
+
+    @Test
     void terminalRunInsertsBeforeANewerTurnsUser() throws Exception {
         // A newer run already appended its user turn at index 1.
         AgentChatSessionEntity existing = new AgentChatSessionEntity();

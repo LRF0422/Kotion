@@ -36,6 +36,7 @@ import { registerCoreAgentTools, registerCoreToolFactories } from "./ai/tools/re
 import { registerOffscreenEditorBridge, setMaxOffscreenSessions } from "./ai/offscreen"
 import { registerAgentDocumentBridge } from "./ai/agentdoc"
 import { registerAgentRuntime } from "./ai/agent/runtime"
+import { createAgentRuntimeService } from "./ai/runtime/agent-runtime-service"
 import { registerAgentPaneHost } from "./components/AgentPaneHostImpl"
 import { AIAssistantPage } from "./pages/AIAssistantPage"
 import { registerPageEditWindow } from "./components/PageEditWindowImpl"
@@ -55,7 +56,8 @@ import { uploadTaskService } from "./services/upload/upload-task-service";
 import { fileService } from "./services/file/file-service";
 import { createPluginMarketplaceService } from "./services/plugin-marketplace";
 import { createPluginDevHost } from "@kn/common";
-import { PluginPublisherHost } from "./components/Shop/PluginUploader/PluginPublisherHost";
+import { PluginPublisherHost } from "./components/Shop/PluginUploader/PluginPublisherHost"
+import { AgentApprovalInbox } from "./components/AgentApprovalInbox";
 
 const { createBrowserRouter,
     createRoutesFromElements, Route, RouterProvider, Provider, EntitlementsProvider,
@@ -411,6 +413,13 @@ export const App: React.FC<AppProps> = (props) => {
         // platform: on a host without durable storage the shortcuts live for one session.
         manager.registerCoreService('runtimeMenus', runtimeMenus)
         manager.registerCoreService('pinnedPages', pinnedPages)
+        // Plugin-facing Agent runtime (P0): scoped runs + direct capability
+        // invocation. Registered as a core service so plugins never import
+        // @kn/core, and in the SDK's own registry so non-React plugin code can
+        // resolve the same instance.
+        const agentRuntime = createAgentRuntimeService({ pluginManager: manager })
+        manager.registerCoreService('agentRuntime', agentRuntime)
+        common.registerAgentRuntimeService(agentRuntime)
         // Read the durable list once, as early as possible — the rail paints from it.
         void pinnedPages.hydrate().catch((error) => {
             logger.warn('pinnedPages: hydrate failed', error)
@@ -637,6 +646,7 @@ export const App: React.FC<AppProps> = (props) => {
                 {router ? <RouterProvider router={router} /> : null}
                 </AgentPaneProvider>
                 <Toaster />
+                <AgentApprovalInbox />
             </Provider>
             </ResponsiveProvider>
         </ThemeProvider>

@@ -130,10 +130,53 @@ export const isTextFile = (filename: string): boolean => {
 /**
  * Kind of inline preview a file supports.
  * 'media' is an ambiguous audio/video container that needs metadata probing.
+ * 'word' | 'excel' | 'ppt' are rendered by the host FileService's Office
+ * preview capability (client-side, no server conversion).
  * 'none' means the file cannot be previewed in the browser.
  */
-export type PreviewKind = 'image' | 'video' | 'audio' | 'media' | 'pdf' | 'text' | 'none';
+export type PreviewKind =
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'media'
+    | 'pdf'
+    | 'text'
+    | 'word'
+    | 'excel'
+    | 'ppt'
+    | 'none';
 export type MediaTypeHint = string | { value?: string } | null | undefined;
+
+/**
+ * Extensions the host Office preview renderers can parse in the browser.
+ * Keep in sync with `packages/core/src/services/file/office-preview.ts`.
+ */
+const WORD_EXTENSIONS = new Set(['docx', 'docm', 'dotx']);
+const EXCEL_EXTENSIONS = new Set(['xlsx', 'xlsm', 'xlsb', 'xls', 'ods']);
+const PPT_EXTENSIONS = new Set(['pptx', 'pptm', 'ppsx', 'potx']);
+
+/** Office kind for a file extension, or null when no browser renderer exists. */
+export const getOfficePreviewKind = (filename: string): 'word' | 'excel' | 'ppt' | null => {
+    const extension = getFileExtension(filename);
+    if (WORD_EXTENSIONS.has(extension)) return 'word';
+    if (EXCEL_EXTENSIONS.has(extension)) return 'excel';
+    if (PPT_EXTENSIONS.has(extension)) return 'ppt';
+    return null;
+};
+
+/** True for the Office preview kinds handled by `renderOfficePreview`. */
+export const isOfficePreviewKind = (kind: PreviewKind): kind is 'word' | 'excel' | 'ppt' =>
+    kind === 'word' || kind === 'excel' || kind === 'ppt';
+
+const OFFICE_MIME_TYPES: Array<[RegExp, 'word' | 'excel' | 'ppt']> = [
+    [/^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.(document|template)$/i, 'word'],
+    [/^application\/vnd\.ms-word\./i, 'word'],
+    [/^application\/vnd\.openxmlformats-officedocument\.spreadsheetml\./i, 'excel'],
+    [/^application\/vnd\.ms-excel/i, 'excel'],
+    [/^application\/vnd\.oasis\.opendocument\.spreadsheet$/i, 'excel'],
+    [/^application\/vnd\.openxmlformats-officedocument\.presentationml\./i, 'ppt'],
+    [/^application\/vnd\.ms-powerpoint\.presentation\./i, 'ppt'],
+];
 
 const normalizeMediaTypeHint = (hint: MediaTypeHint): string => {
     const value = typeof hint === 'string' ? hint : hint?.value;
@@ -144,6 +187,13 @@ const normalizeMediaTypeHint = (hint: MediaTypeHint): string => {
 export const getPreviewKind = (filename: string, mediaType?: MediaTypeHint): PreviewKind => {
     const hint = normalizeMediaTypeHint(mediaType);
     const extension = getFileExtension(filename);
+
+    // Office documents are identified by extension first. Backend MIME labels
+    // are frequently generic ("OTHER") or wrong, while the suffix is what the
+    // uploaded bytes actually came from.
+    const officeKind = getOfficePreviewKind(filename);
+    if (officeKind) return officeKind;
+
     if (extension === 'webm') {
         return hint.startsWith('audio/') || hint === 'audio' ? 'audio' : 'media';
     }
@@ -160,6 +210,16 @@ export const getPreviewKind = (filename: string, mediaType?: MediaTypeHint): Pre
     if (isAudioFile(filename)) return 'audio';
     if (isPdfFile(filename)) return 'pdf';
     if (isTextFile(filename)) return 'text';
+
+    // Only consult an Office MIME type when there is no suffix. A concrete
+    // non-Office suffix wins over the label: CSV exports often carry
+    // `application/vnd.ms-excel` and legacy `.doc` files can be mislabelled
+    // with the OOXML MIME type.
+    if (extension) return 'none';
+    if (hint === 'word' || hint === 'excel' || hint === 'ppt') return hint;
+    for (const [pattern, kind] of OFFICE_MIME_TYPES) {
+        if (pattern.test(hint)) return kind;
+    }
     return 'none';
 };
 

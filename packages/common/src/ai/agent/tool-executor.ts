@@ -403,9 +403,16 @@ export class EditorToolExecutor {
                 const work = documentId
                     ? withDocumentWrite(documentId, run, { label: name })
                     : run()
-                const deadline = mutating
-                    ? (this.executionTimeoutMs?.mutating ?? DEFAULT_MUTATING_TOOL_TIMEOUT_MS)
-                    : (this.executionTimeoutMs?.readOnly ?? DEFAULT_READ_TOOL_TIMEOUT_MS)
+                // A tool waiting on a person has no deadline. Timing it out does
+                // not "unstick" the run — it answers the question on the user's
+                // behalf with an error, and the model then continues without the
+                // choice/form it explicitly asked for. The tool owns any wait
+                // budget it wants (dynamic forms do); the executor does not.
+                const deadline = definition.waitsForUser === true
+                    ? 0
+                    : mutating
+                        ? (this.executionTimeoutMs?.mutating ?? DEFAULT_MUTATING_TOOL_TIMEOUT_MS)
+                        : (this.executionTimeoutMs?.readOnly ?? DEFAULT_READ_TOOL_TIMEOUT_MS)
                 const result = deadline > 0
                     ? await raceToolDeadline(work, deadline, name, {
                         tool: toolName,
