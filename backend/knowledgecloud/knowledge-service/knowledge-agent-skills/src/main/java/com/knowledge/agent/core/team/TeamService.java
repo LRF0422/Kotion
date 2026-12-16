@@ -45,6 +45,8 @@ public class TeamService {
 
     /** agent_chat_session.session_kind for a member-owned conversation. */
     public static final String SESSION_KIND_TEAM_MEMBER = "team_member";
+    /** agent_chat_session.session_kind for a delegated sub-agent conversation. */
+    public static final String SESSION_KIND_SUBAGENT = "subagent";
 
     private final TeamStore store;
     private final ChatSessionStore sessions;
@@ -450,6 +452,14 @@ public class TeamService {
         }
         String conversationId = trim(cmd.getConversationId());
         if (conversationId == null) {
+            return null;
+        }
+        // A delegated sub-agent session is its own read-only conversation; a
+        // root run there is not a team coordinator chat.
+        AgentChatSessionEntity currentSession =
+                sessions.get(cmd.getTenantId(), cmd.getUserId(), conversationId);
+        if (currentSession != null
+                && SESSION_KIND_SUBAGENT.equals(currentSession.getSessionKind())) {
             return null;
         }
         // A team member's session is a first-class conversation: continuing it

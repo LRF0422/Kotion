@@ -80,7 +80,7 @@ export interface ChatSessionMeta {
      * spawned them.
      */
     parentSessionId?: string
-    /** Server-owned kind: `chat` or `team_member`. */
+    /** Server-owned kind: `chat`, `team_member` or `subagent`. */
     sessionKind?: string
     /** Agent identity of a team member session (server-owned). */
     agentName?: string

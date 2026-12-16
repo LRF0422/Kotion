@@ -134,6 +134,10 @@ member runs（有限 run）→ 结果以事件回到总线
 - **每个团队成员是一个子会话。** `team_spawn` 会确保成员有 `team_member_<memberId>` 会话，
   记录父会话和 agent 身份；成员 run（spawn 或总线唤醒）的 `conversationId` 就是这个会话。
   成员的最终答复、工具调用、思考过程都落在自己的 transcript 里，不再混进主 Agent 会话。
+- **`delegate` 委派的子 Agent 也是会话。** 子 run 的 id 同时是它的会话 id（客户端拿到的
+  `subRunId` 可直接用于导航），会话 `parent_session_id` 指向发起委派的会话，
+  `session_kind=subagent`；主会话的「Sub-agent delegations」行提供「打开子会话」入口。
+  子 Agent 会话当前是只读视图（委派/结果回传由父会话负责），会话树上可继续展开它自己委派的下级。
 - **会话列表分级展示。** 左边会话栏按 `parent_session_id` 建树：子会话缩进显示在父会话下，
   父节点可折叠/展开（折叠状态记在本地）；定位到子会话时自动展开全部祖先。会话历史下拉
   （dock）同样按树缩进。聊天头部显示 `根 / … / 当前` 面包屑，点击祖先可返回。成员会话

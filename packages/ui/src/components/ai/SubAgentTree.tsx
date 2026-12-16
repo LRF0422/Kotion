@@ -17,6 +17,7 @@ import {
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    ExternalLink,
     Loader2,
     Pin,
     PinOff,
@@ -162,6 +163,7 @@ export interface SubAgentTreeLabels {
     unpin: string
     close: string
     runId: string
+    openSession: string
 }
 
 /** English fallbacks; hosts override with translated values. */
@@ -185,6 +187,7 @@ export const defaultSubAgentTreeLabels: SubAgentTreeLabels = {
     unpin: 'Unpin',
     close: 'Close',
     runId: 'run',
+    openSession: 'Open child chat',
 }
 
 /**
@@ -214,6 +217,7 @@ export const buildSubAgentTreeLabels = (
     unpin: t('ai.chat.subAgentUnpin'),
     close: t('ai.chat.subAgentClose'),
     runId: t('ai.chat.subAgentRunId'),
+    openSession: t('ai.chat.subAgentOpenSession'),
 })
 
 export interface SubAgentTreeProps {
@@ -230,6 +234,8 @@ export interface SubAgentTreeProps {
      * main agent uses). When omitted a compact built-in timeline is shown.
      */
     renderDetail?: (sub: SubRunView, toolCalls: SubToolCallView[]) => React.ReactNode
+    /** Open the child's own conversation session (ds sub-agent sessions). */
+    onOpenSession?: (subRunId: string) => void
     /** Initial expansion of the group. Defaults to open while any child runs. */
     defaultOpen?: boolean
     className?: string
@@ -384,6 +390,8 @@ interface SubAgentRowProps {
     toolCalls: SubToolCallView[]
     labels: SubAgentTreeLabels
     renderDetail?: SubAgentTreeProps['renderDetail']
+    /** Open the child's conversation session, when the host has sessions. */
+    onOpenSession?: (subRunId: string) => void
     open: boolean
     pinned: boolean
     onOpenChange: (open: boolean) => void
@@ -392,7 +400,7 @@ interface SubAgentRowProps {
 }
 
 const SubAgentRow: React.FC<SubAgentRowProps> = ({
-    sub, toolCalls, labels, renderDetail,
+    sub, toolCalls, labels, renderDetail, onOpenSession,
     open, pinned, onOpenChange, onClose, onTogglePin,
 }) => {
     const finishedTools = toolCalls.filter(call => call.status !== 'running').length
@@ -465,6 +473,20 @@ const SubAgentRow: React.FC<SubAgentRowProps> = ({
                             {labels.runId} {sub.subRunId}
                         </p>
                     </div>
+                    {onOpenSession && (
+                        <button
+                            type="button"
+                            aria-label={labels.openSession}
+                            title={labels.openSession}
+                            onClick={() => {
+                                onOpenSession(sub.subRunId)
+                                onClose()
+                            }}
+                            className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
+                    )}
                     <button
                         type="button"
                         aria-pressed={pinned}
@@ -526,6 +548,7 @@ export const SubAgentTree: React.FC<SubAgentTreeProps> = ({
     labels,
     renderDetail,
     defaultOpen,
+    onOpenSession,
     className,
 }) => {
     const l = useMemo(() => ({ ...defaultSubAgentTreeLabels, ...labels }), [labels])
@@ -644,6 +667,7 @@ export const SubAgentTree: React.FC<SubAgentTreeProps> = ({
                             onOpenChange={next => handleOpenChange(sub.subRunId, next)}
                             onClose={closePopover}
                             onTogglePin={() => setPinned(value => !value)}
+                            onOpenSession={onOpenSession}
                         />
                     ))}
                 </div>

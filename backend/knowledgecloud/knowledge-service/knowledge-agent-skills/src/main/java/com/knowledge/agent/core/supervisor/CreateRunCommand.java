@@ -17,6 +17,9 @@ public class CreateRunCommand {
 
     private String conversationId;
 
+    /** Optional name for a delegated child run (shown on its own session). */
+    private String agentName;
+
     private String model;
 
     /** execute | plan */

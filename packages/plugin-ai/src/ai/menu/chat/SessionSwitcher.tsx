@@ -12,6 +12,7 @@ import type { ChatSessionMeta } from '../chat-sessions'
 import {
     buildSessionTree,
     flattenSessionTree,
+    isAgentSession,
     sessionPageTitle,
     splitArchivedSessions,
 } from './session-list'
@@ -102,7 +103,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
         const isActive = s.id === activeSessionId
         const title = s.title || t('ai.chat.newChat')
         const pageTitle = sessionPageTitle(s)
-        const isAgent = s.sessionKind === 'team_member' || !!s.agentName
+        const isAgent = isAgentSession(s)
         const actionLabel = archived
             ? t('ai.chat.sessions.restoreChat', { title })
             : t('ai.chat.sessions.archiveChat', { title })

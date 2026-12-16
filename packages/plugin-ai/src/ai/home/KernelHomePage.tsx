@@ -589,6 +589,7 @@ export const KernelHomePage: React.FC = () => {
                             onRunStatus={handleRunStatus}
                             onArtifacts={handleArtifacts}
                             controlsRef={controlsRef}
+                            onOpenSession={handleSelectSession}
                         />
                     </div>
                 ))}

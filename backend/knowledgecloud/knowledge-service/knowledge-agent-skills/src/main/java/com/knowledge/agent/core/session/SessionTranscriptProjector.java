@@ -55,6 +55,20 @@ import java.util.Set;
 @Component
 public class SessionTranscriptProjector {
 
+    /** agent_chat_session.session_kind for a delegated sub-agent conversation. */
+    public static final String SESSION_KIND_SUBAGENT = "subagent";
+
+    /**
+     * Mirrors the client's deterministic child names (SubAgentTree): when the
+     * model did not name a delegate, the sidebar shows the same name as the
+     * parent's sub-agent row because both derive it from the child run id.
+     */
+    private static final String[] SUB_AGENT_NAMES = {
+            "Nova", "Atlas", "Iris", "Orion", "Luna", "Vega", "Milo", "Ivy",
+            "Juno", "Remy", "Aria", "Kai", "Sage", "Leo", "Nina", "Theo",
+            "Cora", "Ezra", "Maya", "Finn", "Rowan", "Lena", "Ash", "Noa"
+    };
+
     private static final int SCHEMA_VERSION = 3;
     private static final int MAX_MODEL_MESSAGES = 400;
     private static final int MAX_CONTENT_CHARS = 20000;
@@ -229,6 +243,86 @@ public class SessionTranscriptProjector {
             log.warn("Session history prepare CAS exhausted for {}", run.getConversationId());
             return history;
         }
+    }
+
+    /**
+     * Seed the child session when a delegated run is created.
+     *
+     * <p>A delegated child now owns its conversation (its run id is the session
+     * id). Its run history is already written into the session's model log here
+     * (system persona + task) so the terminal projection only appends the turns
+     * the child produced, and the sidebar can show the task while the child is
+     * still running. The parent keeps its own transcript; the child's in-flight
+     * sub-agent tree remains a summary on the parent.
+     */
+    public void projectChildSessionStart(AgentRun run, String parentSessionId,
+                                         String agentName, List<ChatMessage> history) {
+        if (run == null || parentSessionId == null || parentSessionId.trim().isEmpty()
+                || run.getUserId() == null || run.getTenantId() == null
+                || run.getConversationId() == null || run.getConversationId().trim().isEmpty()) {
+            return;
+        }
+        synchronized (lockFor(run.getConversationId())) {
+            State state = new State();
+            if (history != null) {
+                for (ChatMessage message : history) {
+                    if (message != null) {
+                        state.add(forLog(message));
+                    }
+                }
+            }
+            ArrayNode ui = toUi(state);
+            long now = System.currentTimeMillis();
+            String name = agentName == null ? null : agentName.trim();
+            if (name == null || name.isEmpty()) {
+                name = subAgentName(run.getRunId());
+            }
+            String title = ThreadSummarizer.titleFrom(history);
+            if (title == null || title.trim().isEmpty()) {
+                title = name;
+            }
+            // Metadata first: upsertAgentMeta owns the tree/agent columns; the
+            // transcript write below preserves them.
+            AgentChatSessionEntity meta = new AgentChatSessionEntity();
+            meta.setSessionId(run.getConversationId());
+            meta.setTenantId(run.getTenantId());
+            meta.setUserId(run.getUserId());
+            meta.setTitle(title);
+            meta.setParentSessionId(parentSessionId.trim());
+            meta.setSessionKind(SESSION_KIND_SUBAGENT);
+            meta.setAgentName(name);
+            meta.setMessageCount(0);
+            meta.setCreateTime(now);
+            meta.setUpdateTime(now);
+            store.upsertAgentMeta(meta);
+
+            AgentChatSessionEntity transcript = new AgentChatSessionEntity();
+            transcript.setSessionId(run.getConversationId());
+            transcript.setTenantId(run.getTenantId());
+            transcript.setUserId(run.getUserId());
+            transcript.setTitle(title);
+            transcript.setMessagesJson(writeUi(ui));
+            transcript.setModelMessagesJson(writeState(state));
+            transcript.setMessageCount(ui.size());
+            transcript.setSchemaVersion(SCHEMA_VERSION);
+            transcript.setAsOfSeq(0L);
+            transcript.setCreateTime(now);
+            transcript.setUpdateTime(now);
+            store.saveTranscript(transcript);
+        }
+    }
+
+    /** Java twin of the client's {@code subAgentDisplayName} fallback. */
+    static String subAgentName(String runId) {
+        if (runId == null) {
+            return SUB_AGENT_NAMES[0];
+        }
+        int hash = 0;
+        for (int i = 0; i < runId.length(); i++) {
+            hash = hash * 31 + runId.charAt(i);
+        }
+        long unsigned = hash & 0xffffffffL;
+        return SUB_AGENT_NAMES[(int) (unsigned % SUB_AGENT_NAMES.length)];
     }
 
     /** Insert the assistant/tool turns produced by a terminal run. */
@@ -1180,12 +1274,26 @@ public class SessionTranscriptProjector {
     }
 
     private boolean eligible(AgentRun run) {
-        return run != null
-                && run.getParentRunId() == null
-                && run.getUserId() != null
-                && run.getTenantId() != null
-                && run.getConversationId() != null
-                && !run.getConversationId().trim().isEmpty();
+        if (run == null || run.getUserId() == null || run.getTenantId() == null
+                || run.getConversationId() == null
+                || run.getConversationId().trim().isEmpty()) {
+            return false;
+        }
+        if (run.getParentRunId() == null) {
+            return true;
+        }
+        // A delegated child owns a subagent conversation; plain children
+        // (legacy/workspace work) still only live in the parent's tree.
+        try {
+            AgentChatSessionEntity session = store.get(run.getTenantId(), run.getUserId(),
+                    run.getConversationId());
+            return session != null
+                    && SESSION_KIND_SUBAGENT.equals(session.getSessionKind());
+        } catch (Exception e) {
+            log.warn("Child session lookup failed for {}: {}", run.getConversationId(),
+                    e.getMessage());
+            return false;
+        }
     }
 
     private String role(ChatMessage message) {

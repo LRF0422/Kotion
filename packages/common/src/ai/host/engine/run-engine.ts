@@ -778,11 +778,18 @@ export class AgentRunEngine {
                     team: this.options.team,
                 })
                 if (native.ok && resolved === 'team_spawn') {
-                    const spawned = native.result as { subRunId?: string } | null
+                    const spawned = native.result as {
+                        subRunId?: string
+                        memberName?: string
+                    } | null
                     if (spawned?.subRunId) {
                         const task = String(parseToolArgs(call.arguments).task ?? '')
                         this.journal!.append({
-                            type: 'sub.spawned', callId: call.callId, subRunId: spawned.subRunId, task,
+                            type: 'sub.spawned',
+                            callId: call.callId,
+                            subRunId: spawned.subRunId,
+                            task,
+                            agentName: spawned.memberName,
                         })
                         this.runState!.delegations.push({
                             callId: call.callId, subRunId: spawned.subRunId, task,
@@ -874,10 +881,14 @@ export class AgentRunEngine {
         const args = parseToolArgs(argsJson)
         const task = String(args.task ?? '').trim()
         if (!task) return { ok: false, error: 'delegate 需要 task' }
+        const name = typeof args.name === 'string' && args.name.trim()
+            ? args.name.trim()
+            : undefined
         try {
             const spawned = await port.spawn(
                 {
                     task,
+                    name,
                     systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : undefined,
                     maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : undefined,
                 },
@@ -896,7 +907,13 @@ export class AgentRunEngine {
                 return { ok: false, error: '用户已停止运行，子 agent 已取消' }
             }
             this.runState!.delegations.push({ callId, subRunId: spawned.subRunId, task })
-            this.journal!.append({ type: 'sub.spawned', callId, subRunId: spawned.subRunId, task })
+            this.journal!.append({
+                type: 'sub.spawned',
+                callId,
+                subRunId: spawned.subRunId,
+                task,
+                agentName: name,
+            })
             return {
                 ok: true,
                 result: {

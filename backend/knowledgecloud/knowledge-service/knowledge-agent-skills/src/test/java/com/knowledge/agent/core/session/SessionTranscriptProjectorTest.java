@@ -786,6 +786,77 @@ class SessionTranscriptProjectorTest {
         return captor.getValue();
     }
 
+    @Test
+    void subAgentStartSeedsAChildSessionWithParentAndDerivedName() throws Exception {
+        AgentRun run = run("child-run-1");
+        run.setConversationId("child-run-1");
+        run.setParentRunId("parent-run-1");
+        List<ChatMessage> history = new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("child persona").build(),
+                user("调研 2025 年数据")
+        ));
+
+        projector.projectChildSessionStart(run, "parent-session-1", null, history);
+
+        ArgumentCaptor<AgentChatSessionEntity> meta =
+                ArgumentCaptor.forClass(AgentChatSessionEntity.class);
+        verify(store).upsertAgentMeta(meta.capture());
+        assertEquals("child-run-1", meta.getValue().getSessionId());
+        assertEquals("parent-session-1", meta.getValue().getParentSessionId());
+        assertEquals(SessionTranscriptProjector.SESSION_KIND_SUBAGENT,
+                meta.getValue().getSessionKind());
+        assertEquals(SessionTranscriptProjector.subAgentName("child-run-1"),
+                meta.getValue().getAgentName());
+        assertTrue(meta.getValue().getTitle().contains("调研"));
+
+        ArgumentCaptor<AgentChatSessionEntity> transcript =
+                ArgumentCaptor.forClass(AgentChatSessionEntity.class);
+        verify(store).saveTranscript(transcript.capture());
+        JsonNode model = mapper.readTree(transcript.getValue().getModelMessagesJson());
+        assertEquals(2, model.size());
+        assertEquals("system", model.get(0).path("m").path("role").asText());
+        assertEquals("user", model.get(1).path("m").path("role").asText());
+        JsonNode ui = mapper.readTree(transcript.getValue().getMessagesJson());
+        assertEquals(1, ui.size());
+        assertEquals("调研 2025 年数据", ui.get(0).path("content").asText());
+    }
+
+    @Test
+    void childRunTerminalIsProjectedIntoItsOwnSubAgentSession() throws Exception {
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("child-run-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("调研");
+        existing.setSessionKind(SessionTranscriptProjector.SESSION_KIND_SUBAGENT);
+        existing.setModelMessagesJson("[{\"m\":{\"role\":\"system\",\"content\":\"sys\"},"
+                + "\"t\":1},{\"m\":{\"role\":\"user\",\"content\":\"任务\"},\"t\":2}]");
+        when(store.get(1L, 2L, "child-run-1")).thenReturn(existing);
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("child-run-1");
+        checkpoint.setInputMessageCount(2);
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("sys").build(),
+                ChatMessage.builder().role("user").content("任务").build(),
+                ChatMessage.builder().role("assistant").content("完成").build()
+        )));
+        when(checkpointStore.load("child-run-1")).thenReturn(checkpoint);
+        AgentRun child = run("child-run-1");
+        child.setConversationId("child-run-1");
+        child.setParentRunId("parent-run-1");
+
+        projector.onRunTerminal(child);
+
+        AgentChatSessionEntity saved = captureSaved();
+        JsonNode model = mapper.readTree(saved.getModelMessagesJson());
+        assertEquals(3, model.size());
+        JsonNode ui = mapper.readTree(saved.getMessagesJson());
+        assertEquals(2, ui.size());
+        assertEquals("任务", ui.get(0).path("content").asText());
+        assertEquals("完成", ui.get(1).path("content").asText());
+    }
+
     private AgentRun run(String runId) {
         AgentRun run = new AgentRun();
         run.setRunId(runId);

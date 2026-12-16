@@ -35,6 +35,8 @@ interface MessageBubbleProps {
     isStreaming?: boolean
     /** Reveal a cited block in the editor (wired by the chat surface). */
     onRevealReference?: (ref: BlockReference) => void
+    /** Open a delegated child's own conversation session. */
+    onOpenSession?: (sessionId: string) => void
 }
 
 /**
@@ -48,6 +50,7 @@ export const MessageBubble = React.memo(function MessageBubble({
     message,
     isStreaming = false,
     onRevealReference,
+    onOpenSession,
 }: MessageBubbleProps) {
     const { t } = useTranslation()
     const imageViewer = useImageViewerLabels()
@@ -149,6 +152,7 @@ export const MessageBubble = React.memo(function MessageBubble({
                         subRuns={message.subRuns}
                         toolCalls={subToolCalls}
                         labels={buildSubAgentTreeLabels(t)}
+                        onOpenSession={onOpenSession}
                         renderDetail={(sub, calls) => (
                             <AgentActivityTimeline
                                 activitySteps={sub.steps}

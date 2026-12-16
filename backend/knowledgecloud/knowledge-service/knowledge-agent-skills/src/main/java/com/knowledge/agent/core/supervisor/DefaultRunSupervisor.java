@@ -105,19 +105,22 @@ public class DefaultRunSupervisor {
     /** Create a root run record. The client host claims and executes it. */
     @org.springframework.transaction.annotation.Transactional
     public RunView create(CreateRunCommand cmd) {
-        return createInternal(cmd, null, 0);
+        return createInternal(cmd, null, 0, false);
     }
 
     /**
-     * Create a child run (team member / delegated work). Same record-only
-     * semantics; the only difference is that it is not projected into a session.
+     * Create a delegated child run. Same record-only semantics, but the child
+     * gets its own chat session (its run id is the session id) parented by the
+     * session the parent was talking in, so delegated agents are navigable as
+     * conversations instead of living only inside the parent's sub-agent tree.
      */
     @org.springframework.transaction.annotation.Transactional
     public RunView createChild(CreateRunCommand cmd, String parentRunId, int delegateDepth) {
-        return createInternal(cmd, parentRunId, delegateDepth);
+        return createInternal(cmd, parentRunId, delegateDepth, true);
     }
 
-    private RunView createInternal(CreateRunCommand cmd, String parentRunId, int delegateDepth) {
+    private RunView createInternal(CreateRunCommand cmd, String parentRunId, int delegateDepth,
+                                   boolean childSession) {
         if (cmd.getConversationId() == null || cmd.getConversationId().trim().isEmpty()) {
             throw new IllegalArgumentException("conversationId is required");
         }
@@ -131,7 +134,16 @@ public class DefaultRunSupervisor {
             }
         }
         quota.checkCreateAllowed(cmd.getUserId(), cmd.getTenantId());
-        boolean root = parentRunId == null && delegateDepth <= 0;
+        String runId = UUID.randomUUID().toString();
+        String parentSessionId = null;
+        if (childSession) {
+            // The run id doubles as the child session id: the client already
+            // knows it as "subRunId", so the UI can map a delegation row to the
+            // child conversation without an extra lookup.
+            parentSessionId = cmd.getConversationId();
+            cmd.setConversationId(runId);
+        }
+        boolean root = !childSession && parentRunId == null && delegateDepth <= 0;
         if (root && cmd.isCancelActive()) {
             cancelActiveByConversation(cmd.getConversationId(), cmd.getUserId(), cmd.getTenantId());
         }
@@ -142,7 +154,7 @@ public class DefaultRunSupervisor {
             savedSkillInjector.inject(cmd);
         }
 
-        AgentRun run = AgentRun.create(UUID.randomUUID().toString(), cmd.getConversationId(),
+        AgentRun run = AgentRun.create(runId, cmd.getConversationId(),
                 cmd.getUserId(), cmd.getTenantId(), cmd.getModel(), cmd.getMode(), System.currentTimeMillis());
         run.setParentRunId(parentRunId);
         run.setClientRequestId(clientRequestId);
@@ -194,6 +206,17 @@ public class DefaultRunSupervisor {
                 history.addAll(cmd.getMessages());
             }
             cmd.setContextInHistory(false);
+        }
+        if (childSession) {
+            try {
+                transcriptProjector.projectChildSessionStart(run, parentSessionId,
+                        cmd.getAgentName(), history);
+            } catch (Exception e) {
+                // The run is still valid without its read model; never fail the
+                // delegation because the sidebar projection could not be written.
+                log.warn("Sub-agent session start projection failed for {}: {}",
+                        run.getRunId(), e.getMessage());
+            }
         }
 
         AgentRunEnvelopeEntity entity = new AgentRunEnvelopeEntity();

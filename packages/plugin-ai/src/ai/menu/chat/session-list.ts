@@ -297,6 +297,15 @@ export function splitArchivedSessions<T extends SessionListMeta>(sessions: T[]):
     return { active, archived }
 }
 
+/** Team member and delegated sub-agent conversations render as agent rows. */
+export function isAgentSession(session: Pick<SessionListMeta, 'sessionKind' | 'agentName'> | undefined): boolean {
+    return !!session && (
+        session.sessionKind === 'team_member'
+        || session.sessionKind === 'subagent'
+        || !!session.agentName
+    )
+}
+
 /**
  * Order groups the way the sidebar renders them: explicit position, then
  * creation order, then id as a stable tie-break.

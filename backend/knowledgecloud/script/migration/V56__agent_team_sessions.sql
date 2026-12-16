@@ -34,7 +34,7 @@ BEGIN
             COMMENT 'Parent session id; NULL for a root conversation' AFTER `session_id`;
     END IF;
 
-    -- chat = 用户普通会话；team_member = 团队成员会话（内容归团队 run）。
+    -- chat = 用户普通会话；team_member = 团队成员会话；subagent = 委派子 Agent 会话。
     SELECT COUNT(*) INTO column_count
     FROM information_schema.columns
     WHERE table_schema = DATABASE() AND table_name = 'agent_chat_session'
@@ -42,7 +42,7 @@ BEGIN
     IF column_count = 0 THEN
         ALTER TABLE `agent_chat_session`
             ADD COLUMN `session_kind` VARCHAR(24) NOT NULL DEFAULT 'chat'
-            COMMENT 'chat|team_member' AFTER `parent_session_id`;
+            COMMENT 'chat|team_member|subagent' AFTER `parent_session_id`;
     END IF;
 
     -- 团队会话的身份标签：列表/面包屑显示成员名与角色。

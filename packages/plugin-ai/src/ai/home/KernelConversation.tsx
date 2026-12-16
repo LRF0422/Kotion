@@ -67,6 +67,8 @@ export interface KernelConversationProps {
     /** Publish this conversation's artifact list to the surface's shelf. */
     onArtifacts: (sessionId: string, artifacts: AgentArtifact[]) => void
     controlsRef: MutableRefObject<Map<string, ChatPanelControls>>
+    /** Open a delegated child session as the focused conversation. */
+    onOpenSession?: (sessionId: string) => void
 }
 
 /**
@@ -97,6 +99,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
     onRunStatus,
     onArtifacts,
     controlsRef,
+    onOpenSession,
     visible,
 }) => {
     const { t } = useTranslation()
@@ -549,14 +552,28 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                             streaming answer rather than in the history above it. */}
                         {visibleMessages.map(message => (
                             isActive && message.steered ? null : (
-                                <MessageBubble key={message.id} message={message} />
+                                <MessageBubble
+                                    key={message.id}
+                                    message={message}
+                                    onOpenSession={onOpenSession}
+                                />
                             )
                         ))}
 
-                        {isActive && <MessageBubble message={liveMessage} isStreaming />}
+                        {isActive && (
+                            <MessageBubble
+                                message={liveMessage}
+                                isStreaming
+                                onOpenSession={onOpenSession}
+                            />
+                        )}
 
                         {isActive && visibleMessages.filter(message => message.steered).map(message => (
-                            <MessageBubble key={message.id} message={message} />
+                            <MessageBubble
+                                key={message.id}
+                                message={message}
+                                onOpenSession={onOpenSession}
+                            />
                         ))}
 
                         {state.phase === 'waiting-approval' && state.plan && (
@@ -624,6 +641,11 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                 line. The header row keeps the page's divider. */}
             <div className="bg-background p-2">
                 <div className="mx-auto w-full max-w-3xl">
+                    {session?.sessionKind === 'subagent' ? (
+                        <div className="rounded-xl border border-dashed border-border bg-muted/40 px-3 py-3 text-xs text-muted-foreground">
+                            {t('ai.chat.subagentSessionNotice')}
+                        </div>
+                    ) : (
                     <ChatComposer
                         value={input}
                         onChange={setInput}
@@ -648,6 +670,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                         visionSupported={modelVision.known ? modelVision.supportsVision : undefined}
                         visionModelLabel={selectedModel}
                     />
+                    )}
                     {imageError && (
                         <div className="px-2 pt-1 text-[11px] text-destructive">{imageError}</div>
                     )}

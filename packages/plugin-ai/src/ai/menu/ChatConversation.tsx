@@ -133,6 +133,8 @@ export interface ChatConversationProps {
     controlsRef: MutableRefObject<Map<string, ChatPanelControls>>
     /** Open a page in the floating editor window (container-owned). */
     onOpenPageWindow: (pageId: string) => void
+    /** Open another conversation (a delegated child session) as a tab. */
+    onOpenSession?: (sessionId: string) => void
 }
 
 /**
@@ -161,6 +163,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     onRunStatus,
     controlsRef,
     onOpenPageWindow,
+    onOpenSession,
 }) => {
     const { t } = useTranslation()
 
@@ -1617,6 +1620,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                                         key={message.id}
                                         message={message}
                                         onRevealReference={handleRevealReference}
+                                        onOpenSession={onOpenSession}
                                     />
                                 )
                             ))}
@@ -1626,6 +1630,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                                     message={liveMessage}
                                     isStreaming
                                     onRevealReference={handleRevealReference}
+                                    onOpenSession={onOpenSession}
                                 />
                             )}
 
@@ -1634,6 +1639,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                                     key={message.id}
                                     message={message}
                                     onRevealReference={handleRevealReference}
+                                    onOpenSession={onOpenSession}
                                 />
                             ))}
 
@@ -1721,6 +1727,10 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     <div className="rounded-xl border border-dashed border-border bg-muted/40 px-3 py-3 text-xs text-muted-foreground">
                         这是一个外部任务会话，由后台 Agent 独立处理。需要你决策时，请在右下角
                         「Agent 待你处理」里回答；这里只用于查看处理过程。
+                    </div>
+                ) : session?.sessionKind === 'subagent' ? (
+                    <div className="rounded-xl border border-dashed border-border bg-muted/40 px-3 py-3 text-xs text-muted-foreground">
+                        {t('ai.chat.subagentSessionNotice')}
                     </div>
                 ) : (
                 <ChatComposer

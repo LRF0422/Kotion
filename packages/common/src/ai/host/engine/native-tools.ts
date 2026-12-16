@@ -179,6 +179,10 @@ export const NATIVE_TOOL_SPECS: AgentToolSpec[] = [
             type: 'object',
             properties: {
                 task: { type: 'string', description: '自包含的任务描述（含必要背景与验收标准）' },
+                name: {
+                    type: 'string',
+                    description: '可选：子 agent 名称（会话标题/导航里显示，例如 reviewer）',
+                },
                 systemPrompt: { type: 'string', description: '可选：子 agent 的角色/规则覆盖' },
                 maxSteps: { type: 'number' },
                 timeoutSec: { type: 'number' },
@@ -278,7 +282,7 @@ export interface AgentTeamPort {
 
 export interface AgentSubAgentPort {
     spawn(
-        input: { task: string; systemPrompt?: string; maxSteps?: number },
+        input: { task: string; name?: string; systemPrompt?: string; maxSteps?: number },
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }>
     wait(

@@ -520,7 +520,7 @@ export class AgentRunManager {
     }
 
     private async spawnSubAgent(
-        input: { task: string; systemPrompt?: string; maxSteps?: number },
+        input: { task: string; name?: string; systemPrompt?: string; maxSteps?: number },
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }> {
         const parentRun = this.runs.get(parent.runId)
@@ -530,6 +530,7 @@ export class AgentRunManager {
             host: 'client',
             clientRequestId: (this.options.newId ?? defaultId)(),
             messages: [{ role: 'user', content: input.task }],
+            agentName: input.name,
             // A delegated child is still a full agent: it needs the same
             // non-native tools as its parent (document/page/plugin tools).
             tools: parentRun?.toolCatalog ?? [],

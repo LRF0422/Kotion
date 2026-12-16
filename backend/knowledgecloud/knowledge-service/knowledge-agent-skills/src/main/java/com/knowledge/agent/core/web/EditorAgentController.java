@@ -94,6 +94,7 @@ public class EditorAgentController {
     public R<RunView> create(@RequestBody CreateRunRequest request) {
         CreateRunCommand cmd = new CreateRunCommand();
         cmd.setConversationId(request.getConversationId());
+        cmd.setAgentName(request.getAgentName());
         cmd.setModel(request.getModel());
         cmd.setMode(request.getMode());
         cmd.setMessages(request.getMessages());

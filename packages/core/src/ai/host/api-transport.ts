@@ -183,6 +183,11 @@ export function createAgentStateApi(): AgentHostStateApi {
     return {
         async createRun(request: AgentRunCreateRequest): Promise<AgentRunCreateResult> {
             const raw: any = await requestJson<any>(AGENT_HOST_APIS.CREATE_RUN, {}, request)
+            // A delegated child now owns a new chat session; surface it in the
+            // session tree without waiting for a reload.
+            if (request.parentRunId) {
+                notifyAgentSessionsChanged()
+            }
             // `POST /runs` predates the host split and returns a RunView. Map the
             // fields the host needs, and never assume the host the caller asked for
             // was honoured.

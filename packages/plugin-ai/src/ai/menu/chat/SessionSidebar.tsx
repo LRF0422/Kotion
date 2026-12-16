@@ -50,6 +50,7 @@ import type { ChatTabStatus } from './ChatTabs'
 import { ChatTabStatusLight } from './ChatTabs'
 import {
     buildSessionTree,
+    isAgentSession,
     isSessionArchived,
     partitionSessionsByGroup,
     sessionAncestorIds,
@@ -147,9 +148,11 @@ const SessionRow: React.FC<{
     const { t } = useTranslation()
     const title = session.title || t('ai.chat.newChat')
     const pageTitle = sessionPageTitle(session)
-    const isAgent = session.sessionKind === 'team_member' || !!session.agentName
+    const isAgent = isAgentSession(session)
     const agentSubtitle = isAgent
-        ? (session.agentRole || t('ai.chat.sessions.agent', { defaultValue: 'Sub-agent' }))
+        ? (session.agentRole
+            || (session.agentName && session.agentName !== title ? session.agentName : undefined)
+            || t('ai.chat.sessions.agent', { defaultValue: 'Sub-agent' }))
         : pageTitle
     const statusKey = STATUS_LABEL_KEY[status]
     const deleteLabel = t('ai.chat.deleteChat', { title })

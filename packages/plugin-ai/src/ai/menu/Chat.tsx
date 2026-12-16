@@ -340,6 +340,7 @@ export const ExpandableChatDemo: React.FC<{
                         onRunStatus={handleRunStatus}
                         controlsRef={controlsRef}
                         onOpenPageWindow={handleOpenPageWindow}
+                        onOpenSession={handleSelectSession}
                     />
                 </div>
             ))}

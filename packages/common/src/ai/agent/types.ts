@@ -127,6 +127,11 @@ export interface RunView {
 
 export interface CreateRunInput {
     conversationId: string
+    /**
+     * Human-friendly name for a delegated child run (used as the child
+     * session's agent label/title). Ignored on root chats.
+     */
+    agentName?: string
     model?: string
     mode?: 'execute' | 'plan'
     messages: AgentChatMessage[]
@@ -205,7 +210,7 @@ export interface AgentChatSession {
      * legacy rows; team member sessions point at the session that spawned them.
      */
     parentSessionId?: string
-    /** `chat` or `team_member`. Absent means `chat` (legacy backend). */
+    /** `chat`, `team_member` or `subagent`. Absent means `chat` (legacy). */
     sessionKind?: string
     /** Agent identity of a team member session, for the list/breadcrumb. */
     agentName?: string
