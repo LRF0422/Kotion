@@ -4,6 +4,9 @@ import { useService, useOptionalService } from "../hooks/use-service";
 /** @deprecated Import these contracts from the @kn/common root. */
 export type {
     FileAccessUrls,
+    FileCover,
+    FileCoverKind,
+    FileCoverOptions,
     FileService,
     OfficePreviewHandle,
     OfficePreviewKind,

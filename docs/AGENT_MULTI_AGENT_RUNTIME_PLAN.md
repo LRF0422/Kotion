@@ -31,6 +31,9 @@
 | 最小权限目录 | ✅ | `own` / `own+readonly` / 显式列表；跨插件写入拒绝；页面工具不进入 |
 | 写入审批 | ✅（复用全局 registry） | `toolApprovals`；默认 deny，`approval: 'require'` 走审批 |
 | 审批收件箱 | ✅（全局浮层 + `runtime.approvals`） | 插件 run 的审批不再依赖聊天面板 |
+| 外部任务 API | ✅（`runtime.tasks` + 决策协议） | 插件投递 GitHub/邮件/构建等任务，Agent 后台处理 |
+| 任务会话运行中可见 | ✅（独立会话 + 只读跟随） | 每个任务一个新会话，聊天界面不重复执行工具 |
+| 决策收件箱 | ✅（全局「Agent 待你处理」） | 只在需要用户决策时打断 |
 | 会话切换保留审批 | ✅（不再自动 deny） | 返回会话或从收件箱处理 |
 | 默认 Agent | ✅（仅 `default`） | 多 Agent 身份留到 P1/P2 |
 | 非 React 的插件 run driver | ✅ | `PluginRunDriver`（create → stream → tool → resume → terminal） |
@@ -421,6 +424,11 @@ interface AgentEventInput {
 - 事件触发链有深度/频率上限，防止 A→B→A 的无限循环。
 
 ### 6.5 事件 → 用户：交互契约
+
+> **当前实现（P0.1）**：客户端 `runtime.tasks` + `requestUserDecision` + 全局
+> 「Agent 待你处理」收件箱已经落地；第三方插件可以用 `tasks.publish` 投递外部任务，
+> Agent 后台处理，只有需要决策时通知用户。服务端 `agent_event` 的持久化/跨设备收件箱
+> 仍是 P3（当前任务记录在进程内）。
 
 第三方插件的事件不该等价于「用户发了一条消息」。事件自带**意图**，Agent 决定**是否打断用户**：
 

@@ -101,5 +101,7 @@ export function filterContributionByScope(
 }
 
 export * from './runtime'
+export * from './tasks'
+export * from './task-session'
 export * from './runtime-plan'
 export * from './use-plugin-agent-runtime'

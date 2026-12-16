@@ -1,13 +1,20 @@
-import React from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
     Button,
+    Checkbox,
     cn,
+    ContextMenu,
+    ContextMenuContent,
+    ContextMenuItem,
+    ContextMenuSeparator,
+    ContextMenuTrigger,
     TreeView,
     Skeleton,
     Tooltip,
     TooltipContent,
     TooltipProvider,
     TooltipTrigger,
+    type TreeViewElement,
 } from "@kn/ui";
 import {
     HomeIcon,
@@ -16,15 +23,22 @@ import {
     Trash2,
     PanelLeftClose,
     PanelLeftOpen,
+    FolderIcon,
+    FolderPlusIcon,
+    UploadIcon,
+    FolderUpIcon,
 } from "@kn/icon";
-import type { FileView } from "./FileContext";
+import type { FileItem, FileView } from "./FileContext";
+import { useFileManagerState } from "./FileContext";
+import { getFolderActions } from "./fileActions";
+import { FileActionsMenu } from "./ActionMenu";
 import { useI18n } from "../../i18n/use-i18n";
 
 export interface FileSidebarProps {
     view: FileView;
     currentFolderId: string;
     rootFolderId?: string;
-    treeElements: any[];
+    folders: FileItem[];
     loading: boolean;
     selectable?: boolean;
     collapsed?: boolean;
@@ -57,11 +71,67 @@ const SectionLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     </div>
 );
 
+const findFolder = (folders: FileItem[], id: string): FileItem | null => {
+    for (const folder of folders) {
+        if (folder.id === id) return folder;
+        const nested = folder.children ? findFolder(folder.children, id) : null;
+        if (nested) return nested;
+    }
+    return null;
+};
+
+/** 侧栏每一行末尾：选择器里是复选框，普通模式是「更多操作」菜单。 */
+const FolderTreeTrailing: React.FC<{ file: FileItem }> = ({ file }) => {
+    const ctx = useFileManagerState();
+
+    if (ctx.selectable) {
+        if (!ctx.isItemSelectable(file)) return null;
+        const checked = ctx.isSelected(file.id);
+        return (
+            <span
+                className="flex h-11 w-11 items-center justify-center lg:h-8 lg:w-8"
+                onClick={(event) => event.stopPropagation()}
+            >
+                <Checkbox
+                    checked={checked}
+                    onCheckedChange={() => ctx.selectItem(file, { metaKey: true }, [file])}
+                    disabled={ctx.loading}
+                    aria-label={ctx.t(checked ? 'actions.deselect' : 'actions.select')}
+                />
+            </span>
+        );
+    }
+
+    const actions = getFolderActions(file, ctx);
+    return (
+        <FileActionsMenu
+            actions={actions}
+            triggerClassName={cn(
+                "h-11 w-11 shrink-0 rounded-md text-muted-foreground transition-[color,background-color,opacity] duration-150 motion-reduce:transition-none hover:text-foreground active:bg-muted/70 lg:h-7 lg:w-7",
+                "lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100",
+            )}
+        />
+    );
+};
+
+const buildFolderElements = (folders: FileItem[]): TreeViewElement[] => folders.map((file) => {
+    const children = (file.children ?? []).filter((child) => child.isFolder);
+    return {
+        id: file.id,
+        name: file.name,
+        icon: <FolderIcon className="h-4 w-4" />,
+        isFolder: true,
+        rowClassName: "group",
+        trailing: <FolderTreeTrailing file={file} />,
+        ...(children.length ? { children: buildFolderElements(children) } : {}),
+    };
+});
+
 export const FileSidebar: React.FC<FileSidebarProps> = ({
     view,
     currentFolderId,
     rootFolderId = '',
-    treeElements,
+    folders,
     loading,
     selectable,
     collapsed = false,
@@ -72,6 +142,9 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
     onAfterNavigate,
 }) => {
     const { t } = useI18n();
+    const ctx = useFileManagerState();
+    const [contextFile, setContextFile] = useState<FileItem | null>(null);
+
     const libraryItems: LibraryView[] = selectable
         ? ['home', 'recent', 'favorites']
         : ['home', 'recent', 'favorites', 'trash'];
@@ -81,6 +154,24 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
         else onSelectView(key);
         onAfterNavigate?.();
     };
+
+    const elements = useMemo(() => buildFolderElements(folders), [folders]);
+
+    const handleTreeSelected = useCallback((id: string) => {
+        const file = findFolder(folders, id);
+        if (file) ctx.navigateToFolder(file.id, file.name);
+        onAfterNavigate?.();
+    }, [ctx, folders, onAfterNavigate]);
+
+    const handleContextMenu = useCallback((event: React.MouseEvent) => {
+        const target = event.target as HTMLElement | null;
+        const row = target?.closest?.('[data-tree-item-id]');
+        const id = row?.getAttribute('data-tree-item-id');
+        setContextFile(id ? findFolder(folders, id) : null);
+    }, [folders]);
+
+    const contextActions = contextFile ? getFolderActions(contextFile, ctx) : [];
+    const canCreateHere = !selectable && view === 'home';
 
     if (collapsed) {
         return (
@@ -196,14 +287,64 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
                         </div>
                     </div>
                 ) : (
-                    <TreeView
-                        initialSelectedId={currentFolderId}
-                        selectParent
-                        size="sm"
-                        className="m-0 w-full [&_[data-tree-item-id]]:min-h-11 lg:[&_[data-tree-item-id]]:min-h-8"
-                        elements={treeElements}
-                        onTreeSelected={() => onAfterNavigate?.()}
-                    />
+                    <ContextMenu>
+                        <ContextMenuTrigger asChild>
+                            <div className="min-h-0 min-w-0" onContextMenu={handleContextMenu}>
+                                <TreeView
+                                    initialSelectedId={currentFolderId}
+                                    selectParent
+                                    size="sm"
+                                    className="m-0 w-full [&_[data-tree-item-id]]:min-h-11 lg:[&_[data-tree-item-id]]:min-h-8"
+                                    elements={elements}
+                                    onTreeSelected={handleTreeSelected}
+                                />
+                            </div>
+                        </ContextMenuTrigger>
+                        <ContextMenuContent className="w-[220px]">
+                            {contextFile ? (
+                                contextActions.map((action, index) => (
+                                    <React.Fragment key={action.key}>
+                                        {index > 0 && action.separatorBefore && <ContextMenuSeparator />}
+                                        <ContextMenuItem
+                                            onClick={action.run}
+                                            disabled={ctx.loading}
+                                            className={cn(
+                                                "h-11 lg:h-8",
+                                                action.destructive && "text-destructive focus:text-destructive",
+                                            )}
+                                        >
+                                            <span className="mr-2 flex h-4 w-4 items-center justify-center">{action.icon}</span>
+                                            {action.label}
+                                        </ContextMenuItem>
+                                    </React.Fragment>
+                                ))
+                            ) : canCreateHere ? (
+                                <>
+                                    <ContextMenuItem
+                                        onClick={() => ctx.createFolderIn(currentFolderId)}
+                                        disabled={ctx.loading}
+                                        className="h-11 lg:h-8"
+                                    >
+                                        <FolderPlusIcon className="mr-2 h-4 w-4" /> {t('contextMenu.newFolder')}
+                                    </ContextMenuItem>
+                                    <ContextMenuItem
+                                        onClick={() => ctx.uploadFileTo(currentFolderId)}
+                                        disabled={ctx.loading}
+                                        className="h-11 lg:h-8"
+                                    >
+                                        <UploadIcon className="mr-2 h-4 w-4" /> {t('contextMenu.uploadFile')}
+                                    </ContextMenuItem>
+                                    <ContextMenuItem
+                                        onClick={() => ctx.uploadFolderTo(currentFolderId)}
+                                        disabled={ctx.loading}
+                                        className="h-11 lg:h-8"
+                                    >
+                                        <FolderUpIcon className="mr-2 h-4 w-4" /> {t('contextMenu.uploadFolder')}
+                                    </ContextMenuItem>
+                                </>
+                            ) : null}
+                        </ContextMenuContent>
+                    </ContextMenu>
                 )}
             </div>
         </div>

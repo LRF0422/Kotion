@@ -68,6 +68,36 @@ handle?.destroy();
   原生图表由 ECharts 渲染。
 - **响应式**：宽度按容器宽度计算并限制在 280–1600px；移动端仍可横向滚动查看宽表/宽页面。
 
+## 文件封面 / 缩略图
+
+文件卡片通过 `FileService.getFileCover` 懒加载封面：
+
+```ts
+fileService.getFileCover?.(
+    { fileId: file.id },
+    { fileName: file.name, kind: 'ppt', width: 480 },
+);
+```
+
+生成顺序：
+
+1. **Office 内置缩略图**：直接从 OOXML 包的 `docProps/thumbnail.jpeg|jpg|png` 读取
+   Office/WPS 保存时写入的首屏快照，最快且保真。内置缩略图如果是空白（常见于 WPS
+   或“不保存预览”的文件），检测后会自动丢弃。
+2. **文字封面兜底**：没有可用内置缩略图时，从 PPT 第一张幻灯片 / Word 段落 / Excel
+   工作表里抽取前几行文字，用 Canvas 画一张轻量标题封面（类型色 + 标题 + 摘要）。
+   不再在卡片里启动 `docx-preview` / `pptx-preview` / `html2canvas`，避免滚动卡顿。
+3. **视频封面**：用文件中心的预览直链截取首帧（不下载完整视频）。
+4. **PDF**：继续走服务端 `getFileThumbnail` 的第一页渲染。
+
+文件卡片侧由 `useFileThumbnail` 负责：`IntersectionObserver` 只在卡片进入视口附近时触发，
+再用 `requestIdleCallback` 等浏览器空闲时开始；同一时间只跑 1 个任务，成功后按 `fileId`
+缓存 object URL，失败记录避免反复重试。超过 16 MB 的 Office 文件不生成封面，避免为了
+一个卡片封面下载整个大文件。
+
+> 卡片封面不做真实首屏渲染。需要与文档完全一致的首图时，应由服务端异步生成并缓存
+> （类似 PDF thumbnail），不要把渲染器放回网格主线程。
+
 ## UI 接入位置
 
 - `packages/plugin-file-manager/src/utils/fileUtils.ts`

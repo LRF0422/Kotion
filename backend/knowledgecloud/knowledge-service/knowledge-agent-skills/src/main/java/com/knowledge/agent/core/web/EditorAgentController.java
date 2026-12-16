@@ -186,7 +186,7 @@ public class EditorAgentController {
             // agent: bind the run to the team coordinator and expose team tools.
             // Team setup is best-effort — a broken team must not block chat.
             AgentTeamEntity team = null;
-            if (request.getParentRunId() == null) {
+            if (request.getParentRunId() == null && !request.isSkipTeamBinding()) {
                 try {
                     team = teamService.prepareRootRun(cmd);
                 } catch (Exception e) {

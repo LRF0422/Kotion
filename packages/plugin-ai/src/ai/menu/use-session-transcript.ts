@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 
+import { rememberLoadedSkillsFromTranscript } from '@kn/common'
+
 import type { Message } from './chat-types'
+import { isRenderableMessage } from './message-visibility'
 import {
     ChatSessionMeta,
     deleteSessionMessages,
@@ -58,7 +61,10 @@ export function useSessionTranscript({
     // is keyed by sessionId, so the id never changes under it.
     const seedRef = useRef<{ sessionId: string; messages: Message[] } | null>(null)
     if (seedRef.current === null || seedRef.current.sessionId !== sessionId) {
-        seedRef.current = { sessionId, messages: loadSessionMessages(sessionId) }
+        seedRef.current = {
+            sessionId,
+            messages: loadSessionMessages(sessionId).filter(isRenderableMessage),
+        }
     }
     const [messages, setMessagesState] = useState<Message[]>(seedRef.current.messages)
     const [loadingTranscript, setLoadingTranscript] = useState(true)
@@ -73,9 +79,16 @@ export function useSessionTranscript({
 
     const applyTranscript = useCallback((next: Message[]) => {
         const cleaned = stripLegacyBoundPagePrefix(next, boundPageTitleRef.current)
+            .filter(isRenderableMessage)
+        // A transcript that came back from the engine (or the local cache) is the
+        // only surviving record of which skills this conversation loaded. Re-learn
+        // it BEFORE the panel can send a turn: without it the `load_skill` results
+        // in the log stay visible to the model while their tools are no longer
+        // routable, and the next call fails as an unknown tool.
+        rememberLoadedSkillsFromTranscript(sessionId, cleaned)
         messagesRef.current = cleaned
         setMessagesState(cleaned)
-    }, [])
+    }, [sessionId])
 
     const setMessages = useCallback<Dispatch<SetStateAction<Message[]>>>(updater => {
         setMessagesState(prev => {
@@ -99,6 +112,10 @@ export function useSessionTranscript({
         const local = seedRef.current?.messages ?? []
         messagesRef.current = local
         setLoadingTranscript(true)
+        // The local seed is what the panel shows until the engine transcript
+        // arrives; learning from it means a panel that never finishes its fetch
+        // (offline) still re-sends the deferred tools this conversation loaded.
+        rememberLoadedSkillsFromTranscript(sessionId, local)
 
         /** Apply the engine transcript unless the user typed meanwhile. */
         const settle = (transcript: Message[]) => {

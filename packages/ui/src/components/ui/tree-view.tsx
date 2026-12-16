@@ -157,10 +157,12 @@ export const TreeItem = memo(forwardRef<
                     </TreeItemGroup> :
                         <Folder
                             className={element.className}
+                            rowClassName={element.rowClassName}
                             element={element.name}
                             value={element.id}
                             icon={element.icon}
                             isSelectable={element.isSelectable}
+                            trailing={element.trailing}
                             onClick={element.onClick}
                         >
                             <TreeItem
@@ -185,10 +187,12 @@ export const TreeItem = memo(forwardRef<
                             <File
                                 value={element.id}
                                 className={element.className}
+                                rowClassName={element.rowClassName}
                                 aria-label={`File ${element.name}`}
                                 key={element.id}
                                 fileIcon={element.icon}
                                 isSelectable={element.isSelectable}
+                                trailing={element.trailing}
                                 onClick={element.onClick}
                             >
                                 <span

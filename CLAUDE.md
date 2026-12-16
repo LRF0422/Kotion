@@ -274,6 +274,8 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 
 - `capabilities.invoke`：直接执行只读能力，不经过 LLM；
 - `run` / `ask`：发起一次受控的 `host=client` 运行，返回事件流和最终答复；
+- `tasks.publish`：把外部系统任务（GitHub issue / 邮件 / 构建失败）交给 Agent 后台处理；
+  需要决策时 Agent 调 `requestUserDecision`，右下角「Agent 待你处理」收件箱回答后继续；
 - 目录策略：`own` / `own+readonly`（默认）/ 显式工具名；跨插件写入型工具拒绝，页面工具不进入；
 - 写入默认 `approval: 'deny'`（模型收到 `APPROVAL_REQUIRED`）；显式 `approval: 'require'` 才走审批，
   由右下角全局「插件请求审批」收件箱或 `runtime.approvals` 处理；切换会话不再自动拒绝；

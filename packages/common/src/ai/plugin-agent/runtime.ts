@@ -22,6 +22,7 @@
 
 import type { AgentEvent } from '../agent/types'
 import type { AgentScope } from './types'
+import type { PluginAgentTasks } from './tasks'
 
 /** What this plugin may offer to a plugin-initiated run. */
 export type PluginAgentToolPolicy = 'own' | 'own+readonly' | string[]
@@ -166,6 +167,8 @@ export interface PluginAgentRuntime {
     }
     /** Human decisions raised by this plugin's runs/direct calls. */
     approvals: PluginAgentApprovals
+    /** External tasks: agent handles them in the background, asks only when needed. */
+    tasks: PluginAgentTasks
     /** Start a scoped run. Rejects on invalid input or an unavailable host. */
     run(input: PluginAgentRunInput): Promise<PluginAgentRunHandle>
     /** Convenience: `run(...).result`. */

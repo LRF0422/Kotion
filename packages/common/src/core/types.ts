@@ -247,6 +247,29 @@ export interface OfficePreviewOptions {
     mode?: 'list' | 'slide';
 }
 
+/** Renderer used for a file-card cover/thumbnail. */
+export type FileCoverKind = OfficePreviewKind | 'pdf' | 'video';
+
+/** Options accepted by `FileService.getFileCover`. */
+export interface FileCoverOptions {
+    /** Original file name; selects the cover generator. */
+    fileName: string;
+    /** Explicit cover kind, bypassing file-name inference. */
+    kind?: FileCoverKind;
+    /** Output width in CSS pixels; height follows the document/video aspect. */
+    width?: number;
+    /** Skip expensive client-side parsing above this many bytes. */
+    maxSourceBytes?: number;
+}
+
+/** A generated file-card cover. */
+export interface FileCover {
+    blob: Blob;
+    kind: FileCoverKind;
+    /** How the cover was produced (useful for diagnostics). */
+    source: 'embedded' | 'text' | 'video' | 'server';
+}
+
 /** Handle returned after an Office preview has been rendered. */
 export interface OfficePreviewHandle {
     /** Renderer that was actually used. */
@@ -308,6 +331,18 @@ export interface FileService {
         container: HTMLElement,
         options: OfficePreviewOptions,
     ) => Promise<OfficePreviewHandle>;
+    /**
+     * Build a small cover image for a file-card.
+     *
+     * Office documents first use their embedded `docProps/thumbnail.*` (fast,
+     * already a first-page snapshot); when it is missing or blank they get a
+     * lightweight canvas title card. Videos get a first-frame poster, PDFs
+     * reuse the server thumbnail. Returns `null` when no cover can be produced.
+     */
+    getFileCover?: (
+        source: OfficePreviewSource,
+        options: FileCoverOptions,
+    ) => Promise<FileCover | null>;
 }
 
 /**

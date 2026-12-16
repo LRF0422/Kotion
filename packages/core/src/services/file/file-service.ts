@@ -8,6 +8,8 @@ import {
     UploadOptions,
     FileSelectorOptions,
     SelectedFile,
+    FileCover,
+    FileCoverOptions,
     OfficePreviewHandle,
     OfficePreviewOptions,
     OfficePreviewSource,
@@ -19,6 +21,16 @@ import {
 } from "@kn/common";
 import { request, useApi, APIS as CORE_APIS } from "@kn/common";
 import { downloadTarget } from "./download";
+import {
+    DEFAULT_COVER_MAX_SOURCE_BYTES,
+    captureVideoCover,
+    clampCoverWidth,
+    buildTextCover,
+    extractOfficeCoverAssets,
+    extractOfficeTextLines,
+    isBlankCoverBlob,
+    resolveFileCoverKind,
+} from "./file-cover";
 import { renderOfficePreviewBlob } from "./office-preview";
 
 /**
@@ -186,6 +198,72 @@ export class FileServiceImpl implements FileService {
         if (!blob || blob.size === 0) throw new Error('Office preview source is empty');
         return blob;
     }
+
+    /**
+     * Produce a small file-card cover.
+     *
+     * PDFs reuse the server-rendered first page. Office documents use the
+     * thumbnail embedded in the package; when it is missing or blank they get
+     * a lightweight canvas title card (no document renderer on the card path).
+     * Videos are captured as a poster frame. All failures are non-fatal: the
+     * caller keeps the type icon.
+     */
+    getFileCover = async (
+        source: OfficePreviewSource,
+        options: FileCoverOptions,
+    ): Promise<FileCover | null> => {
+        const kind = options.kind ?? resolveFileCoverKind(options.fileName);
+        if (!kind) return null;
+
+        const width = clampCoverWidth(options.width);
+        const maxSourceBytes = options.maxSourceBytes ?? DEFAULT_COVER_MAX_SOURCE_BYTES;
+
+        if (kind === "pdf") {
+            if (!source.fileId) return null;
+            try {
+                const blob = await this.getFileThumbnail(source.fileId);
+                if (!blob || blob.size === 0 || await isBlankCoverBlob(blob)) return null;
+                return { blob, kind, source: "server" };
+            } catch {
+                return null;
+            }
+        }
+
+        if (kind === "video") {
+            const objectUrl = source.blob ? URL.createObjectURL(source.blob) : null;
+            try {
+                const url = objectUrl ?? source.url ?? (source.fileId
+                    ? (await this.getFileAccessUrls(source.fileId)).previewUrl
+                    : null);
+                if (!url) return null;
+                const blob = await captureVideoCover(url, width);
+                return blob ? { blob, kind, source: "video" } : null;
+            } catch {
+                return null;
+            } finally {
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+            }
+        }
+
+        try {
+            const blob = await this.readOfficePreviewSource(source);
+            if (blob.size > maxSourceBytes) return null;
+
+            const assets = await extractOfficeCoverAssets(blob);
+            if (assets.thumbnail && !await isBlankCoverBlob(assets.thumbnail)) {
+                return { blob: assets.thumbnail, kind, source: "embedded" };
+            }
+
+            // No usable embedded snapshot: draw a title card from the first
+            // text lines. This is cheap (one canvas) and keeps document
+            // renderers out of the card list, where they caused scroll jank.
+            const text = assets.text.length ? assets.text : await extractOfficeTextLines(blob);
+            const textCover = await buildTextCover(text, kind, options.fileName, width);
+            return textCover ? { blob: textCover, kind, source: "text" } : null;
+        } catch {
+            return null;
+        }
+    };
 
     /**
      * Download a file to the local disk.

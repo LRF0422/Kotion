@@ -5,6 +5,10 @@
  */
 
 import {
+    isPluginTaskConversation,
+    pluginTaskConversationId,
+} from './task-session'
+import {
     buildPluginAgentContextNote,
     buildPluginAgentToolSpecs,
     capabilityNeedsApproval,
@@ -147,5 +151,10 @@ expectCode(
     'INVALID_TOOL_POLICY',
     'bad policy',
 )
+
+assert(isPluginTaskConversation('plugin-task-github-task-1'), 'task session prefix should match')
+assert(!isPluginTaskConversation('plugin-github-task-1'), 'ordinary plugin conversations are not task sessions')
+assert(pluginTaskConversationId('@kn/github', 'task-1').startsWith('plugin-task-kn_github-'),
+    'task conversation ids should use the shared, sanitized prefix')
 
 console.log('[plugin-runtime] checks passed')

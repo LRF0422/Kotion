@@ -161,6 +161,12 @@ export interface CreateRunInput {
      * means the host/agent default.
      */
     maxSteps?: number
+    /**
+     * Plugin-scoped task run: the server must not bind it to the resident team
+     * (no team system prompt, no team tools, not a coordinator run). Normal
+     * chats leave this unset.
+     */
+    skipTeamBinding?: boolean
     spaceId?: string
     pageId?: string
 }

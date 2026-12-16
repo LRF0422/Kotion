@@ -37,6 +37,7 @@ import type {
 import { parseToolArgs, TERMINAL_EVENT_TYPES } from './types'
 import { getSessionPageBinding, type SessionPageBinding } from '../session-page-binding'
 import { inferToolNeedsEditor } from '../discovery/tool-metadata'
+import { isPluginTaskConversation } from '../plugin-agent/task-session'
 import { reducer, initialState } from './editor-agent-state'
 import type {
     AgentStepRecord,
@@ -218,6 +219,8 @@ export interface EditorAgentApi {
      */
     detach: () => boolean
     reset: () => void
+    /** A plugin-task conversation: display-only in chat; the host driver owns it. */
+    externalRun: boolean
 }
 
 /** Validate the ledger's stored approval JSON before handing it to the card. */
@@ -231,8 +234,14 @@ function asApprovalRequest(value: unknown): ToolApprovalRequest | null {
 export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const {
         conversationId, tools, resolveTools, skills, deferredTools, spaceId, pageId, onToolExecution,
-        autoExecuteTools = true, persist = true, store: providedStore, lock: providedLock,
+        autoExecuteTools: configuredAutoExecuteTools = true, persist = true,
+        store: providedStore, lock: providedLock,
     } = options
+    // A plugin task runs in its own conversation and is driven headlessly. A
+    // chat surface that opens it must follow the stream only: executing tools or
+    // sending a turn here would race the task driver.
+    const externalRun = isPluginTaskConversation(conversationId)
+    const autoExecuteTools = configuredAutoExecuteTools && !externalRun
     const isReadOnlyTool = options.isReadOnlyTool
     const canMutate = options.canMutate
     // Held in a ref: the classifier reads live tool records, so an
@@ -469,6 +478,13 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
 
     const start = useCallback(
         (messages: AgentChatMessage[], opts: StartTurnOptions = {}): Promise<void> => {
+            if (externalRun) {
+                dispatch({
+                    type: 'error',
+                    error: '这是一个外部任务会话，由后台 Agent 处理；请在「Agent 待你处理」里回答决策。',
+                })
+                return Promise.resolve()
+            }
             followingRef.current = true
             if (startInFlightRef.current) {
                 // A second turn landed while the previous run was still being
@@ -640,7 +656,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         // `tools` / `skills` / `deferredTools` are deliberately NOT here: the run
         // inputs are read from `runInputsRef` at send time, so a late plugin
         // registration cannot be missed by a closure created one render earlier.
-        [client, conversationId, spaceId, pageId, persist, store, lock, executor, startStream, takeStoppedTurnContext]
+        [client, conversationId, spaceId, pageId, persist, store, lock, executor, startStream, takeStoppedTurnContext, externalRun]
     )
 
     // Frontend tool execution is its own concern (see ./use-pending-tools).
@@ -656,6 +672,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         mountedRef,
         attachReplayThroughRef,
         autoExecuteTools,
+        enabled: !externalRun,
         needsEditor: needsEditorTool,
         // Read-only tools are safe to replay after a crash; side-effecting ones
         // surface TOOL_EXECUTION_UNCERTAIN instead.
@@ -678,6 +695,9 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         // long delegation was killed after four minutes.
     }, [state.lastSeq, state.phase, state.toolCalls, state.subRuns, state.toolRetryToken])
     useEffect(() => {
+        // A task session is follow-only: the host driver owns progress and its
+        // own timeout. A chat-side "no progress" banner here would lie.
+        if (externalRun) return
         const timer = setInterval(() => {
             // Another surface drives the run while detached; its own hook owns
             // the no-progress decision.
@@ -703,7 +723,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         return () => clearInterval(timer)
         // dispatch/stateRef/refs are stable; the interval reads live state.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    }, [externalRun])
 
     const scheduleAttachRetry = useCallback((runId: string | undefined, generation: number, error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
@@ -955,6 +975,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     }, [resumeControl])
 
     const steer = useCallback(async (messages: AgentChatMessage[]): Promise<boolean> => {
+        if (externalRun) return false
         const current = stateRef.current
         if (!current.runId) return false
         // A run the user is stopping must not swallow the next turn: the server
@@ -974,7 +995,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
             // could not be delivered costs a round trip, never the message.
             return false
         }
-    }, [client])
+    }, [client, externalRun])
 
     const retryConnection = useCallback(() => {
         const current = stateRef.current
@@ -995,6 +1016,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     }, [startStream, resetReconnect, retryPendingTools])
 
     const cancel = useCallback(async () => {
+        if (externalRun) return false
         const current = stateRef.current
         const ownsConversation = lock.owns(conversationId)
         // A stop is a decision about the WORK, not just about this stream.
@@ -1084,11 +1106,14 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         attachRetryAttemptRef.current = 0
         attachReplayThroughRef.current = 0
         // A card can appear between the check and the abort; settle it so its
-        // tool promise cannot hang after this surface stops rendering it.
-        toolApprovals.cancelScope(conversationId, '界面已切换，审批自动拒绝')
+        // tool promise cannot hang after this surface stops rendering it. A
+        // task session is owned by the host driver, so leave its approvals be.
+        if (!externalRun) {
+            toolApprovals.cancelScope(conversationId, '界面已切换，审批自动拒绝')
+        }
         lock.release()
         return true
-    }, [conversationId, executor, lock, stopSubRuns, resetPending, resetReconnect])
+    }, [conversationId, executor, lock, stopSubRuns, resetPending, resetReconnect, externalRun])
 
     const reset = useCallback(() => {
         const current = stateRef.current
@@ -1099,7 +1124,9 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         lastStartRunIdRef.current = null
         followingRef.current = true
         abortRef.current?.abort()
-        toolApprovals.cancelScope(conversationId, TOOL_APPROVAL_CANCELLED_REASON)
+        if (!externalRun) {
+            toolApprovals.cancelScope(conversationId, TOOL_APPROVAL_CANCELLED_REASON)
+        }
         resetPending()
         executor.clearCache()
         stopSubRuns()
@@ -1111,7 +1138,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         lock.release()
         if (ownsConversation || terminal) store.clear(conversationId)
         dispatch({ type: 'reset' })
-    }, [conversationId, lock, store, executor, stopSubRuns])
+    }, [conversationId, lock, store, executor, stopSubRuns, externalRun])
 
     // A single mounted chat component can switch conversations. Release only the
     // local stream/lock; keep the previous conversation's saved handle intact.
@@ -1159,12 +1186,14 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
             // disposes its worker on unmount; usePendingToolExecution clears its
             // own retry timer. An approval the user never answered is denied so
             // its tool promise settles.
-            toolApprovals.cancelScope(conversationId, '界面已关闭，审批自动拒绝')
+            if (!externalRun) {
+                toolApprovals.cancelScope(conversationId, '界面已关闭，审批自动拒绝')
+            }
             clearReconnectTimer()
             if (attachRetryTimerRef.current) clearTimeout(attachRetryTimerRef.current)
             lock.release()
         }
-    }, [lock, conversationId])
+    }, [lock, conversationId, externalRun])
 
     /**
      * A run that reaches a terminal phase can no longer deliver its pending
@@ -1172,10 +1201,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
      * still owes instead of leaving the executor awaiting until the timeout.
      */
     useEffect(() => {
+        if (externalRun) return
         if (state.phase === 'completed' || state.phase === 'failed' || state.phase === 'cancelled') {
             toolApprovals.cancelScope(conversationId, '运行已结束，审批自动拒绝')
         }
-    }, [state.phase, conversationId])
+    }, [state.phase, conversationId, externalRun])
 
     /**
      * A finished background task becomes a note in the conversation — but only
@@ -1202,7 +1232,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         // that turn IS the "old task" coming back, and it steals the user's next
         // message as a steer. It stays pending and rides the next user turn
         // (see takeStoppedTurnContext).
-        enabled: Boolean(options.onBackgroundTaskSettled) && !autoTurnsPaused,
+        enabled: Boolean(options.onBackgroundTaskSettled) && !autoTurnsPaused && !externalRun,
     })
 
     /**
@@ -1220,8 +1250,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
         onNotify: (requests, note) => onFormRequestAnsweredRef.current?.(requests, note),
         // Same rule as the background path: an answer that arrives after a stop
         // must not resume the abandoned turn by itself.
-        enabled: Boolean(options.onFormRequestAnswered) && !autoTurnsPaused,
+        enabled: Boolean(options.onFormRequestAnswered) && !autoTurnsPaused && !externalRun,
     })
 
-    return { state, start, steer, attach, approvePlan, continueRun, retryConnection, cancel, detach, reset }
+    return {
+        state, start, steer, attach, approvePlan, continueRun, retryConnection, cancel, detach, reset,
+        externalRun,
+    }
 }

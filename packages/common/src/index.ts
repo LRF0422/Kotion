@@ -33,7 +33,8 @@ export type {
     UploadSource, UploadTask, UploadTaskSnapshot, UploadTaskService, UploadPreparation,
     FileSelectorOptions, SelectedFile, FileAccessUrls, FileDownloadOptions, FileDownloadOutcome,
     FileDownloadProgress, FileService, OfficePreviewKind, OfficePreviewSource,
-    OfficePreviewOptions, OfficePreviewHandle, AIFoundation, Services
+    OfficePreviewOptions, OfficePreviewHandle, FileCoverKind, FileCoverOptions,
+    FileCover, AIFoundation, Services
 } from "./core/types"
 export * from "./entity"
 export * from "./domain/space-page"

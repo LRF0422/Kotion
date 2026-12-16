@@ -38,6 +38,7 @@ import type { ChatPanelControls } from "../menu/use-session-actions"
 import type { ChatTabStatus } from "../menu/chat/ChatTabs"
 import type { ChatSessionMeta } from "../menu/chat-sessions"
 import { selectFinalAnswer, toolCallsToSteps } from "../menu/chat-helpers"
+import { isRenderableMessage } from "../menu/message-visibility"
 import {
     canYieldAgentSurface,
     claimAgentSurface,
@@ -273,7 +274,13 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
     const visionBlocked = modelVision.known && !modelVision.supportsVision
 
     const isActive = ACTIVE_PHASES.has(state.phase)
-    const isEmpty = messages.length === 0 && !isActive && !loadingTranscript
+    // Defensive view filter: an already-mounted transcript can still contain
+    // empty entries from an older build (or a HMR-preserved state snapshot).
+    const visibleMessages = useMemo(
+        () => messages.filter(isRenderableMessage),
+        [messages],
+    )
+    const isEmpty = visibleMessages.length === 0 && !isActive && !loadingTranscript
 
     const generateId = useCallback(
         () => `msg-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
@@ -379,7 +386,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
             content.trim() || steps.length || state.steps.length || state.subRuns.length || state.error,
         )
         if (hasContent) {
-            setMessages(prev => [...prev, {
+            const snapshot: Message = {
                 id: generateId(),
                 content,
                 reasoningContent: state.reasoning || undefined,
@@ -394,7 +401,13 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                 grounding: state.grounding,
                 error: phase === 'failed',
                 errorMessage: state.error ?? undefined,
-            }])
+            }
+            // An interrupted run can leave only started (empty) activity steps.
+            // That snapshot renders as nothing but still consumes a row, so drop
+            // it instead of accumulating blank transcript entries.
+            if (isRenderableMessage(snapshot)) {
+                setMessages(prev => [...prev, snapshot])
+            }
         }
         agent.reset()
         // Only the phase transition matters here.
@@ -534,7 +547,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                         {/* A steered turn is handled after the step that is still
                             running, so while the run is live it sits below the
                             streaming answer rather than in the history above it. */}
-                        {messages.map(message => (
+                        {visibleMessages.map(message => (
                             isActive && message.steered ? null : (
                                 <MessageBubble key={message.id} message={message} />
                             )
@@ -542,7 +555,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
 
                         {isActive && <MessageBubble message={liveMessage} isStreaming />}
 
-                        {isActive && messages.filter(message => message.steered).map(message => (
+                        {isActive && visibleMessages.filter(message => message.steered).map(message => (
                             <MessageBubble key={message.id} message={message} />
                         ))}
 

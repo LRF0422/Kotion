@@ -60,6 +60,12 @@ export interface UsePendingToolExecutionOptions {
     needsEditor?: (toolName: string) => boolean
     /** Read-only / explicitly idempotent tools may be retried after a crash. */
     isToolSafeToRetry?: (toolName: string) => boolean
+    /**
+     * False when another host driver owns this run's tools (a plugin task
+     * session opened read-only in chat). The surface still displays tool cards
+     * and approvals, but must never execute or resume them itself.
+     */
+    enabled?: boolean
 }
 
 export interface UsePendingToolExecutionApi {
@@ -78,7 +84,7 @@ export function usePendingToolExecution(
     const {
         client, store, executor, resumeWith, dispatch, state, stateRef,
         generationRef, mountedRef, attachReplayThroughRef, autoExecuteTools, needsEditor,
-        isToolSafeToRetry,
+        isToolSafeToRetry, enabled = true,
     } = options
 
     const toolBatchRef = useRef<PendingToolBatch | null>(null)
@@ -112,6 +118,7 @@ export function usePendingToolExecution(
     }, [])
 
     const retryPendingTools = useCallback(() => {
+        if (!enabled) return
         toolBatchRef.current = null
         toolRetryAttemptRef.current = 0
         ackAttemptsRef.current = 0
@@ -147,6 +154,7 @@ export function usePendingToolExecution(
     }, [])
 
     const executePendingTools = useCallback(async (options?: { includeEditorBound?: boolean }) => {
+        if (!enabled) return
         const current = stateRef.current
         const generation = generationRef.current
         // Candidates come from BOTH sources: the run.suspended payload and the
@@ -364,7 +372,7 @@ export function usePendingToolExecution(
         } finally {
             submittingRef.current = false
         }
-    }, [autoExecuteTools, needsEditor, client, executor, resumeWith, store])
+    }, [autoExecuteTools, needsEditor, client, executor, resumeWith, store, enabled])
 
     // Release a submitted batch only after every result is acknowledged by the
     // backend's durable tool.completed events.
@@ -436,6 +444,7 @@ export function usePendingToolExecution(
     // Auto-execute frontend tools when the run pauses for them.
     const gateSkipLoggedRef = useRef<string>('')
     useEffect(() => {
+        if (!enabled) return
         const gateOpen = autoExecuteTools || hasRunnablePending
         if ((!gateOpen && pendingCandidates.length > 0)
             || (pendingCandidates.length > 0 && state.phase !== 'waiting-tools')) {
@@ -462,7 +471,7 @@ export function usePendingToolExecution(
         void executePendingTools()
     }, [
         autoExecuteTools, hasRunnablePending, pendingCandidates, state.phase,
-        state.lastSeq, state.toolRetryToken, executePendingTools,
+        state.lastSeq, state.toolRetryToken, executePendingTools, enabled,
     ])
 
     /**
@@ -491,6 +500,7 @@ export function usePendingToolExecution(
      * below was unreachable exactly when it was needed.
      */
     const checkPendingAck = useCallback(async () => {
+        if (!enabled) return
         const current = stateRef.current
         if (!mountedRef.current || !current.runId) return
         const candidates = pendingCallIdCandidates(current.pendingToolIds, current.toolCalls)
@@ -626,12 +636,19 @@ export function usePendingToolExecution(
         // The POST can be accepted and still dropped: stay armed so the batch is
         // re-submitted rather than left spinning with no further events.
         scheduleAckPass(pendingAckBackoffMs(ackAttemptsRef.current))
-    }, [autoExecuteTools, needsEditor, client, dispatch, executePendingTools, scheduleAckPass])
+    }, [autoExecuteTools, needsEditor, client, dispatch, executePendingTools, scheduleAckPass, enabled])
     // The re-arm chain reads the latest check through a ref: the timer cannot
     // depend on a callback that depends on it.
     checkPendingAckRef.current = checkPendingAck
 
     useEffect(() => {
+        if (!enabled) {
+            if (ackTimerRef.current) {
+                clearTimeout(ackTimerRef.current)
+                ackTimerRef.current = null
+            }
+            return
+        }
         const terminal = state.phase === 'completed' || state.phase === 'failed' || state.phase === 'cancelled'
         // Armed whenever this run still owes the server a frontend result — no
         // `waiting-tools` phase required: a lost suspend frame leaves the phase at
@@ -653,7 +670,7 @@ export function usePendingToolExecution(
         // a pass is already pending, so state churn cannot postpone it either.
         scheduleAckPass(pendingAckBackoffMs(ackAttemptsRef.current))
     }, [
-        pendingCandidates, state.phase, state.lastSeq, state.toolRetryToken, scheduleAckPass,
+        pendingCandidates, state.phase, state.lastSeq, state.toolRetryToken, scheduleAckPass, enabled,
     ])
 
     // Timers are owned here; clear them on unmount.

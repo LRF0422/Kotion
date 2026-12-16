@@ -57,7 +57,7 @@ import { fileService } from "./services/file/file-service";
 import { createPluginMarketplaceService } from "./services/plugin-marketplace";
 import { createPluginDevHost } from "@kn/common";
 import { PluginPublisherHost } from "./components/Shop/PluginUploader/PluginPublisherHost"
-import { AgentApprovalInbox } from "./components/AgentApprovalInbox";
+import { AgentInbox } from "./components/AgentInbox";
 
 const { createBrowserRouter,
     createRoutesFromElements, Route, RouterProvider, Provider, EntitlementsProvider,
@@ -646,7 +646,7 @@ export const App: React.FC<AppProps> = (props) => {
                 {router ? <RouterProvider router={router} /> : null}
                 </AgentPaneProvider>
                 <Toaster />
-                <AgentApprovalInbox />
+                <AgentInbox />
             </Provider>
             </ResponsiveProvider>
         </ThemeProvider>

@@ -15,7 +15,7 @@ import {
 } from "@kn/icon";
 import type { FileItem } from "./FileContext";
 import { getPreviewKind, getFileExtension, type MediaTypeHint } from "../../utils/fileUtils";
-import { usePdfThumbnail } from "../../hooks/usePdfThumbnail";
+import { useFileThumbnail } from "../../hooks/useFileThumbnail";
 
 type ThumbIcon = React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
 
@@ -93,18 +93,27 @@ export interface FileThumbProps {
  * 文件/文件夹的视觉呈现:
  * - 文件夹 → 彩色文件夹图标
  * - 图片文件 → 真实缩略图(失败回退类型磁贴)
- * - PDF 文件 → 第一页缩略图(懒加载,未就绪/失败回退类型磁贴)
+ * - PDF / Word / Excel / PowerPoint / 视频 → 封面缩略图(懒加载,未就绪/失败回退类型磁贴)
  * - 其余文件 → 按类型着色的圆角磁贴 + 类型图标
  */
 export const FileThumb: React.FC<FileThumbProps> = ({ file, size = 56, className, fill = false }) => {
     const fileService = useFileService();
     const [errored, setErrored] = useState(false);
+    const [coverErrored, setCoverErrored] = useState(false);
 
-    const isImage = !file.isFolder && getPreviewKind(file.name, file.mediaType) === "image";
-    const isPdf = !file.isFolder && getPreviewKind(file.name, file.mediaType) === "pdf";
+    const previewKind = file.isFolder ? "none" : getPreviewKind(file.name, file.mediaType);
+    const isImage = previewKind === "image";
     const url = isImage && file.path && !errored ? fileService.getDownloadUrl(file.path) : "";
-    // PDFs render their first page lazily; until it arrives the type tile is shown.
-    const { containerRef, url: pdfThumbnailUrl } = usePdfThumbnail(file.id, isPdf);
+    const coverEnabled = !file.isFolder && (
+        previewKind === "pdf"
+        || previewKind === "word"
+        || previewKind === "excel"
+        || previewKind === "ppt"
+        || previewKind === "video"
+    );
+    // Office/PDF/video covers are generated lazily; until one arrives the type
+    // tile is shown.
+    const { containerRef, url: coverUrl } = useFileThumbnail(file, coverEnabled);
 
     if (file.isFolder) {
         const folder = <FcOpenedFolder style={{ width: size, height: size }} />;
@@ -131,13 +140,15 @@ export const FileThumb: React.FC<FileThumbProps> = ({ file, size = 56, className
         );
     }
 
-    if (isPdf && pdfThumbnailUrl) {
+    if (coverUrl && !coverErrored) {
         return (
             <img
-                src={pdfThumbnailUrl}
+                src={coverUrl}
                 alt={file.name}
+                loading="lazy"
+                onError={() => setCoverErrored(true)}
                 style={fill ? undefined : { width: size, height: size }}
-                className={cn("object-cover object-top", fill ? "h-full w-full" : "rounded-md", className)}
+                className={cn("bg-white object-cover object-top", fill ? "h-full w-full" : "rounded-md", className)}
             />
         );
     }
@@ -148,7 +159,7 @@ export const FileThumb: React.FC<FileThumbProps> = ({ file, size = 56, className
 
     return (
         <div
-            ref={isPdf ? containerRef : undefined}
+            ref={coverEnabled ? containerRef : undefined}
             style={fill ? undefined : { width: size, height: size }}
             className={cn(
                 "flex items-center justify-center",

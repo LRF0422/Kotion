@@ -24,6 +24,10 @@ type TreeViewElement = {
     icon?: ReactNode;
     isGroup?: boolean;
     className?: string;
+    /** 整行容器的额外样式（用于 hover 时显示行尾操作） */
+    rowClassName?: string;
+    /** 行尾插槽（例如复选框、更多操作菜单），位于可点击区域之外 */
+    trailing?: ReactNode;
     onClick?: () => void;
     emptyProps?: EmptyProps,
     actions?: ReactNode[],
@@ -282,6 +286,8 @@ type FolderProps = {
     isSelectable?: boolean;
     isSelect?: boolean;
     icon?: ReactNode
+    rowClassName?: string;
+    trailing?: ReactNode;
     onClick?: () => void;
 } & FolderComponentProps;
 
@@ -306,6 +312,8 @@ const Folder = memo(forwardRef<
             isSelect,
             children,
             icon,
+            rowClassName,
+            trailing,
             onClick,
             ...props
         },
@@ -355,6 +363,7 @@ const Folder = memo(forwardRef<
                         `flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md text-base`,
                         getSize(size),
                         className,
+                        rowClassName,
                         {
                             "bg-muted rounded-md": isSelected,
                             "cursor-pointer": isSelectable,
@@ -362,7 +371,7 @@ const Folder = memo(forwardRef<
                         },
                         " hover:bg-muted",
                     )}>
-                        <span className="flex w-full min-w-0 flex-row items-center gap-3 overflow-hidden px-1 py-1" onClick={handleClick}>
+                        <span className="flex min-w-0 flex-1 flex-row items-center gap-3 overflow-hidden px-1 py-1" onClick={handleClick}>
                             <AccordionPrimitive.Trigger
                                 disabled={!isSelectable}
                                 onClick={handleExpandClick}
@@ -383,42 +392,48 @@ const Folder = memo(forwardRef<
                                 </span>
                             </div>
                         </span>
+                        {trailing ? <span className="flex shrink-0 items-center">{trailing}</span> : null}
                     </div> : (
-                        <AccordionPrimitive.Trigger
+                        <div
                             data-tree-item-id={value}
-                            className={cn(
-                                `relative flex w-full min-w-0 items-center gap-1 overflow-hidden rounded-md px-1 py-1 text-base`,
-                                getSize(size),
-                                className,
-                                {
-                                    "bg-muted rounded-md": isSelected,
-                                    "cursor-pointer": isSelectable,
-                                    "cursor-not-allowed opacity-50": !isSelectable,
-                                },
-                                " hover:bg-muted",
-                            )}
-                            disabled={!isSelectable}
-                            onClick={() => {
-                                handleExpand(value)
-                                // selectItem(value)
-                                // onTreeSelected && onTreeSelected(value)
-                            }}
+                            className={cn("flex w-full min-w-0 items-center gap-1", rowClassName)}
                         >
-                            <span className="flex w-0 min-w-0 flex-1 flex-row items-center gap-3 overflow-hidden">
-                                {icon}
-                                <span
-                                    className="w-0 min-w-0 flex-1 truncate"
-                                    title={typeof element === "string" ? element : undefined}
-                                >
-                                    {element}
+                            <AccordionPrimitive.Trigger
+                                className={cn(
+                                    `relative flex min-w-0 flex-1 items-center gap-1 overflow-hidden rounded-md px-1 py-1 text-base`,
+                                    getSize(size),
+                                    className,
+                                    {
+                                        "bg-muted rounded-md": isSelected,
+                                        "cursor-pointer": isSelectable,
+                                        "cursor-not-allowed opacity-50": !isSelectable,
+                                    },
+                                    " hover:bg-muted",
+                                )}
+                                disabled={!isSelectable}
+                                onClick={() => {
+                                    handleExpand(value)
+                                    // selectItem(value)
+                                    // onTreeSelected && onTreeSelected(value)
+                                }}
+                            >
+                                <span className="flex w-0 min-w-0 flex-1 flex-row items-center gap-3 overflow-hidden">
+                                    {icon}
+                                    <span
+                                        className="w-0 min-w-0 flex-1 truncate"
+                                        title={typeof element === "string" ? element : undefined}
+                                    >
+                                        {element}
+                                    </span>
                                 </span>
-                            </span>
-                            <div className="flex-shrink-0">
-                                {isExpanded
-                                    ? openIcon ?? <ChevronDown className="h-4 w-4" />
-                                    : closeIcon ?? <ChevronRight className="h-4 w-4" />}
-                            </div>
-                        </AccordionPrimitive.Trigger>
+                                <div className="flex-shrink-0">
+                                    {isExpanded
+                                        ? openIcon ?? <ChevronDown className="h-4 w-4" />
+                                        : closeIcon ?? <ChevronRight className="h-4 w-4" />}
+                                </div>
+                            </AccordionPrimitive.Trigger>
+                            {trailing ? <span className="flex shrink-0 items-center">{trailing}</span> : null}
+                        </div>
                     )
                 }
                 <AccordionPrimitive.Content className={cn("data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down relative overflow-hidden h-full", getSize(size))}>
@@ -459,6 +474,8 @@ const File = memo(forwardRef<
         isSelectable?: boolean;
         isSelect?: boolean;
         fileIcon?: React.ReactNode;
+        rowClassName?: string;
+        trailing?: ReactNode;
         onClick?: () => void;
     } & React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Trigger>
 >(
@@ -471,6 +488,8 @@ const File = memo(forwardRef<
             isSelect,
             fileIcon,
             children,
+            rowClassName,
+            trailing,
             onClick,
             ...props
         },
@@ -489,28 +508,33 @@ const File = memo(forwardRef<
 
         return (
             <AccordionPrimitive.Item value={value} className="relative w-full min-w-0 overflow-hidden">
-                <AccordionPrimitive.Trigger
-                    ref={ref}
-                    // {...props}
+                <div
                     data-tree-item-id={value}
-                    dir={direction}
-                    disabled={!isSelectable}
-                    aria-label="File"
-                    className={cn(
-                        "flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md px-1 py-1 duration-200 ease-in-out rtl:pl-1 rtl:pr-0",
-                        getSize(size),
-                        {
-                            "bg-muted": isSelected && isSelectable,
-                        },
-                        " hover:bg-muted",
-                        isSelectable ? "cursor-pointer" : "opacity-50 cursor-not-allowed",
-                        className
-                    )}
-                    onClick={handleClick}
+                    className={cn("flex w-full min-w-0 items-center gap-1", rowClassName)}
                 >
-                    {fileIcon}
-                    {children}
-                </AccordionPrimitive.Trigger>
+                    <AccordionPrimitive.Trigger
+                        ref={ref}
+                        // {...props}
+                        dir={direction}
+                        disabled={!isSelectable}
+                        aria-label="File"
+                        className={cn(
+                            "flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-md px-1 py-1 duration-200 ease-in-out rtl:pl-1 rtl:pr-0",
+                            getSize(size),
+                            {
+                                "bg-muted": isSelected && isSelectable,
+                            },
+                            " hover:bg-muted",
+                            isSelectable ? "cursor-pointer" : "opacity-50 cursor-not-allowed",
+                            className
+                        )}
+                        onClick={handleClick}
+                    >
+                        {fileIcon}
+                        {children}
+                    </AccordionPrimitive.Trigger>
+                    {trailing ? <span className="flex shrink-0 items-center">{trailing}</span> : null}
+                </div>
             </AccordionPrimitive.Item>
         );
     }

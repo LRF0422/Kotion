@@ -6,10 +6,12 @@
 
 ## 一句话
 
-插件现在有两条调用 Agent 的路：
+插件现在有三条调用 Agent 的路：
 
 - **`capabilities.invoke`**：直接执行某个工具，不经过 LLM，不烧 token；
-- **`run` / `ask`**：发起一次受控的 `host=client` Agent 运行，拿到事件流和最终答复。
+- **`run` / `ask`**：发起一次受控的 `host=client` Agent 运行，拿到事件流和最终答复；
+- **`tasks.publish`**：把外部系统任务（GitHub issue / 邮件 / 构建失败）交给 Agent 后台处理，
+  只有需要用户决策时才通知。
 
 工具目录按最小权限裁剪：只能用自己的工具 + 宿主 `@kn/plugin-main` 的只读工具，写入型工具默认拒绝。
 
@@ -102,6 +104,81 @@ runtime.approvals.decide(callId, { allowed: true })
 - 切换聊天会话**不会**再自动拒绝审批；run 停在后台等待，审批仍在收件箱里，
   回来或直接在收件箱处理都可以。未处理的审批仍受 registry 的超时约束。
 
+## 外部任务（第三方系统 → Agent）
+
+插件可以把外部系统的工作交给 Agent 在后台处理，而不是让用户先打开聊天：
+
+```ts
+const task = await runtime.tasks.publish({
+    source: 'github',
+    type: 'issue.opened',
+    title: `#${issue.number} ${issue.title}`,
+    summary: issue.body?.slice(0, 300),
+    payload: { number: issue.number, title: issue.title, labels: issue.labels },
+    dedupeKey: `issue-${issue.number}-${issue.updated_at}`,
+    priority: 'normal',
+    instructions: '先只读分析并给出处理建议；要评论或改标签前必须问用户。',
+    // tools: 'own+readonly', approval: 默认 require（写入走审批）
+})
+```
+
+宿主会：
+
+1. 建任务记录（`queued`）并启动一个后台 run；Agent 用该插件的工具 + 宿主只读工具处理；
+2. 能独立完成的直接完成，任务变 `done`，结果存在 `task.result`；**不打断用户**；
+3. 需要用户选择/授权/补充信息时，Agent 调 `requestUserDecision`，任务变
+   `waiting_decision`，右下角「Agent 待你处理」收件箱出现问题与选项；
+4. 用户回答后，宿主把答案作为后续输入，在**同一会话**里继续跑，任务回到 `running`。
+
+每个插件最多 **2** 个任务 run 并发（和该插件的普通 `run` 共用预算），超过的排队；
+需要审批/决策的任务会释放/占用一个槽位。桌面端进入 `waiting_decision` 或产生审批时，
+会尝试系统通知；Web 只有应用内「Agent 待你处理」收件箱。
+
+每个任务是一个**独立会话**：标题为 `source · title`，归入会话列表的「外部任务」分组，
+**run 一创建就出现在列表里**，运行中也可以点开查看。
+
+聊天界面把这类会话识别为**只读跟随（follow-only）**：
+- 只订阅事件、展示过程和工具卡片；
+- 不执行前端工具、不发送 turn、不取消审批（这些都由后台 task driver 拥有）；
+- 输入框替换为提示：需要决策时请在「Agent 待你处理」里回答。
+
+这样既能看到任务处理过程，又不会出现两个执行者抢同一批工具。
+
+```ts
+runtime.tasks.list()
+runtime.tasks.get(taskId)
+runtime.tasks.subscribe(task => updateRow(task))
+runtime.tasks.cancel(taskId)
+runtime.tasks.answer(taskId, { optionId: 'reply' })   // 也可以 { text: '...' }
+```
+
+任务记录里不保存完整 `payload`（只在 prompt 里用并截断），公开字段是
+`{ id, source, type, title, summary, status, result, decision, runId, conversationId }`。
+
+任务 run **不是团队 run**：服务端通过 `skipTeamBinding` 跳过常驻团队的提示与工具，
+也不占用团队 coordinator 的唤醒名额，避免外部任务被当成用户聊天。
+
+### 决策协议
+
+Agent 通过 `requestUserDecision` 提问：
+
+```json
+{
+  "question": "要回复这个 issue 吗？",
+  "context": "建议回复：已修复，将在下个版本发布。",
+  "options": [
+    { "id": "reply", "label": "回复" },
+    { "id": "ignore", "label": "忽略" }
+  ],
+  "allowFreeText": true
+}
+```
+
+- 有 `options` 时用按钮；`allowFreeText`（默认 true）时也可自由输入。
+- 同一任务同时只有一个待回答决策；重复提问返回已有 `decisionId`。
+- 调用后宿主会**停止当前 run**（不会让模型继续猜），任务进入 `waiting_decision`；
+  用户回答后在同一个任务会话里继续。
+
 ## 运行生命周期
 
 ```ts
@@ -131,7 +208,9 @@ const answer = await handle.result
 | 不支持 delegate | 模型若调用子 agent，run 会以 `PLUGIN_AGENT_DELEGATION_UNSUPPORTED` 失败 | 给插件 run 配 child worker |
 | 无 `publish` / 事件订阅 | 事件驱动入口还没接 | P3 事件总线 v2 |
 | 无持久配额/审计 | 只有进程内并发限制 | P1/P4 |
-| 审批 UI | 全局收件箱 + `runtime.approvals` API 已接入 | 后续可加插件自定义审批卡 |
+| 审批/决策 UI | 全局「Agent 待你处理」收件箱 + `runtime.approvals` / `runtime.tasks` | 后续可加插件自定义卡片 |
+| 任务持久化 | 进程内任务中心（重启丢失） | 服务端收件箱/恢复 |
+| 桌面通知 | 决策/审批会尝试 `desktop.notifications`；Web 只有应用内收件箱 | 更细的通知偏好/免打扰 |
 
 ## 自测
 

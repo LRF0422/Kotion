@@ -84,6 +84,13 @@ public class CreateRunRequest {
     /** Delegated/team child run: the parent run it belongs to. */
     private String parentRunId;
 
+    /**
+     * Plugin-scoped task run: do not bind it to the resident team, do not add
+     * team tools, and do not make it a coordinator run. Used by the generic
+     * external-task runtime; normal chats leave this false.
+     */
+    private boolean skipTeamBinding;
+
     /** Persona override for a delegated child (never accepted on roots). */
     private String systemPrompt;
 

@@ -73,6 +73,12 @@ export interface FileManagerState {
     handleUpload: (type: 'FOLDER' | 'FILE', name?: string) => void
     /** 从本机选择文件夹并保留目录结构上传 */
     handleUploadFolder: () => void
+    /** 在指定文件夹(缺省为当前目录)下新建子文件夹 */
+    createFolderIn: (parentId?: string) => void
+    /** 上传文件到指定文件夹 */
+    uploadFileTo: (parentId: string) => void
+    /** 从本机选择文件夹并上传到指定文件夹 */
+    uploadFolderTo: (parentId: string) => void
     handleDelete: (ids: string[]) => void
     loading?: boolean
     error?: string | null

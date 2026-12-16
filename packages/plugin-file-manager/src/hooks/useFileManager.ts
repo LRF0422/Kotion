@@ -200,9 +200,9 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
     );
 
     const createFolder = useCallback(
-        async (name: string, repoKey: string) => {
+        async (name: string, repoKey: string, parentId?: string) => {
             try {
-                await createFolderNode(name, currentFolderId || '0', repoKey);
+                await createFolderNode(name, parentId ?? (currentFolderId || '0'), repoKey);
                 refresh({ silent: true });
                 toast.success('Folder created successfully');
             } catch (err) {
@@ -275,11 +275,12 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
 
     /** Queue files for direct, resumable multipart upload. */
     const uploadFile = useCallback(
-        async (repoKey: string, files?: File[]) => {
+        async (repoKey: string, files?: File[], parentId?: string) => {
             const sources = await pickUploadSources(files);
             if (!sources.length) return;
+            const destinationParentId = parentId ?? (currentFolderId || '0');
             const outcome = await enqueueUploadSources(sources, {
-                parentId: currentFolderId || '0',
+                parentId: destinationParentId,
                 repositoryKey: repoKey,
             });
             if (outcome.queued > 0) {
@@ -299,7 +300,12 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
      * or omit it to open the OS folder picker.
      */
     const uploadFolder = useCallback(
-        async (repoKey: string, selection?: FolderUploadSelection): Promise<FolderUploadResult | null> => {
+        async (
+            repoKey: string,
+            selection?: FolderUploadSelection,
+            parentId?: string,
+        ): Promise<FolderUploadResult | null> => {
+            const rootParentId = parentId ?? (currentFolderId || '0');
             let resolved: FolderUploadSelection | null | undefined = selection;
             let progressToastId: string | number | undefined;
 
@@ -390,7 +396,11 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
 
             try {
                 const childrenByParent = new Map<string, FileItem[]>();
-                childrenByParent.set(currentFolderId || '0', currentFolderItems);
+                // 只有上传到当前目录时才能复用已加载的列表；上传到侧栏其他
+                // 文件夹时按需拉取，避免把当前目录的子项当成目标目录的子项。
+                if (rootParentId === (currentFolderId || '0')) {
+                    childrenByParent.set(rootParentId, currentFolderItems);
+                }
                 const folderIdByPath = new Map<string, string>();
 
                 const listChildren = async (parentId: string, force = false): Promise<FileItem[]> => {
@@ -415,23 +425,23 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
                         return null;
                     }
                     showFolderProgress(index + 1, totalFolders, directory.name);
-                    const parentId = directory.parentPath
+                    const destinationId = directory.parentPath
                         ? folderIdByPath.get(directory.parentPath)
-                        : (currentFolderId || '0');
-                    if (!parentId) continue;
-                    let siblings = await listChildren(parentId);
+                        : rootParentId;
+                    if (!destinationId) continue;
+                    let siblings = await listChildren(destinationId);
                     const existing = siblings.find((item) =>
                         item.isFolder && normalizeFileName(item.name, item.id) === directory.name);
                     let folderId: string | undefined;
                     if (existing) {
                         folderId = existing.id;
                     } else {
-                        folderId = await createFolderNode(directory.name, parentId, repoKey);
+                        folderId = await createFolderNode(directory.name, destinationId, repoKey);
                         if (folderId) {
                             siblings.push({ id: folderId, name: directory.name, isFolder: true, type: { value: 'FOLDER' } });
                         } else {
                             // Backend did not return the new id; recover it from a fresh listing.
-                            siblings = await listChildren(parentId, true);
+                            siblings = await listChildren(destinationId, true);
                             folderId = siblings.find((item) =>
                                 item.isFolder && normalizeFileName(item.name, item.id) === directory.name)?.id;
                         }
@@ -457,16 +467,16 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
                         settle('Folder upload cancelled', 'info');
                         return null;
                     }
-                    const parentId = group.directoryPath
+                    const destinationId = group.directoryPath
                         ? folderIdByPath.get(group.directoryPath)
-                        : (currentFolderId || '0');
-                    if (!parentId) {
+                        : rootParentId;
+                    if (!destinationId) {
                         filesFailed += group.files.length;
                         continue;
                     }
                     const outcome = await enqueueUploadSources(
                         group.files.map((file) => ({ file })),
-                        { parentId, repositoryKey: repoKey },
+                        { parentId: destinationId, repositoryKey: repoKey },
                     );
                     folderTaskIds.push(...outcome.taskIds);
                     filesQueued += outcome.queued;
@@ -726,8 +736,12 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
         uploadFolder,
         deleteFiles,
         refreshFolder: refresh,
+        /** 每次内容刷新自增；侧栏等独立数据源可据此一起重新拉取 */
+        refreshVersion: updateFlag,
+        resolveFileItem,
         // Navigation
         breadcrumbPath,
+        setBreadcrumbPath,
         canGoBack,
         canGoForward,
         goBack,

@@ -1,5 +1,5 @@
 import {
-    FolderIcon, FolderOpenIcon, FolderPlusIcon, FolderUpIcon, UploadIcon, Trash2,
+    FolderOpenIcon, FolderPlusIcon, FolderUpIcon, UploadIcon, Trash2,
     ListIcon, LayoutGridIcon, ArrowLeft, ArrowRight, Menu as MenuIcon,
     Search, ClockIcon, StarIcon,
 } from "@kn/icon";
@@ -96,7 +96,8 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
         currentFolderId, setCurrentFolderId, currentItem, setCurrentItem,
         currentFolderItems, loading, error,
         createFolder, uploadFile, uploadFolder, deleteFiles, refreshFolder,
-        breadcrumbPath, canGoBack, canGoForward, goBack: goBackRaw, goForward: goForwardRaw,
+        refreshVersion, resolveFileItem,
+        breadcrumbPath, setBreadcrumbPath, canGoBack, canGoForward, goBack: goBackRaw, goForward: goForwardRaw,
         navigateToFolder: navigateRaw,
         renameFile, moveFiles, copyFiles, duplicateFiles,
         view, setView: setViewRaw, searchKeyword,
@@ -182,7 +183,7 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
     const [moveTargets, setMoveTargets] = useState<FileItem[]>([]);
     const [detailsTarget, setDetailsTarget] = useState<FileItem | null>(null);
     const [previewTarget, setPreviewTarget] = useState<FileItem | null>(null);
-    const [createFolderOpen, setCreateFolderOpen] = useState(false);
+    const [createFolderParentId, setCreateFolderParentId] = useState<string | null>(null);
     const [confirmState, setConfirmState] = useState<{
         open: boolean; title: string; description: string; destructive?: boolean; onConfirm: () => void;
     }>({ open: false, title: "", description: "", onConfirm: () => { } });
@@ -224,23 +225,46 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
     }, [isTrash, navigateToFolder, downloadFile]);
 
     // ---- create / operations ----
+    const requestCreateFolder = useCallback((parentId?: string) => {
+        if (!canUpload) return;
+        setCreateFolderParentId(parentId ?? currentFolderId);
+    }, [canUpload, currentFolderId]);
+
     const handleCreateFile = useCallback((type: 'FOLDER' | 'FILE', name?: string) => {
         if (!canUpload) return;
         if (type === 'FOLDER') {
-            if (!name) { setCreateFolderOpen(true); return; }
-            createFolder(name, repoKey);
+            if (!name) { requestCreateFolder(currentFolderId); return; }
+            createFolder(name, repoKey, currentFolderId);
         } else {
             uploadFile(repoKey);
         }
-    }, [canUpload, createFolder, uploadFile, repoKey]);
+    }, [canUpload, createFolder, currentFolderId, requestCreateFolder, uploadFile, repoKey]);
 
     const handleUploadFolder = useCallback(() => {
         if (!canUpload) return;
         void uploadFolder(repoKey);
     }, [canUpload, uploadFolder, repoKey]);
 
+    const uploadFileTo = useCallback((parentId: string) => {
+        if (!canUpload) return;
+        void uploadFile(repoKey, undefined, parentId);
+    }, [canUpload, uploadFile, repoKey]);
+
+    const uploadFolderTo = useCallback((parentId: string) => {
+        if (!canUpload) return;
+        void uploadFolder(repoKey, undefined, parentId);
+    }, [canUpload, uploadFolder, repoKey]);
+
     const handleDelete = useCallback((ids: string[]) => deleteFiles(ids), [deleteFiles]);
-    const handleRename = useCallback((file: FileItem, newName: string) => renameFile(file, newName), [renameFile]);
+    const handleRename = useCallback(async (file: FileItem, newName: string) => {
+        await renameFile(file, newName);
+        if (file.id === currentFolderId) {
+            setBreadcrumbPath((current) => current.map((item) => (
+                item.id === file.id ? { ...item, name: newName } : item
+            )));
+            setCurrentItem((current) => (current?.id === file.id ? { ...current, name: newName } : current));
+        }
+    }, [currentFolderId, renameFile, setBreadcrumbPath, setCurrentItem]);
     const handleMove = useCallback((files: FileItem[], target: string) => moveFiles(files, target), [moveFiles]);
     const handleCopy = useCallback((files: FileItem[]) => copyFiles(files), [copyFiles]);
     const handleDuplicate = useCallback((files: FileItem[]) => duplicateFiles(files), [duplicateFiles]);
@@ -295,30 +319,13 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
         if (searchTimer.current) clearTimeout(searchTimer.current);
     }, []);
 
-    // ---- build sidebar folder tree ----
-    const resolveTree = useCallback((file: any): any => {
-        const children = Array.isArray(file.children)
-            ? file.children
-                .filter((child: any) => child.type?.value === 'FOLDER' || child.type === 'FOLDER')
-                .map(resolveTree)
-            : undefined;
-        const id = String(file.id);
-        const name = normalizeFileName(file.name, file.id);
-        return {
-            id,
-            name,
-            isFolder: true,
-            icon: <FolderIcon className="h-4 w-4" />,
-            onClick: () => navigateToFolder(id, name),
-            ...(children?.length ? { children } : {}),
-        };
-    }, [navigateToFolder]);
-
-    const treeElements = useMemo(
+    // ---- sidebar folder data (tree rendering lives in FileSidebar) ----
+    const folderTree = useMemo(
         () => rawTreeItems
             .filter((file) => file.type?.value === 'FOLDER' || file.type === 'FOLDER')
-            .map(resolveTree),
-        [rawTreeItems, resolveTree],
+            .map((file) => resolveFileItem(file))
+            .filter((file) => file.isFolder),
+        [rawTreeItems, resolveFileItem],
     );
 
     useEffect(() => {
@@ -356,7 +363,7 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
                 sidebarRequestVersion.current += 1;
             }
         };
-    }, [folderId, showSidebar]);
+    }, [folderId, showSidebar, refreshVersion]);
 
     const contextValue = useMemo(() => ({
         selectable,
@@ -372,6 +379,7 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
         currentFolderId, setCurrentFolderId, currentItem, setCurrentItem,
         repoKey,
         handleUpload: handleCreateFile, handleUploadFolder, handleDelete,
+        createFolderIn: requestCreateFolder, uploadFileTo, uploadFolderTo,
         loading, error,
         breadcrumbPath, canGoBack, canGoForward, goBack, goForward, navigateToFolder,
         handleRename, handleMove, handleCopy, handleDuplicate,
@@ -383,6 +391,7 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
         selectable, multiple, target, accept, confirmSelection, itemIsSelectable, t, isTouch,
         currentFolderItems, sortedItems, selectedFiles, setSelectFiles,
         currentFolderId, setCurrentFolderId, currentItem, setCurrentItem, repoKey, handleCreateFile, handleUploadFolder, handleDelete,
+        requestCreateFolder, uploadFileTo, uploadFolderTo,
         loading, error, breadcrumbPath, canGoBack, canGoForward, goBack, goForward, navigateToFolder,
         handleRename, handleMove, handleCopy, handleDuplicate, selectItem, isSelected, selectAll, clearSelection,
         openItem, requestRename, requestMove, requestDetails, requestPreview, requestDelete, requestPurge,
@@ -395,7 +404,7 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
             view={view}
             currentFolderId={currentFolderId}
             rootFolderId={props.folderId || ''}
-            treeElements={treeElements}
+            folders={folderTree}
             loading={sidebarLoading}
             selectable={selectable}
             collapsed={options?.collapsed}
@@ -728,9 +737,12 @@ export const FileManagerView: React.FC<FileManagerProps> = (props) => {
 
             {/* ===== Dialogs ===== */}
             <CreateFolderDialog
-                open={createFolderOpen}
-                onOpenChange={setCreateFolderOpen}
-                onCreate={(name) => createFolder(name, repoKey)}
+                open={createFolderParentId !== null}
+                onOpenChange={(open) => { if (!open) setCreateFolderParentId(null); }}
+                onCreate={(name) => {
+                    createFolder(name, repoKey, createFolderParentId ?? currentFolderId);
+                    setCreateFolderParentId(null);
+                }}
             />
             <RenameDialog
                 open={!!renameTarget}

@@ -28,6 +28,7 @@ import { AgentActivityTimeline } from './ExecutionStepsDisplay'
 import { BlockReferences } from './BlockReferences'
 import { TurnUsageMeta } from './chat/TurnUsageMeta'
 import { useImageViewerLabels } from './chat/image-viewer-labels'
+import { isRenderableMessage } from './message-visibility'
 
 interface MessageBubbleProps {
     message: ChatMessage
@@ -52,6 +53,10 @@ export const MessageBubble = React.memo(function MessageBubble({
     const imageViewer = useImageViewerLabels()
     const [copied, setCopied] = useState(false)
     const isAI = message.sender === 'ai'
+    // Whitespace-only model output is not content: rendering it would paint an
+    // empty markdown body (and a large run of newlines a blank transcript
+    // stretch) instead of the streaming/preparing indicator.
+    const content = message.content?.trim() ? message.content : ''
     const blockReferences = useMemo(() => extractBlockReferences(message.steps), [message.steps])
     // A delegated child's steps belong to the sub-agent tree, not this timeline.
     // `update_todos` is folded into the task panel instead of rendering a row.
@@ -71,12 +76,17 @@ export const MessageBubble = React.memo(function MessageBubble({
         : message.errorMessage
 
     const handleCopy = useCallback(() => {
-        if (!message.content || typeof navigator === 'undefined' || !navigator.clipboard) return
-        void navigator.clipboard.writeText(message.content).then(() => {
+        if (!content || typeof navigator === 'undefined' || !navigator.clipboard) return
+        void navigator.clipboard.writeText(content).then(() => {
             setCopied(true)
             window.setTimeout(() => setCopied(false), 1600)
         }).catch(() => { /* clipboard unavailable — keep the icon */ })
-    }, [message.content])
+    }, [content])
+
+    // A finished run can leave an activity-only assistant entry whose content is
+    // empty or whitespace. It would take a row of blank space but render
+    // nothing; an in-flight answer still renders its working indicator.
+    if (!isStreaming && !isRenderableMessage(message)) return null
 
     if (!isAI) {
         return (
@@ -98,8 +108,8 @@ export const MessageBubble = React.memo(function MessageBubble({
                     </MessageAttachments>
                 )}
                 <MessageContent className="max-w-[85%] rounded-br-md bg-secondary px-3 py-2.5 text-[13px] leading-relaxed text-foreground dark:bg-muted/80">
-                    {message.content
-                        ? <div className="whitespace-pre-wrap break-words">{message.content}</div>
+                    {content
+                        ? <div className="whitespace-pre-wrap break-words">{content}</div>
                         : null}
                 </MessageContent>
                 {message.steered && (
@@ -122,7 +132,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             className="max-w-full px-2 py-2"
             aria-busy={isStreaming || undefined}
         >
-            {(hasActivity || !!message.grounding || (isStreaming && !message.content)) && (
+            {(hasActivity || !!message.grounding || (isStreaming && !content)) && (
                 <AgentActivityTimeline
                     steps={parentSteps}
                     activitySteps={message.activitySteps}
@@ -159,7 +169,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             )}
 
             <MessageContent className="w-full min-w-0 gap-2">
-                {message.content ? (
+                {content ? (
                     <MessageResponse
                         isAnimating={isStreaming}
                         controls={{
@@ -169,7 +179,7 @@ export const MessageBubble = React.memo(function MessageBubble({
                         }}
                         className="text-[13px] leading-6 text-foreground [&_h1]:my-3 [&_h1]:text-base [&_h2]:my-3 [&_h2]:text-[15px] [&_h3]:my-2 [&_h3]:text-sm [&_p]:my-2 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:text-xs [&_td]:px-2 [&_th]:px-2"
                     >
-                        {message.content}
+                        {content}
                     </MessageResponse>
                 ) : isStreaming ? (
                     <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground" role="status" aria-live="polite">
@@ -216,10 +226,10 @@ export const MessageBubble = React.memo(function MessageBubble({
                 </div>
             )}
 
-            {(message.content || message.usage) && (
+            {(content || message.usage) && (
                 <MessageToolbar className="mt-0 px-0.5">
                     <MessageActions>
-                        {message.content && !isStreaming && (
+                        {content && !isStreaming && (
                             <MessageAction
                                 tooltip={t('ai.copy', { defaultValue: '复制' })}
                                 label={t('ai.copy', { defaultValue: '复制' })}

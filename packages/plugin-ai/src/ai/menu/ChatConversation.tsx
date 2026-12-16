@@ -89,6 +89,7 @@ import {
     selectFinalAnswer,
     toolCallsToSteps,
 } from "./chat-helpers"
+import { isRenderableMessage } from "./message-visibility"
 import { useUserChoiceBridge } from "./use-user-choice-bridge"
 import type { ChatPanelControls } from "./use-session-actions"
 import type { ChatTabStatus } from "./chat/ChatTabs"
@@ -1409,7 +1410,13 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     errorType: classifiedError?.type,
                     errorMessage: classifiedError?.message,
                 }
-                setMessages(prev => [...prev, snapshot])
+                // An interrupted run can leave only started (empty) activity
+                // steps. That snapshot renders as nothing but still consumes a
+                // row, so drop it instead of accumulating blank transcript
+                // entries on every stop/empty completion.
+                if (isRenderableMessage(snapshot)) {
+                    setMessages(prev => [...prev, snapshot])
+                }
             }
             agent.reset()
             flushQueuedTurn()
@@ -1547,7 +1554,13 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     }, [isActive, submitMessage])
 
     // ─── Derived UI flags ─────────────────────────────────────────
-    const isEmpty = messages.length === 0 && !isActive && !loadingTranscript
+    // Defensive view filter: an already-mounted transcript can still contain
+    // empty entries from an older build (or a HMR-preserved state snapshot).
+    const visibleMessages = useMemo(
+        () => messages.filter(isRenderableMessage),
+        [messages],
+    )
+    const isEmpty = visibleMessages.length === 0 && !isActive && !loadingTranscript
     // The document the next turn would act on: an explicit target wins, the
     // open page is the default. It also ranks the empty state's suggestions.
     const starterPage = targetPage ?? currentPage
@@ -1598,7 +1611,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                                 still running, so while the run is live it is rendered
                                 BELOW the streaming answer instead of being spliced into
                                 the history above it. */}
-                            {messages.map((message) => (
+                            {visibleMessages.map((message) => (
                                 isActive && message.steered ? null : (
                                     <MessageBubble
                                         key={message.id}
@@ -1616,7 +1629,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                                 />
                             )}
 
-                            {isActive && messages.filter(message => message.steered).map((message) => (
+                            {isActive && visibleMessages.filter(message => message.steered).map((message) => (
                                 <MessageBubble
                                     key={message.id}
                                     message={message}
@@ -1704,6 +1717,12 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
             {/* No top divider — same as the kernel home page: the composer
                 already draws its own outline. */}
             <ExpandableChatFooter divided={false} className="bg-background p-2">
+                {agent.externalRun ? (
+                    <div className="rounded-xl border border-dashed border-border bg-muted/40 px-3 py-3 text-xs text-muted-foreground">
+                        这是一个外部任务会话，由后台 Agent 独立处理。需要你决策时，请在右下角
+                        「Agent 待你处理」里回答；这里只用于查看处理过程。
+                    </div>
+                ) : (
                 <ChatComposer
                     ref={composerRef}
                     value={input}
@@ -1731,6 +1750,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     visionSupported={modelVision.known ? modelVision.supportsVision : undefined}
                     visionModelLabel={selectedModel}
                 />
+                )}
                 {imageError && (
                     <div className="px-2 pt-1 text-[11px] text-destructive">{imageError}</div>
                 )}

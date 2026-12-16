@@ -43,6 +43,7 @@ import {
     useCapabilityProviders,
     buildAgentRunInputs,
     useLoadedSkills,
+    rememberLoadedSkillsFromTranscript,
     useCurrentPage,
     cacheHitRate,
     useTranslation,
@@ -143,6 +144,11 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                 const session = await sessionClient.getChatSession(conversationId)
                 const raw = (session as { messages?: unknown } | null)?.messages
                 if (!Array.isArray(raw) || raw.length === 0) return
+                // The engine projection keeps each `load_skill` result in the
+                // steps; that is the only surviving record of which skills this
+                // conversation loaded, and their tools are routable only when the
+                // client re-sends them as deferred tools.
+                rememberLoadedSkillsFromTranscript(conversationId, raw)
                 const restored: Message[] = []
                 raw.forEach((node, index) => {
                     if (!node || typeof node !== 'object') return

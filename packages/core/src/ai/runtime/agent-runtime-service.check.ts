@@ -14,7 +14,7 @@ import type {
     RunView,
     ResolvedAgentCapabilities,
 } from '@kn/common'
-import { toolApprovals } from '@kn/common'
+import { agentTaskCenter, toolApprovals } from '@kn/common'
 import { createAgentRuntimeService } from './agent-runtime-service'
 
 const assert = (condition: unknown, message: string): void => {
@@ -57,6 +57,7 @@ const capabilities: ResolvedAgentCapabilities = {
 const calls: Array<{ method: string; args: any[] }> = []
 let pendingServed = false
 let pendingTool = 'echo'
+let pendingArgs = JSON.stringify({ value: 'hi' })
 
 const view = (overrides: Partial<RunView> = {}): RunView => ({
     runId: 'run-1',
@@ -100,7 +101,7 @@ const fakeClient = {
                 : [{
                     callId: 'call-1',
                     tool: pendingTool,
-                    argsJson: JSON.stringify({ value: 'hi' }),
+                    argsJson: pendingArgs,
                     requestedAt: 0,
                 }],
         })
@@ -109,6 +110,9 @@ const fakeClient = {
         calls.push({ method: 'resume', args: [payload] })
         pendingServed = true
         return (async function* () {})()
+    },
+    async getThread() {
+        return { threadId: 'conv-1', activeRunId: undefined }
     },
     async cancelRun() {
         calls.push({ method: 'cancelRun', args: [] })
@@ -200,7 +204,75 @@ async function main(): Promise<void> {
     assert(runtime.approvals.list().length === 0, 'decided approvals leave the inbox')
     toolApprovals.cancelScope('plugin-run:run-x')
 
+    // ---- external task: autonomous run + completion ----
+    pendingServed = false
+    pendingTool = 'echo'
+    pendingArgs = JSON.stringify({ value: 'issue' })
+    const task = await runtime.tasks.publish({
+        type: 'issue.opened',
+        title: 'New issue #42',
+        summary: 'A user opened an issue',
+        payload: { number: 42, title: 'Crash on save' },
+        dedupeKey: 'issue-42',
+    })
+    assert(task.status === 'queued' || task.status === 'running', 'task should start queued/running')
+    const doneTask = await waitForTask(runtime, task.id, 'done')
+    assert(doneTask?.result === 'working done', 'task should record the agent answer')
+    const taskCreate = calls.filter(call => call.method === 'createRun').at(-1)
+    const taskInput = taskCreate?.args[0] as CreateRunInput
+    assert(taskInput.tools?.some(tool => tool.name === 'requestUserDecision'),
+        'task run should advertise requestUserDecision')
+    assert(taskInput.tools?.some(tool => tool.name === 'echo'), 'task run should include the plugin tool')
+    const duplicate = await runtime.tasks.publish({
+        type: 'issue.opened',
+        title: 'Duplicate',
+        dedupeKey: 'issue-42',
+    })
+    assert(duplicate.id === task.id, 'dedupe should return the active task')
+
+    // ---- task decision: park, then resume with the answer ----
+    pendingServed = false
+    pendingTool = 'requestUserDecision'
+    pendingArgs = JSON.stringify({
+        question: '要回复这个 issue 吗？',
+        options: [{ id: 'yes', label: '回复' }, { id: 'no', label: '忽略' }],
+        allowFreeText: true,
+    })
+    const asking = await runtime.tasks.publish({
+        type: 'issue.opened',
+        title: 'Needs a decision',
+        payload: { number: 43 },
+    })
+    const waiting = await waitForTask(runtime, asking.id, 'waiting_decision')
+    assert(waiting?.decision?.question.includes('回复'), 'decision question should be recorded')
+    assert(waiting?.decision?.options?.length === 2, 'decision options should be recorded')
+    assert(calls.some(call => call.method === 'cancelRun'),
+        'filing a decision should stop the run instead of letting the model continue')
+
+    pendingServed = false
+    pendingTool = 'echo'
+    pendingArgs = JSON.stringify({ value: 'continued' })
+    const answered = await runtime.tasks.answer(asking.id, { optionId: 'yes' })
+    assert(answered === true, 'answering a waiting decision should start a follow-up run')
+    const continued = await waitForTask(runtime, asking.id, 'done')
+    assert(continued?.decision === undefined, 'decision should be cleared after answering')
+
+    agentTaskCenter.clear()
     console.log('[plugin-runtime-service] checks passed')
+
+async function waitForTask(
+    runtime: ReturnType<typeof service.forPlugin>,
+    taskId: string,
+    status: string,
+): Promise<any> {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+        const current = await runtime.tasks.get(taskId)
+        if (current?.status === status) return current
+        await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    throw new Error('task ' + taskId + ' did not reach ' + status)
+}
 }
 
 void main().catch(error => {

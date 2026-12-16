@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { AGENT_SESSION_UPSERTED_EVENT } from '@kn/common'
+
 import type { Message } from './chat-types'
 import {
     ChatSessionGroup,
@@ -341,6 +343,36 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             /* no-op */
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
+
+    // A plugin task or another surface can create a chat session outside this
+    // hook. Re-read the authoritative list instead of waiting for a reload; do
+    // not steal focus or open a tab (the task inbox is the attention surface).
+    useEffect(() => {
+        if (typeof window === 'undefined') return
+        const onUpserted = () => {
+            void listRemoteSessions(SESSION_LIST_LIMIT)
+                .then(remote => {
+                    const merged = mergeSessions(remote, loadIndex())
+                    sessionsRef.current = merged
+                    setSessions(merged)
+                    saveIndex(merged)
+                })
+                .catch(() => markSessionApiUnavailable())
+            // The producer may also have created the group (e.g. the task
+            // session's 「外部任务」 folder). Refresh it so the new session is
+            // not stranded under an unknown group id.
+            void listRemoteSessionGroups()
+                .then(remoteGroups => {
+                    const mergedGroups = mergeGroupMeta(remoteGroups, loadGroups())
+                    groupsRef.current = mergedGroups
+                    setGroups(mergedGroups)
+                    saveGroups(mergedGroups)
+                })
+                .catch(() => markSessionGroupApiUnavailable())
+        }
+        window.addEventListener(AGENT_SESSION_UPSERTED_EVENT, onUpserted)
+        return () => window.removeEventListener(AGENT_SESSION_UPSERTED_EVENT, onUpserted)
     }, [])
 
     const activeSession = useMemo(
