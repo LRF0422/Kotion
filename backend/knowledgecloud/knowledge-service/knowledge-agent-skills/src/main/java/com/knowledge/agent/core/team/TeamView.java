@@ -55,6 +55,8 @@ public class TeamView {
         private String memberId;
         private String role;
         private String name;
+        /** The member's own chat session (team member sessions, V56). */
+        private String sessionId;
         private String status;
         private String instructions;
 
@@ -63,6 +65,7 @@ public class TeamView {
             view.setMemberId(member.getMemberId());
             view.setRole(member.getRole());
             view.setName(member.getName());
+            view.setSessionId(member.getSessionId());
             view.setStatus(member.getStatus());
             view.setInstructions(member.getInstructions());
             return view;

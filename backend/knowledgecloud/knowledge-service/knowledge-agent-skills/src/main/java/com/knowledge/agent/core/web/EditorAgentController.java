@@ -200,7 +200,7 @@ public class EditorAgentController {
             view.setHost("client");
             if (team != null) {
                 try {
-                    teamService.bindRootRun(team, view.getRunId());
+                    teamService.bindRootRun(team, view.getRunId(), cmd.getConversationId());
                 } catch (Exception e) {
                     log.warn("team bind failed for run {}: {}", view.getRunId(), e.toString());
                 }

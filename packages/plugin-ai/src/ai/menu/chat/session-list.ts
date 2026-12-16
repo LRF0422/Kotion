@@ -16,12 +16,143 @@
 export interface SessionListMeta {
     id: string
     updatedAt: number
+    /** Creation time; children in a tree are listed in creation order. */
+    createdAt?: number
+    /** Parent conversation for the session tree (server-owned). */
+    parentSessionId?: string
+    /** `chat` or `team_member` (server-owned). */
+    sessionKind?: string
+    /** Team member identity for the tree row/breadcrumb. */
+    agentName?: string
+    agentRole?: string
     boundPage?: { title?: string }
     targetPage?: { title?: string }
     /** User-created group; absent = falls into the recency buckets. */
     groupId?: string
     /** Epoch millis of the archive action; absent = active. */
     archivedAt?: number
+}
+
+/** One rendered node of the conversation tree. */
+export interface SessionTreeNode<T extends SessionListMeta = SessionListMeta> {
+    session: T
+    children: SessionTreeNode<T>[]
+}
+
+/** A flattened tree row, used by the history dropdown / breadcrumb menus. */
+export interface FlatSessionTreeRow<T extends SessionListMeta = SessionListMeta> {
+    session: T
+    depth: number
+    hasChildren: boolean
+}
+
+function sessionCreatedKey(session: SessionListMeta): number {
+    const created = toEpochMs(session.createdAt)
+    return Number.isFinite(created) ? created : toEpochMs(session.updatedAt)
+}
+
+/**
+ * Build the parent/child forest from session metadata.
+ *
+ * Rules:
+ *  - a parent that is missing from the given slice (deleted, archived, or not
+ *    loaded) turns the row into a root instead of hiding it;
+ *  - children are listed in creation order (id as a stable tie-break);
+ *  - self-parents and cycles are broken deterministically so the sidebar can
+ *    never recurse forever or drop rows.
+ */
+export function buildSessionTree<T extends SessionListMeta>(sessions: T[]): SessionTreeNode<T>[] {
+    const byId = new Map<string, T>()
+    for (const session of sessions) byId.set(session.id, session)
+    const parentOf = new Map<string, string | null>()
+    const children = new Map<string, T[]>()
+    const roots: T[] = []
+    for (const session of sessions) {
+        const parentId = session.parentSessionId
+            && session.parentSessionId !== session.id
+            && byId.has(session.parentSessionId)
+            ? session.parentSessionId
+            : null
+        parentOf.set(session.id, parentId)
+        if (!parentId) {
+            roots.push(session)
+            continue
+        }
+        const list = children.get(parentId)
+        if (list) list.push(session)
+        else children.set(parentId, [session])
+    }
+    for (const list of children.values()) {
+        list.sort((a, b) => sessionCreatedKey(a) - sessionCreatedKey(b)
+            || a.id.localeCompare(b.id))
+    }
+    const nodes = new Map<string, SessionTreeNode<T>>()
+    const visited = new Set<string>()
+    const makeNode = (session: T): SessionTreeNode<T> => {
+        const existing = nodes.get(session.id)
+        if (existing) return existing
+        const node: SessionTreeNode<T> = { session, children: [] }
+        nodes.set(session.id, node)
+        visited.add(session.id)
+        for (const child of children.get(session.id) ?? []) {
+            if (visited.has(child.id)) continue
+            node.children.push(makeNode(child))
+        }
+        return node
+    }
+    const forest = roots.map(makeNode)
+    // Anything unreachable from a real root sits in a cycle: break the first
+    // edge we hit and promote that session to a root.
+    for (const session of sessions) {
+        if (visited.has(session.id)) continue
+        const parentId = parentOf.get(session.id)
+        if (parentId) {
+            const siblings = children.get(parentId)
+            if (siblings) {
+                const index = siblings.findIndex(item => item.id === session.id)
+                if (index >= 0) siblings.splice(index, 1)
+            }
+        }
+        forest.push(makeNode(session))
+    }
+    return forest
+}
+
+/** Root -> ... -> session path; empty when the id is unknown. */
+export function sessionPath<T extends SessionListMeta>(sessions: T[], id: string): T[] {
+    const byId = new Map<string, T>()
+    for (const session of sessions) byId.set(session.id, session)
+    const path: T[] = []
+    const seen = new Set<string>()
+    let current = byId.get(id)
+    while (current && !seen.has(current.id)) {
+        seen.add(current.id)
+        path.unshift(current)
+        current = current.parentSessionId ? byId.get(current.parentSessionId) : undefined
+    }
+    return path
+}
+
+/** Ids of every ancestor of `id`, nearest last (root first). */
+export function sessionAncestorIds<T extends SessionListMeta>(sessions: T[], id: string): string[] {
+    return sessionPath(sessions, id).slice(0, -1).map(session => session.id)
+}
+
+/** Pre-order flatten of a forest (used by flat dropdown menus). */
+export function flattenSessionTree<T extends SessionListMeta>(
+    nodes: SessionTreeNode<T>[],
+    depth = 0,
+    out: FlatSessionTreeRow<T>[] = [],
+): FlatSessionTreeRow<T>[] {
+    for (const node of nodes) {
+        out.push({
+            session: node.session,
+            depth,
+            hasChildren: node.children.length > 0,
+        })
+        flattenSessionTree(node.children, depth + 1, out)
+    }
+    return out
 }
 
 /** The slice of a group this module needs; `ChatSessionGroup` matches it. */

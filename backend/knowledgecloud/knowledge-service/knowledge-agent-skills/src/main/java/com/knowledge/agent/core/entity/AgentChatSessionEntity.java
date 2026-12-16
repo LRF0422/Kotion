@@ -27,6 +27,31 @@ public class AgentChatSessionEntity implements Serializable {
     /** Session id (frontend session id == conversationId / threadId). */
     private String sessionId;
 
+    /**
+     * Parent session id for the conversation tree. NULL for a root chat and
+     * for every legacy session; team member sessions point at the session that
+     * created them (the coordinator chat or another member session).
+     */
+    private String parentSessionId;
+
+    /**
+     * chat = a user conversation; team_member = a team member's own session
+     * (its runs are the member's runs, projected through the normal root path).
+     */
+    private String sessionKind;
+
+    /** Display name of the agent owning this session (team member sessions). */
+    private String agentName;
+
+    /** Team role (coordinator/researcher/...) for agent sessions. */
+    private String agentRole;
+
+    /** Owning team id for team member sessions. */
+    private String teamId;
+
+    /** Owning team member id for team member sessions. */
+    private String teamMemberId;
+
     private Long tenantId;
 
     private Long userId;

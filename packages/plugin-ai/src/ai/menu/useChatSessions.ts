@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { AGENT_SESSION_UPSERTED_EVENT } from '@kn/common'
+import { AGENT_SESSIONS_CHANGED_EVENT, AGENT_SESSION_UPSERTED_EVENT } from '@kn/common'
 
 import type { Message } from './chat-types'
 import {
@@ -106,7 +106,7 @@ export interface UseChatSessionsResult {
 }
 
 /** Upper bound on sessions fetched from the backend. */
-const SESSION_LIST_LIMIT = 100
+const SESSION_LIST_LIMIT = 200
 
 /** One session's metadata with its group membership removed. */
 function withoutGroup<T extends { groupId?: string }>(session: T): T {
@@ -350,7 +350,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     // not steal focus or open a tab (the task inbox is the attention surface).
     useEffect(() => {
         if (typeof window === 'undefined') return
-        const onUpserted = () => {
+        const reloadSessions = () => {
             void listRemoteSessions(SESSION_LIST_LIMIT)
                 .then(remote => {
                     const merged = mergeSessions(remote, loadIndex())
@@ -359,9 +359,11 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
                     saveIndex(merged)
                 })
                 .catch(() => markSessionApiUnavailable())
-            // The producer may also have created the group (e.g. the task
-            // session's 「外部任务」 folder). Refresh it so the new session is
-            // not stranded under an unknown group id.
+        }
+        // The producer may also have created the group (e.g. the task
+        // session's 「外部任务」 folder). Refresh it so the new session is not
+        // stranded under an unknown group id.
+        const reloadGroups = () => {
             void listRemoteSessionGroups()
                 .then(remoteGroups => {
                     const mergedGroups = mergeGroupMeta(remoteGroups, loadGroups())
@@ -371,8 +373,20 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
                 })
                 .catch(() => markSessionGroupApiUnavailable())
         }
+        const onUpserted = () => {
+            reloadSessions()
+            reloadGroups()
+        }
+        // Team member sessions are created by the backend when a team run
+        // spawns/wakes a member; this event makes the sidebar pick them up
+        // without waiting for a page reload.
+        const onSessionsChanged = () => reloadSessions()
         window.addEventListener(AGENT_SESSION_UPSERTED_EVENT, onUpserted)
-        return () => window.removeEventListener(AGENT_SESSION_UPSERTED_EVENT, onUpserted)
+        window.addEventListener(AGENT_SESSIONS_CHANGED_EVENT, onSessionsChanged)
+        return () => {
+            window.removeEventListener(AGENT_SESSION_UPSERTED_EVENT, onUpserted)
+            window.removeEventListener(AGENT_SESSIONS_CHANGED_EVENT, onSessionsChanged)
+        }
     }, [])
 
     const activeSession = useMemo(

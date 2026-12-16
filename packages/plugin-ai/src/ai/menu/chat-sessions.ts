@@ -24,6 +24,8 @@ const GROUPS_KEY = 'kn-ai-chat-session-groups'
 const COLLAPSED_GROUPS_KEY = 'kn-ai-chat-session-group-collapsed'
 /** Folded "archived" section — same kind of view preference. */
 const ARCHIVED_COLLAPSED_KEY = 'kn-ai-chat-session-archived-collapsed'
+/** Folded parent conversations in the session tree — per-device view state. */
+const COLLAPSED_SESSIONS_KEY = 'kn-ai-chat-session-tree-collapsed'
 
 // Legacy keys (single-session era) — migrated on first load.
 const LEGACY_MESSAGES_KEY = 'kn-ai-chat-messages'
@@ -72,6 +74,19 @@ export interface ChatTargetPage {
 export interface ChatSessionMeta {
     /** Local UUID identifying this chat session in the UI. */
     id: string
+    /**
+     * Parent conversation in the session tree (server-owned). Absent on root
+     * chats and on legacy rows; team member sessions point at the session that
+     * spawned them.
+     */
+    parentSessionId?: string
+    /** Server-owned kind: `chat` or `team_member`. */
+    sessionKind?: string
+    /** Agent identity of a team member session (server-owned). */
+    agentName?: string
+    agentRole?: string
+    teamId?: string
+    teamMemberId?: string
     /** Display title (auto-derived from first user message, or user-renamed). */
     title: string
     createdAt: number
@@ -217,6 +232,21 @@ export function loadCollapsedGroups(): string[] {
 
 export function saveCollapsedGroups(ids: string[]): void {
     safeWrite(COLLAPSED_GROUPS_KEY, JSON.stringify([...new Set(ids.filter(Boolean))]))
+}
+
+/** Folded parent session ids in the conversation tree. */
+export function loadCollapsedSessions(): string[] {
+    const arr = safeParse<unknown>(localStorage.getItem(COLLAPSED_SESSIONS_KEY), [])
+    if (!Array.isArray(arr)) return []
+    const out: string[] = []
+    for (const value of arr) {
+        if (typeof value === 'string' && value && !out.includes(value)) out.push(value)
+    }
+    return out
+}
+
+export function saveCollapsedSessions(ids: string[]): void {
+    safeWrite(COLLAPSED_SESSIONS_KEY, JSON.stringify([...new Set(ids.filter(Boolean))]))
 }
 
 /**

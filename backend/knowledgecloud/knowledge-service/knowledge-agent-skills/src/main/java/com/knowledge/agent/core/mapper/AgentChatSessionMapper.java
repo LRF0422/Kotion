@@ -21,9 +21,10 @@ import java.util.List;
 @InterceptorIgnore(tenantLine = "true")
 public interface AgentChatSessionMapper extends BaseMapper<AgentChatSessionEntity> {
 
-    @Select("SELECT id, session_id, tenant_id, user_id, title, target_page_json, bound_page_json, "
-            + "group_id, archived_at, message_count, schema_version, source_run_id, as_of_seq, "
-            + "create_time, update_time "
+    @Select("SELECT id, session_id, parent_session_id, session_kind, agent_name, agent_role, "
+            + "team_id, team_member_id, tenant_id, user_id, title, target_page_json, "
+            + "bound_page_json, group_id, archived_at, message_count, schema_version, "
+            + "source_run_id, as_of_seq, create_time, update_time "
             + "FROM agent_chat_session "
             + "WHERE tenant_id = #{tenantId} AND user_id = #{userId} "
             // Active sessions first: the index is limit-bounded, and a long
@@ -59,6 +60,43 @@ public interface AgentChatSessionMapper extends BaseMapper<AgentChatSessionEntit
             + "archived_at = VALUES(archived_at), "
             + "update_time = VALUES(update_time)")
     void upsertMeta(AgentChatSessionEntity entity);
+
+    /**
+     * Team/agent-owned metadata write: create the member session row, or fill
+     * in identity + parent on an existing one. Client-owned fields (title once
+     * set, page bindings, group, archive) are preserved, and update_time is
+     * deliberately untouched so opening/reconciling a member never reorders
+     * the conversation list.
+     */
+    @Insert("INSERT INTO agent_chat_session (session_id, tenant_id, user_id, title, "
+            + "parent_session_id, session_kind, agent_name, agent_role, team_id, team_member_id, "
+            + "message_count, schema_version, create_time, update_time) "
+            + "VALUES (#{sessionId}, #{tenantId}, #{userId}, #{title}, #{parentSessionId}, "
+            + "#{sessionKind}, #{agentName}, #{agentRole}, #{teamId}, #{teamMemberId}, 0, 1, "
+            + "#{createTime}, #{updateTime}) "
+            + "ON DUPLICATE KEY UPDATE "
+            + "title = IF(CHAR_LENGTH(COALESCE(title, '')) = 0, VALUES(title), title), "
+            // Keep an existing parent (creation hierarchy is stable); fill it only
+            // when a legacy/empty row has none.
+            + "parent_session_id = COALESCE(parent_session_id, VALUES(parent_session_id)), "
+            + "session_kind = VALUES(session_kind), "
+            + "agent_name = COALESCE(agent_name, VALUES(agent_name)), "
+            + "agent_role = COALESCE(agent_role, VALUES(agent_role)), "
+            + "team_id = COALESCE(team_id, VALUES(team_id)), "
+            + "team_member_id = COALESCE(team_member_id, VALUES(team_member_id))")
+    void upsertAgentMeta(AgentChatSessionEntity entity);
+
+    /**
+     * Move a session under a new parent (team_spawn of an already-existing
+     * member). Does not touch update_time: navigation moves must not reorder
+     * the recency list.
+     */
+    @Update("UPDATE agent_chat_session SET parent_session_id = #{parentSessionId} "
+            + "WHERE tenant_id = #{tenantId} AND user_id = #{userId} AND session_id = #{sessionId}")
+    int updateParentSession(@Param("tenantId") Long tenantId,
+                            @Param("userId") Long userId,
+                            @Param("sessionId") String sessionId,
+                            @Param("parentSessionId") String parentSessionId);
 
     /**
      * Engine write path: replace the projected transcript (+ its provenance)

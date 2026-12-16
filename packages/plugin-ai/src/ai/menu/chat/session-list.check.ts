@@ -1,9 +1,13 @@
 import { strict as assert } from 'node:assert'
 import {
     SESSION_DATE_BUCKET_ORDER,
+    buildSessionTree,
+    flattenSessionTree,
     groupSessionsByDate,
+    sessionAncestorIds,
     sessionDateBucket,
     sessionPageTitle,
+    sessionPath,
     splitArchivedSessions,
     type SessionListMeta,
 } from './session-list'
@@ -123,5 +127,49 @@ assert.deepEqual(
     ['active-new', 'active-old'],
 )
 assert.deepEqual(splitArchivedSessions([]), { active: [], archived: [] })
+
+// 8. Conversation tree: children nest under their parent, roots keep their
+//    input order, and children are ordered by creation time.
+const tree = buildSessionTree([
+    session('root', NOW),
+    session('child-b', NOW, { parentSessionId: 'root', createdAt: 200 }),
+    session('child-a', NOW, { parentSessionId: 'root', createdAt: 100 }),
+    session('grandchild', NOW, { parentSessionId: 'child-a', createdAt: 150 }),
+    session('orphan', NOW, { parentSessionId: 'missing', createdAt: 1 }),
+])
+assert.deepEqual(tree.map(node => node.session.id), ['root', 'orphan'])
+assert.deepEqual(tree[0].children.map(node => node.session.id), ['child-a', 'child-b'])
+assert.deepEqual(tree[0].children[0].children.map(node => node.session.id), ['grandchild'])
+assert.deepEqual(
+    flattenSessionTree(tree).map(row => [row.session.id, row.depth, row.hasChildren]),
+    [
+        ['root', 0, true],
+        ['child-a', 1, true],
+        ['grandchild', 2, false],
+        ['child-b', 1, false],
+        ['orphan', 0, false],
+    ],
+)
+
+// 9. Paths: root -> ... -> current, with ancestors nearest last; self-parents
+//    and cycles terminate instead of looping forever.
+const chain = [
+    session('root', NOW),
+    session('child', NOW, { parentSessionId: 'root', createdAt: 2 }),
+    session('grandchild', NOW, { parentSessionId: 'child', createdAt: 3 }),
+]
+assert.deepEqual(sessionPath(chain, 'grandchild').map(item => item.id), ['root', 'child', 'grandchild'])
+assert.deepEqual(sessionAncestorIds(chain, 'grandchild'), ['root', 'child'])
+assert.deepEqual(sessionPath(chain, 'missing'), [])
+assert.deepEqual(
+    sessionPath([session('self', NOW, { parentSessionId: 'self' })], 'self').map(item => item.id),
+    ['self'],
+)
+const cycle = buildSessionTree([
+    session('a', NOW, { parentSessionId: 'b', createdAt: 1 }),
+    session('b', NOW, { parentSessionId: 'a', createdAt: 2 }),
+])
+assert.equal(cycle.length, 1)
+assert.equal(flattenSessionTree(cycle).length, 2)
 
 console.log('session-list.check: ok')

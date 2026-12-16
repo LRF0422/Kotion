@@ -3,11 +3,13 @@ package com.knowledge.agent.core.team;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.knowledge.agent.core.config.AgentCoreProperties;
 import com.knowledge.agent.core.entity.AgentTeamConnectorEntity;
+import com.knowledge.agent.core.entity.AgentChatSessionEntity;
 import com.knowledge.agent.core.entity.AgentTeamEntity;
 import com.knowledge.agent.core.entity.AgentTeamEventEntity;
 import com.knowledge.agent.core.entity.AgentTeamMemberEntity;
 import com.knowledge.agent.core.entity.AgentTeamRunEntity;
 import com.knowledge.agent.core.run.AgentRun;
+import com.knowledge.agent.core.run.RunView;
 import com.knowledge.agent.core.run.RunStatus;
 import com.knowledge.agent.core.run.RunStore;
 import com.knowledge.agent.core.session.ChatSessionStore;
@@ -271,6 +273,89 @@ class TeamServiceTest {
         assertEquals(COORDINATOR, captor.getValue().getMemberId());
         assertEquals(TeamStore.RUN_RUNNING, captor.getValue().getStatus());
         verify(runStore).load(RUN);
+    }
+
+    @Test
+    void teamMemberGetsItsOwnChildSession() {
+        AgentTeamEntity team = team();
+        when(store.members(TEAM)).thenReturn(Collections.emptyList());
+
+        AgentTeamMemberEntity member = service.ensureMember(
+                team, "researcher", "researcher", "chat_root");
+
+        assertNotNull(member.getSessionId());
+        assertEquals("team_member_" + member.getMemberId(), member.getSessionId());
+        ArgumentCaptor<AgentTeamMemberEntity> saved =
+                ArgumentCaptor.forClass(AgentTeamMemberEntity.class);
+        verify(store).createMember(saved.capture());
+        assertEquals(member.getSessionId(), saved.getValue().getSessionId());
+
+        ArgumentCaptor<AgentChatSessionEntity> session =
+                ArgumentCaptor.forClass(AgentChatSessionEntity.class);
+        verify(sessions).upsertAgentMeta(session.capture());
+        assertEquals(member.getSessionId(), session.getValue().getSessionId());
+        assertEquals("chat_root", session.getValue().getParentSessionId());
+        assertEquals(TeamService.SESSION_KIND_TEAM_MEMBER, session.getValue().getSessionKind());
+        assertEquals(TEAM, session.getValue().getTeamId());
+        assertEquals(member.getMemberId(), session.getValue().getTeamMemberId());
+        assertEquals("researcher", session.getValue().getAgentName());
+    }
+
+    @Test
+    void respawningAnExistingMemberMovesItsSessionUnderTheCurrentChat() {
+        AgentTeamEntity team = team();
+        AgentTeamMemberEntity member = member();
+        member.setSessionId("team_member_m_r");
+        when(store.memberByName(TEAM, "researcher")).thenReturn(member);
+
+        service.ensureMember(team, "researcher", "researcher", "chat_new");
+
+        verify(sessions).upsertAgentMeta(any());
+        verify(sessions).moveSession(TENANT, USER, "team_member_m_r", "chat_new");
+    }
+
+    @Test
+    void continuingAMemberConversationRunsAsThatMember() {
+        properties.getTeam().setEnabled(true);
+        AgentTeamEntity team = team();
+        AgentTeamMemberEntity member = member();
+        member.setSessionId("team_member_m_r");
+        when(store.get(TENANT, USER)).thenReturn(team);
+        when(store.memberBySession(TEAM, "team_member_m_r")).thenReturn(member);
+        CreateRunCommand cmd = new CreateRunCommand();
+        cmd.setConversationId("team_member_m_r");
+        cmd.setTenantId(TENANT);
+        cmd.setUserId(USER);
+
+        AgentTeamEntity prepared = service.prepareRootRun(cmd);
+
+        assertEquals(TEAM, prepared.getTeamId());
+        assertTrue(cmd.isTeamRun());
+        assertTrue(cmd.getContextNote().contains("researcher"));
+        verify(store, never()).updateConversation(eq(TEAM), anyString(), anyLong());
+        verify(sessions).upsertAgentMeta(any());
+    }
+
+    @Test
+    void memberRunIsRootInTheMembersOwnSession() {
+        properties.getTeam().setEnabled(true);
+        AgentTeamEntity team = team();
+        AgentTeamMemberEntity member = member();
+        member.setSessionId("team_member_m_r");
+        RunView created = new RunView();
+        created.setRunId("r_child");
+        when(supervisor.create(any(CreateRunCommand.class))).thenReturn(created);
+
+        service.startTask(team, member, "查资料", RUN, 1, 8);
+
+        ArgumentCaptor<CreateRunCommand> command =
+                ArgumentCaptor.forClass(CreateRunCommand.class);
+        verify(supervisor).create(command.capture());
+        assertEquals("team_member_m_r", command.getValue().getConversationId());
+        assertTrue(command.getValue().isTeamRun());
+        assertTrue(command.getValue().getContextNote().contains("researcher"));
+        verify(sessions).upsertAgentMeta(any());
+        verify(store).bindRun(any(AgentTeamRunEntity.class));
     }
 
     // ==================== connectors (plugin-provided) ====================

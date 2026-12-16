@@ -106,7 +106,11 @@ public class TeamController {
                 String name = text(args.get("name"));
                 if (name == null) name = "member-" + System.currentTimeMillis();
                 Integer maxSteps = intArg(args.get("maxSteps"));
-                AgentTeamMemberEntity member = teamService.ensureMember(team, role, name);
+                // The member's session is parented by the session of the run
+                // that spawned it, so the session tree mirrors the delegation
+                // hierarchy (coordinator -> member -> nested member).
+                AgentTeamMemberEntity member = teamService.ensureMember(
+                        team, role, name, run.getConversationId());
                 com.knowledge.agent.core.run.RunView view = teamService.startTask(
                         team, member, task, runId, 1, maxSteps);
                 Map<String, Object> data = new LinkedHashMap<String, Object>();

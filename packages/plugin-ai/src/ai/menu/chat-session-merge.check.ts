@@ -78,6 +78,31 @@ const both = mergeSessionMeta(
 assert.equal(both?.groupId, 'new')
 assert.equal(both?.archivedAt, 20)
 
+// 3d. Server-owned tree/agent fields must not be wiped by a newer local copy
+//     (e.g. a local rename while the server just materialized a member session).
+const newerLocal = mergeSessionMeta(
+    [{
+        id: 'member',
+        updatedAt: 10,
+        parentSessionId: 'root',
+        sessionKind: 'team_member',
+        agentName: 'researcher',
+        agentRole: 'researcher',
+        teamId: 't_1',
+        teamMemberId: 'm_1',
+    }],
+    [{ id: 'member', updatedAt: 20, title: 'local rename' } as MergeSessionMeta],
+).find(item => item.id === 'member')
+assert.equal(newerLocal?.parentSessionId, 'root')
+assert.equal(newerLocal?.sessionKind, 'team_member')
+assert.equal(newerLocal?.agentName, 'researcher')
+// An old backend that does not know the fields keeps whatever the client had.
+const oldBackend = mergeSessionMeta(
+    [{ id: 'member', updatedAt: 10 }],
+    [{ id: 'member', updatedAt: 20, parentSessionId: 'cached' } as MergeSessionMeta],
+).find(item => item.id === 'member')
+assert.equal(oldBackend?.parentSessionId, 'cached')
+
 // 3c. Client-owned fields drive whether a hydrate must re-upload: equal
 //     timestamps with a differing archive/group state means the local change
 //     never reached the server.

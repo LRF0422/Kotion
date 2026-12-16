@@ -70,6 +70,43 @@ public class ChatSessionStore {
         mapper.upsertMeta(entity);
     }
 
+    /**
+     * Team/agent write path: ensure a member session exists and carries its
+     * parent + agent identity. Transcript and client-owned metadata are never
+     * touched; {@code update_time} is left alone once the row exists.
+     */
+    public void upsertAgentMeta(AgentChatSessionEntity entity) {
+        if (entity == null) {
+            throw new IllegalArgumentException("chat session is required");
+        }
+        requireOwner(entity.getTenantId(), entity.getUserId());
+        requireSessionId(entity);
+        long now = System.currentTimeMillis();
+        if (entity.getCreateTime() == null || entity.getCreateTime() <= 0) {
+            entity.setCreateTime(now);
+        }
+        if (entity.getUpdateTime() == null || entity.getUpdateTime() <= 0) {
+            entity.setUpdateTime(now);
+        }
+        if (entity.getMessageCount() == null) {
+            entity.setMessageCount(0);
+        }
+        if (entity.getSessionKind() == null || entity.getSessionKind().trim().isEmpty()) {
+            entity.setSessionKind("chat");
+        }
+        mapper.upsertAgentMeta(entity);
+    }
+
+    /** Move one session under another parent (no recency/update_time change). */
+    public boolean moveSession(Long tenantId, Long userId, String sessionId,
+                               String parentSessionId) {
+        requireOwner(tenantId, userId);
+        if (isBlank(sessionId) || isBlank(parentSessionId)) {
+            return false;
+        }
+        return mapper.updateParentSession(tenantId, userId, sessionId.trim(), parentSessionId.trim()) > 0;
+    }
+
     /** Engine write path: materialize/replace the projected transcript. */
     public void saveTranscript(AgentChatSessionEntity entity) {
         prepareTranscript(entity);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from '@kn/common'
-import { Archive, ArchiveRestore, AtSign, ChevronDown, Plus, X, Check } from '@kn/icon'
+import { Archive, ArchiveRestore, AtSign, Bot, ChevronDown, Plus, X, Check } from '@kn/icon'
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -9,7 +9,12 @@ import {
     DropdownMenuTrigger,
 } from '@kn/ui'
 import type { ChatSessionMeta } from '../chat-sessions'
-import { sessionPageTitle, splitArchivedSessions } from './session-list'
+import {
+    buildSessionTree,
+    flattenSessionTree,
+    sessionPageTitle,
+    splitArchivedSessions,
+} from './session-list'
 
 interface SessionSwitcherProps {
     sessions: ChatSessionMeta[]
@@ -55,6 +60,14 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
     const activeSession = sessions.find((s) => s.id === activeSessionId)
     const activeTitle = activeSession?.title || t('ai.chat.newChat')
     const activePageTitle = sessionPageTitle(activeSession)
+    const activeRows = React.useMemo(
+        () => flattenSessionTree(buildSessionTree(activeSessions)),
+        [activeSessions],
+    )
+    const archivedRows = React.useMemo(
+        () => flattenSessionTree(buildSessionTree(archived)),
+        [archived],
+    )
 
     // Keep the active item visible when the menu is opened after several
     // sessions have accumulated.
@@ -85,10 +98,11 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
      * stays recognisable) but offer RESTORE instead of archive and recede
      * visually — they are history, not part of the working set.
      */
-    const renderRow = (s: ChatSessionMeta, archived: boolean) => {
+    const renderRow = (s: ChatSessionMeta, archived: boolean, depth = 0) => {
         const isActive = s.id === activeSessionId
         const title = s.title || t('ai.chat.newChat')
         const pageTitle = sessionPageTitle(s)
+        const isAgent = s.sessionKind === 'team_member' || !!s.agentName
         const actionLabel = archived
             ? t('ai.chat.sessions.restoreChat', { title })
             : t('ai.chat.sessions.archiveChat', { title })
@@ -97,6 +111,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                 key={s.id}
                 ref={isActive ? activeItemRef : undefined}
                 onSelect={() => { if (!isActive) onSwitch(s.id) }}
+                style={{ paddingLeft: 8 + depth * 14 }}
                 className={
                     'group flex items-center gap-1.5 px-2 py-1.5 rounded-sm cursor-pointer select-none ' +
                     (isActive
@@ -119,6 +134,12 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                     }
                     title={pageTitle ? `${title} — @${pageTitle}` : title}
                 >
+                    {isAgent && (
+                        <Bot
+                            className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
+                            aria-hidden
+                        />
+                    )}
                     {title}
                 </span>
                 {pageTitle && (
@@ -197,7 +218,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                 </DropdownMenuItem>
                 {sessions.length > 0 && <DropdownMenuSeparator />}
                 <div className="max-h-[280px] overflow-y-auto -mx-1 px-1 py-0.5">
-                    {activeSessions.map((s) => renderRow(s, false))}
+                    {activeRows.map((row) => renderRow(row.session, false, row.depth))}
                     {archived.length > 0 && (
                         <>
                             <div className="mt-1 flex items-center gap-1.5 border-t border-border/60 px-2 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
@@ -205,7 +226,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                                 <span className="truncate">{t('ai.chat.sessions.archived')}</span>
                                 <span className="tabular-nums">· {archived.length}</span>
                             </div>
-                            {archived.map((s) => renderRow(s, true))}
+                            {archivedRows.map((row) => renderRow(row.session, true, row.depth))}
                         </>
                     )}
                 </div>

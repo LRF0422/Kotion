@@ -132,12 +132,25 @@ public class TeamStore {
         return memberMapper.selectByTeamAndName(teamId, name.trim());
     }
 
+    /** The member that owns a chat session, or null for a non-member session. */
+    public AgentTeamMemberEntity memberBySession(String teamId, String sessionId) {
+        if (teamId == null || sessionId == null || sessionId.trim().isEmpty()) {
+            return null;
+        }
+        return memberMapper.selectByTeamAndSession(teamId, sessionId.trim());
+    }
+
     public AgentTeamMemberEntity coordinator(String teamId) {
         return memberMapper.selectCoordinator(teamId);
     }
 
     public void createMember(AgentTeamMemberEntity member) {
         memberMapper.insertMember(member);
+    }
+
+    /** Bind the session id the first time the member is materialized. */
+    public boolean bindMemberSession(String teamId, String memberId, String sessionId, long now) {
+        return memberMapper.bindSession(teamId, memberId, sessionId, now) == 1;
     }
 
     // ==================== bus ====================

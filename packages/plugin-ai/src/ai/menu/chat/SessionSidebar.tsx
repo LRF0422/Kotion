@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from '@kn/common'
 import {
     Archive,
     ArchiveRestore,
     AtSign,
+    Bot,
     Check,
     ChevronRight,
     FolderClosed,
@@ -40,16 +41,21 @@ import type { ChatSessionGroup, ChatSessionMeta } from '../chat-sessions'
 import {
     loadArchivedCollapsed,
     loadCollapsedGroups,
+    loadCollapsedSessions,
     saveArchivedCollapsed,
     saveCollapsedGroups,
+    saveCollapsedSessions,
 } from '../chat-sessions'
 import type { ChatTabStatus } from './ChatTabs'
 import { ChatTabStatusLight } from './ChatTabs'
 import {
+    buildSessionTree,
     isSessionArchived,
     partitionSessionsByGroup,
+    sessionAncestorIds,
     sessionPageTitle,
     splitArchivedSessions,
+    type SessionTreeNode,
 } from './session-list'
 
 export interface SessionSidebarProps {
@@ -110,6 +116,11 @@ const SessionRow: React.FC<{
     groups: ChatSessionGroup[]
     /** Rendered inside the archived section: dimmed, restore instead of archive. */
     archived?: boolean
+    /** Depth in the conversation tree (0 = root). */
+    depth?: number
+    hasChildren?: boolean
+    collapsed?: boolean
+    onToggle?: () => void
     onSelect: () => void
     onDelete: () => void
     onArchive: () => void
@@ -122,6 +133,10 @@ const SessionRow: React.FC<{
     status,
     groups,
     archived = false,
+    depth = 0,
+    hasChildren = false,
+    collapsed = false,
+    onToggle,
     onSelect,
     onDelete,
     onArchive,
@@ -132,6 +147,10 @@ const SessionRow: React.FC<{
     const { t } = useTranslation()
     const title = session.title || t('ai.chat.newChat')
     const pageTitle = sessionPageTitle(session)
+    const isAgent = session.sessionKind === 'team_member' || !!session.agentName
+    const agentSubtitle = isAgent
+        ? (session.agentRole || t('ai.chat.sessions.agent', { defaultValue: 'Sub-agent' }))
+        : pageTitle
     const statusKey = STATUS_LABEL_KEY[status]
     const deleteLabel = t('ai.chat.deleteChat', { title })
     const moveLabel = t('ai.chat.sessions.groups.moveTo')
@@ -151,8 +170,9 @@ const SessionRow: React.FC<{
     return (
         <div
             ref={rowRef}
+            style={{ paddingLeft: 8 + depth * 14 }}
             className={cn(
-                'group/session relative flex items-start gap-1 rounded-lg py-1.5 pl-2 pr-1 transition-colors',
+                'group/session relative flex items-start gap-1 rounded-lg py-1.5 pr-1 transition-colors',
                 isActive
                     ? 'bg-muted/80 text-foreground'
                     : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -169,6 +189,33 @@ const SessionRow: React.FC<{
                     className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary"
                 />
             )}
+            <span className="mt-[3px] flex h-4 w-3 shrink-0 items-center justify-center">
+                {hasChildren ? (
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            event.stopPropagation()
+                            event.preventDefault()
+                            onToggle?.()
+                        }}
+                        aria-label={collapsed
+                            ? t('ai.chat.sessions.expandChildren', { defaultValue: 'Expand child chats' })
+                            : t('ai.chat.sessions.collapseChildren', { defaultValue: 'Collapse child chats' })}
+                        aria-expanded={!collapsed}
+                        title={collapsed
+                            ? t('ai.chat.sessions.expandChildren', { defaultValue: 'Expand child chats' })
+                            : t('ai.chat.sessions.collapseChildren', { defaultValue: 'Collapse child chats' })}
+                        className="flex h-4 w-3 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                        <ChevronRight
+                            className={cn(
+                                'h-3 w-3 transition-transform',
+                                !collapsed && 'rotate-90',
+                            )}
+                        />
+                    </button>
+                ) : null}
+            </span>
             <button
                 type="button"
                 onClick={onSelect}
@@ -185,12 +232,20 @@ const SessionRow: React.FC<{
                 </span>
                 <span className="min-w-0 flex-1">
                     <span className={cn('line-clamp-2 break-words text-[12px] leading-4', isActive && 'font-medium')}>
+                        {isAgent && (
+                            <Bot
+                                className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
+                                aria-hidden
+                            />
+                        )}
                         {title}
                     </span>
-                    {pageTitle && (
+                    {agentSubtitle && (
                         <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] leading-3 text-muted-foreground/80">
-                            <AtSign className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{pageTitle}</span>
+                            {isAgent
+                                ? <Bot className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                                : <AtSign className="h-2.5 w-2.5 shrink-0" />}
+                            <span className="truncate">{agentSubtitle}</span>
                         </span>
                     )}
                 </span>
@@ -198,7 +253,7 @@ const SessionRow: React.FC<{
             <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
                 {/* Folder membership is a main-list concern: an archived row
                     keeps its `groupId` untouched but is not moved from here. */}
-                {!archived && (
+                {!archived && !isAgent && (
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <button
@@ -402,12 +457,31 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
         () => splitArchivedSessions(sessions),
         [sessions],
     )
+    // Build the conversation tree inside each list. Only tree ROOTS take part
+    // in folders / recency buckets; children always render under their parent.
+    const activeForest = useMemo(() => buildSessionTree(activeSessions), [activeSessions])
+    const archivedForest = useMemo(() => buildSessionTree(archived), [archived])
+    const indexForest = useCallback((forest: SessionTreeNode<ChatSessionMeta>[]) => {
+        const map = new Map<string, SessionTreeNode<ChatSessionMeta>>()
+        const walk = (nodes: SessionTreeNode<ChatSessionMeta>[]) => {
+            for (const node of nodes) {
+                map.set(node.session.id, node)
+                walk(node.children)
+            }
+        }
+        walk(forest)
+        return map
+    }, [])
+    const activeNodeById = useMemo(() => indexForest(activeForest), [activeForest, indexForest])
+    const archivedNodeById = useMemo(() => indexForest(archivedForest), [archivedForest, indexForest])
+    const activeRoots = useMemo(() => activeForest.map(node => node.session), [activeForest])
     const { groups: folderSections, ungrouped } = useMemo(
-        () => partitionSessionsByGroup(activeSessions, groups),
-        [activeSessions, groups],
+        () => partitionSessionsByGroup(activeRoots, groups),
+        [activeRoots, groups],
     )
     const activeRowRef = useRef<HTMLDivElement | null>(null)
     const [collapsedGroups, setCollapsedGroups] = useState<string[]>(() => loadCollapsedGroups())
+    const [collapsedSessions, setCollapsedSessions] = useState<string[]>(() => loadCollapsedSessions())
     const [archivedCollapsed, setArchivedCollapsed] = useState<boolean>(() => loadArchivedCollapsed())
     const [dialog, setDialog] = useState<GroupDialogState | null>(null)
     const [deleteTarget, setDeleteTarget] = useState<ChatSessionGroup | null>(null)
@@ -416,7 +490,20 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
     // far down after a jump from a task / background task entry point).
     useEffect(() => {
         activeRowRef.current?.scrollIntoView({ block: 'nearest' })
-    }, [activeSessionId])
+    }, [activeSessionId, collapsedSessions])
+
+    // Navigating to a child conversation must reveal it: expand every ancestor
+    // in the tree (and persist the view preference for this device).
+    useEffect(() => {
+        const ancestors = sessionAncestorIds(sessions, activeSessionId)
+        if (ancestors.length === 0) return
+        setCollapsedSessions(prev => {
+            const next = prev.filter(id => !ancestors.includes(id))
+            if (next.length === prev.length) return prev
+            saveCollapsedSessions(next)
+            return next
+        })
+    }, [activeSessionId, sessions])
 
     // Focusing a conversation inside a folded folder opens that folder — a
     // navigation from elsewhere must never land on an invisible row.
@@ -466,6 +553,51 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
         })
     }
 
+    const toggleSession = (id: string) => {
+        setCollapsedSessions(prev => {
+            const next = prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+            saveCollapsedSessions(next)
+            return next
+        })
+    }
+
+    /**
+     * Render one node and its expanded descendants. `nodeById` supplies the
+     * node for the root sessions emitted by the folder/recency partition.
+     */
+    const renderSessionNode = (
+        node: SessionTreeNode<ChatSessionMeta>,
+        depth: number,
+        archived: boolean,
+    ): React.ReactNode => {
+        const session = node.session
+        const collapsed = collapsedSessions.includes(session.id)
+        const hasChildren = node.children.length > 0
+        return (
+            <React.Fragment key={session.id}>
+                <SessionRow
+                    rowRef={session.id === activeSessionId ? activeRowRef : undefined}
+                    session={session}
+                    isActive={session.id === activeSessionId}
+                    status={runStatus[session.id] ?? 'idle'}
+                    groups={groups}
+                    archived={archived}
+                    depth={depth}
+                    hasChildren={hasChildren}
+                    collapsed={collapsed}
+                    onToggle={() => toggleSession(session.id)}
+                    onSelect={() => handleSelect(session.id)}
+                    onDelete={() => onDelete(session.id)}
+                    onArchive={() => onArchive(session.id)}
+                    onRestore={() => onRestore(session.id)}
+                    onMove={groupId => onMoveSession(session.id, groupId)}
+                />
+                {hasChildren && !collapsed && node.children.map(child =>
+                    renderSessionNode(child, depth + 1, archived))}
+            </React.Fragment>
+        )
+    }
+
     const handleSelect = (id: string) => {
         onSelect(id)
         onNavigate?.()
@@ -488,6 +620,10 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
         })
         onNewSessionInGroup(groupId)
         onNavigate?.()
+    }
+    const renderRoot = (session: ChatSessionMeta, archived = false) => {
+        const node = (archived ? archivedNodeById : activeNodeById).get(session.id)
+        return node ? renderSessionNode(node, 0, archived) : null
     }
 
     return (
@@ -658,23 +794,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                                                     {t('ai.chat.sessions.groups.newChat')}
                                                 </span>
                                             </button>
-                                        ) : (
-                                            rows.map(session => (
-                                                <SessionRow
-                                                    key={session.id}
-                                                    rowRef={session.id === activeSessionId ? activeRowRef : undefined}
-                                                    session={session}
-                                                    isActive={session.id === activeSessionId}
-                                                    status={runStatus[session.id] ?? 'idle'}
-                                                    groups={groups}
-                                                    onSelect={() => handleSelect(session.id)}
-                                                    onDelete={() => onDelete(session.id)}
-                                                    onArchive={() => onArchive(session.id)}
-                                                    onRestore={() => onRestore(session.id)}
-                                                    onMove={(groupId) => onMoveSession(session.id, groupId)}
-                                                />
-                                            ))
-                                        )}
+                                        ) : rows.map(session => renderRoot(session))}
                                     </div>
                                 )}
                             </div>
@@ -695,21 +815,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                                 {t(`ai.chat.sessions.${bucket.bucket}`)}
                             </div>
                             <div className="flex flex-col gap-px">
-                                {bucket.sessions.map(session => (
-                                    <SessionRow
-                                        key={session.id}
-                                        rowRef={session.id === activeSessionId ? activeRowRef : undefined}
-                                        session={session}
-                                        isActive={session.id === activeSessionId}
-                                        status={runStatus[session.id] ?? 'idle'}
-                                        groups={groups}
-                                        onSelect={() => handleSelect(session.id)}
-                                        onDelete={() => onDelete(session.id)}
-                                        onArchive={() => onArchive(session.id)}
-                                        onRestore={() => onRestore(session.id)}
-                                        onMove={(groupId) => onMoveSession(session.id, groupId)}
-                                    />
-                                ))}
+                                {bucket.sessions.map(session => renderRoot(session))}
                             </div>
                         </div>
                     ))}
@@ -744,24 +850,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                             </button>
                             {!archivedCollapsed && (
                                 <div className="mt-0.5 flex flex-col gap-px">
-                                    {archived.map(session => (
-                                        <SessionRow
-                                            key={session.id}
-                                            rowRef={session.id === activeSessionId ? activeRowRef : undefined}
-                                            session={session}
-                                            isActive={session.id === activeSessionId}
-                                            status={runStatus[session.id] ?? 'idle'}
-                                            groups={groups}
-                                            archived
-                                            onSelect={() => handleSelect(session.id)}
-                                            onDelete={() => onDelete(session.id)}
-                                            onArchive={() => onArchive(session.id)}
-                                            onRestore={() => onRestore(session.id)}
-                                            // Folder membership is preserved but not
-                                            // editable from the archived section.
-                                            onMove={() => undefined}
-                                        />
-                                    ))}
+                                    {archived.map(session => renderRoot(session, true))}
                                 </div>
                             )}
                         </div>

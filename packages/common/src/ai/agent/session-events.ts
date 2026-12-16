@@ -7,6 +7,14 @@
 
 export const AGENT_SESSION_UPSERTED_EVENT = 'kn:agent-session-upserted'
 
+/**
+ * Notification that the session index may have gained/moved sessions outside
+ * the chat UI (a team member session being created, a team tick, etc.). Unlike
+ * {@link AGENT_SESSION_UPSERTED_EVENT} it has no single target id; consumers
+ * just reload the authoritative list.
+ */
+export const AGENT_SESSIONS_CHANGED_EVENT = 'kn:agent-sessions-changed'
+
 export interface AgentSessionUpsertedDetail {
     sessionId: string
 }
@@ -18,4 +26,10 @@ export function notifyAgentSessionUpserted(sessionId: string): void {
         AGENT_SESSION_UPSERTED_EVENT,
         { detail: { sessionId } },
     ))
+}
+
+/** Fire-and-forget; a host without `window` is a no-op (tests/SSR). */
+export function notifyAgentSessionsChanged(): void {
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent(AGENT_SESSIONS_CHANGED_EVENT))
 }

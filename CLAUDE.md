@@ -306,6 +306,9 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 > **现状**：`TeamDispatcher` 已删除，团队由**客户端 tick** 驱动（每 20s `POST /teams/tick`），
 > `team_spawn/publish/inbox` 由 RunEngine 经 `POST /teams/tools` 执行（按 runId 反查团队/成员）。
 > 表、事件总线、连接器与 run 绑定保留。
+> **成员会话（V56）**：每个团队成员有独立会话（`agent_team_member.session_id`，父会话
+> `agent_chat_session.parent_session_id`），成员 run 是成员会话里的根 run，可打开/续聊；
+> 前端会话列表按父子树展示并支持折叠、面包屑与层叠历史下拉。
 > 事件源仍由第三方插件实现（凭证在插件本地 safeStorage）。
 
 详见 **[docs/AGENT_TEAM.md](docs/AGENT_TEAM.md)**；

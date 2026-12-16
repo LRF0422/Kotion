@@ -43,6 +43,9 @@ import java.util.function.LongSupplier;
 @Service
 public class TeamService {
 
+    /** agent_chat_session.session_kind for a member-owned conversation. */
+    public static final String SESSION_KIND_TEAM_MEMBER = "team_member";
+
     private final TeamStore store;
     private final ChatSessionStore sessions;
     /**
@@ -262,6 +265,17 @@ public class TeamService {
     // ==================== members ====================
 
     public AgentTeamMemberEntity ensureMember(AgentTeamEntity team, String role, String name) {
+        return ensureMember(team, role, name, null);
+    }
+
+    /**
+     * As above, but the newly materialized member session is parented by
+     * {@code parentSessionId} (the session of the run that spawned it). An
+     * existing member session is re-parented only when a spawn supplies a
+     * parent; bus wakes pass none and keep the existing hierarchy.
+     */
+    public AgentTeamMemberEntity ensureMember(AgentTeamEntity team, String role, String name,
+                                              String parentSessionId) {
         String normalizedRole = TeamPrompts.normalizeRole(role);
         String resolvedName = trim(name);
         if (resolvedName == null) {
@@ -269,6 +283,10 @@ public class TeamService {
         }
         AgentTeamMemberEntity existing = store.memberByName(team.getTeamId(), resolvedName);
         if (existing != null) {
+            if (!TeamPrompts.isCoordinator(existing)) {
+                ensureMemberSession(team, existing, parentSessionId);
+                moveMemberSession(team, existing, parentSessionId);
+            }
             return existing;
         }
         int maxMembers = properties.getTeam().getMaxMembers();
@@ -283,20 +301,137 @@ public class TeamService {
         member.setUserId(team.getUserId());
         member.setRole(normalizedRole);
         member.setName(resolvedName);
+        // The coordinator has no separate session: it speaks in the team's
+        // output conversation. Other members own a dedicated session.
+        if (!TeamPrompts.isCoordinator(member)) {
+            member.setSessionId(memberSessionId(member));
+        }
         member.setInstructions(TeamPrompts.memberInstructions(normalizedRole, resolvedName));
         member.setStatus(TeamStore.MEMBER_ACTIVE);
         member.setCreateTime(now);
         member.setUpdateTime(now);
         try {
             store.createMember(member);
+            if (!TeamPrompts.isCoordinator(member)) {
+                ensureMemberSession(team, member, parentSessionId);
+            }
             return member;
         } catch (Exception e) {
             AgentTeamMemberEntity winner = store.memberByName(team.getTeamId(), resolvedName);
             if (winner != null) {
+                if (!TeamPrompts.isCoordinator(winner)) {
+                    ensureMemberSession(team, winner, parentSessionId);
+                    moveMemberSession(team, winner, parentSessionId);
+                }
                 return winner;
             }
             throw e;
         }
+    }
+
+    /**
+     * Ensure the member's conversation exists and carries its tree/identity
+     * metadata. Returns the session id. Coordinator returns the team output
+     * conversation because it has no member session of its own.
+     */
+    public String ensureMemberSession(AgentTeamEntity team, AgentTeamMemberEntity member,
+                                      String parentSessionId) {
+        if (team == null || member == null) {
+            return team != null ? team.getConversationId() : null;
+        }
+        if (TeamPrompts.isCoordinator(member)) {
+            return team.getConversationId();
+        }
+        long now = clock.getAsLong();
+        String sessionId = trim(member.getSessionId());
+        if (sessionId == null) {
+            sessionId = memberSessionId(member);
+            member.setSessionId(sessionId);
+            try {
+                store.bindMemberSession(team.getTeamId(), member.getMemberId(), sessionId, now);
+            } catch (Exception e) {
+                log.warn("team {} member {} session bind failed: {}", team.getTeamId(),
+                        member.getName(), e.toString());
+            }
+        }
+        String parent = trim(parentSessionId);
+        if (parent == null) {
+            parent = team.getConversationId();
+        }
+        AgentChatSessionEntity session = new AgentChatSessionEntity();
+        session.setSessionId(sessionId);
+        session.setTenantId(team.getTenantId());
+        session.setUserId(team.getUserId());
+        session.setTitle(member.getName());
+        session.setParentSessionId(parent);
+        session.setSessionKind(SESSION_KIND_TEAM_MEMBER);
+        session.setAgentName(member.getName());
+        session.setAgentRole(member.getRole());
+        session.setTeamId(team.getTeamId());
+        session.setTeamMemberId(member.getMemberId());
+        session.setMessageCount(0);
+        session.setCreateTime(now);
+        session.setUpdateTime(now);
+        try {
+            sessions.upsertAgentMeta(session);
+        } catch (Exception e) {
+            log.warn("team {} member {} session {} could not be created: {}", team.getTeamId(),
+                    member.getName(), sessionId, e.toString());
+        }
+        return sessionId;
+    }
+
+    /** Deterministic, globally unique session id for a team member. */
+    static String memberSessionId(AgentTeamMemberEntity member) {
+        return "team_member_" + member.getMemberId();
+    }
+
+    /**
+     * A re-spawned member follows the session that spawned it again, so the
+     * current chat's tree shows the teammates it is working with. Wakes (no
+     * parent supplied) never move an existing session.
+     */
+    private void moveMemberSession(AgentTeamEntity team, AgentTeamMemberEntity member,
+                                   String parentSessionId) {
+        if (team == null || member == null || parentSessionId == null
+                || parentSessionId.trim().isEmpty()) {
+            return;
+        }
+        String sessionId = trim(member.getSessionId());
+        if (sessionId == null) {
+            return;
+        }
+        try {
+            sessions.moveSession(team.getTenantId(), team.getUserId(), sessionId,
+                    parentSessionId.trim());
+        } catch (Exception e) {
+            log.warn("team {} member {} session {} reparent failed: {}", team.getTeamId(),
+                    member.getName(), sessionId, e.toString());
+        }
+    }
+
+    /** Per-run role context for a team member session (never user-visible). */
+    private String memberNote(AgentTeamEntity team, AgentTeamMemberEntity member) {
+        StringBuilder note = new StringBuilder();
+        note.append("团队 ").append(team.getTeamId())
+                .append(" / 成员 ").append(member.getName())
+                .append("（").append(member.getRole()).append("）");
+        String roleBlock = TeamPrompts.isCoordinator(member)
+                ? TeamPrompts.coordinatorInstructions(team, store.members(team.getTeamId()))
+                : member.getInstructions();
+        if (roleBlock != null && !roleBlock.trim().isEmpty()) {
+            note.append("\n\n").append(roleBlock.trim());
+        }
+        return note.toString();
+    }
+
+    private static void appendContextNote(CreateRunCommand cmd, String note) {
+        if (note == null || note.trim().isEmpty()) {
+            return;
+        }
+        String existing = cmd.getContextNote();
+        cmd.setContextNote(existing == null || existing.trim().isEmpty()
+                ? note.trim() : existing.trim() + "\n\n" + note.trim());
     }
 
     private DefaultRunSupervisor supervisor() {
@@ -304,8 +439,9 @@ public class TeamService {
     }
 
     /**
-     * Make one root run a main-agent run: bind it to the team's coordinator and
-     * expose the team tools. Called for every new conversation/run.
+     * Prepare one root-chat run for the team. A run in a team member's own
+     * session speaks as that member; every other conversation speaks as the
+     * coordinator (and becomes the team's output conversation).
      */
     public AgentTeamEntity prepareRootRun(CreateRunCommand cmd) {
         if (!properties.getTeam().isEnabled() || cmd == null || cmd.isNoTools()
@@ -315,6 +451,20 @@ public class TeamService {
         String conversationId = trim(cmd.getConversationId());
         if (conversationId == null) {
             return null;
+        }
+        // A team member's session is a first-class conversation: continuing it
+        // from the chat UI must run as that member, not as the coordinator and
+        // must not steal the team's output conversation.
+        AgentTeamEntity existingTeam = store.get(cmd.getTenantId(), cmd.getUserId());
+        if (existingTeam != null) {
+            AgentTeamMemberEntity member = store.memberBySession(
+                    existingTeam.getTeamId(), conversationId);
+            if (member != null) {
+                cmd.setTeamRun(true);
+                ensureMemberSession(existingTeam, member, existingTeam.getConversationId());
+                appendContextNote(cmd, memberNote(existingTeam, member));
+                return existingTeam;
+            }
         }
         Bootstrap bootstrap = ensureTeam(cmd.getTenantId(), cmd.getUserId(), null,
                 conversationId);
@@ -341,21 +491,43 @@ public class TeamService {
             }
             note.append("。成员结果会以团队事件回到你。");
         }
-        String existing = cmd.getContextNote();
-        cmd.setContextNote(existing == null || existing.trim().isEmpty()
-                ? note.toString() : existing.trim() + "\n\n" + note);
+        appendContextNote(cmd, note.toString());
         return team;
     }
 
-    /** Bind the run created for a chat/root turn to the team's coordinator. */
+    /**
+     * Bind a root run created for a chat turn to the member that owns its
+     * session, or to the coordinator for every ordinary chat.
+     */
     public void bindRootRun(AgentTeamEntity team, String runId) {
+        bindRootRun(team, runId, null);
+    }
+
+    /**
+     * As above, with the run's conversation supplied by the caller. Passing it
+     * makes the member binding independent of a just-created run being visible
+     * through {@link RunStore#load(String)} already.
+     */
+    public void bindRootRun(AgentTeamEntity team, String runId, String conversationId) {
         if (team == null || runId == null) {
             return;
         }
         long now = clock.getAsLong();
+        AgentRun live = runStore.load(runId);
+        String memberId = team.getCoordinatorMemberId();
+        String sessionId = trim(conversationId) != null
+                ? trim(conversationId)
+                : (live != null ? live.getConversationId() : null);
+        if (sessionId != null) {
+            AgentTeamMemberEntity member = store.memberBySession(
+                    team.getTeamId(), sessionId);
+            if (member != null) {
+                memberId = member.getMemberId();
+            }
+        }
         AgentTeamRunEntity binding = new AgentTeamRunEntity();
         binding.setTeamId(team.getTeamId());
-        binding.setMemberId(team.getCoordinatorMemberId());
+        binding.setMemberId(memberId);
         binding.setRunId(runId);
         binding.setStatus(TeamStore.RUN_RUNNING);
         binding.setAnnounced(0);
@@ -368,7 +540,6 @@ public class TeamService {
                     e.toString());
             return;
         }
-        AgentRun live = runStore.load(runId);
         if (live != null && live.statusEnum().isTerminal()) {
             onRunTerminal(binding, live);
         }
@@ -432,18 +603,14 @@ public class TeamService {
     public RunView startWake(AgentTeamEntity team, AgentTeamMemberEntity member,
                              List<AgentTeamEventEntity> events, String parentRunId,
                              int parentDepth) {
-        String roleBlock = TeamPrompts.isCoordinator(member)
-                ? TeamPrompts.coordinatorInstructions(team, store.members(team.getTeamId()))
-                : member.getInstructions();
-        String prompt = roleBlock + "\n\n" + TeamPrompts.wakePrompt(team, member, events);
+        String prompt = TeamPrompts.wakePrompt(team, member, events);
         return startRun(team, member, prompt, parentRunId, parentDepth, events, null);
     }
 
     /** Tool path: spawn a member for a self-contained task. */
     public RunView startTask(AgentTeamEntity team, AgentTeamMemberEntity member, String task,
                              String parentRunId, int parentDepth, Integer maxSteps) {
-        String roleBlock = member.getInstructions();
-        String prompt = roleBlock + "\n\n【主 Agent 委派的任务】\n\n" + task;
+        String prompt = "【主 Agent 委派的任务】\n\n" + task;
         return startRun(team, member, prompt, parentRunId, parentDepth,
                 Collections.<AgentTeamEventEntity>emptyList(), maxSteps);
     }
@@ -451,8 +618,22 @@ public class TeamService {
     private RunView startRun(AgentTeamEntity team, AgentTeamMemberEntity member, String prompt,
                              String parentRunId, int parentDepth,
                              List<AgentTeamEventEntity> events, Integer maxStepsOverride) {
+        String conversationId;
+        if (TeamPrompts.isCoordinator(member)) {
+            // The coordinator always speaks in the team's output conversation.
+            conversationId = team.getConversationId();
+        } else {
+            String parentSessionId = null;
+            if (parentRunId != null) {
+                AgentRun parent = runStore.load(parentRunId);
+                if (parent != null) {
+                    parentSessionId = parent.getConversationId();
+                }
+            }
+            conversationId = ensureMemberSession(team, member, parentSessionId);
+        }
         CreateRunCommand cmd = new CreateRunCommand();
-        cmd.setConversationId(team.getConversationId());
+        cmd.setConversationId(conversationId);
         cmd.setUserId(team.getUserId());
         cmd.setTenantId(team.getTenantId());
         cmd.setMode("execute");
@@ -465,26 +646,16 @@ public class TeamService {
         cmd.setTools(new ArrayList<ToolSpec>());
         cmd.setSkillTools(new ArrayList<ToolSpec>());
         cmd.setSkillFragments(new ArrayList<String>());
-        cmd.setSystemPrompt(member.getInstructions());
-        cmd.setContextNote("团队 " + team.getTeamId() + " / 成员 " + member.getName()
-                + "（" + member.getRole() + "）");
+        cmd.setContextNote(memberNote(team, member));
         cmd.setCancelActive(false);
         cmd.setTeamRun(true);
 
-        RunView view;
-        if (parentRunId == null) {
-            if (TeamPrompts.isCoordinator(member)) {
-                // Root run: projected into the team conversation so the user
-                // sees the coordinator's final answer in chat.
-                view = supervisor().create(cmd);
-            } else {
-                // Member runs are workspace work, not chat turns: createChild
-                // keeps them out of the conversation projection.
-                view = supervisor().createChild(cmd, null, Math.max(1, parentDepth));
-            }
-        } else {
-            view = supervisor().createChild(cmd, parentRunId, parentDepth);
-        }
+        // Every team run is a root run in its own session: the coordinator in
+        // the team output conversation, a member in the member's session. That
+        // is what lets the normal transcript projector persist it and lets the
+        // user open/continue the member conversation. Lineage for the team bus
+        // is stored in agent_team_run.parentRunId (below), not as a child run.
+        RunView view = supervisor().create(cmd);
 
         long now = clock.getAsLong();
         AgentTeamRunEntity run = new AgentTeamRunEntity();

@@ -10,6 +10,8 @@ export interface AgentTeamMemberView {
     memberId: string
     role: string
     name: string
+    /** The member's own conversation (created on first spawn). */
+    sessionId?: string
     status: string
     instructions?: string | null
 }

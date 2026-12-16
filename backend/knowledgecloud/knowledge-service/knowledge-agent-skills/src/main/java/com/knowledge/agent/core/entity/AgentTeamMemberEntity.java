@@ -32,6 +32,13 @@ public class AgentTeamMemberEntity implements Serializable {
 
     private String name;
 
+    /**
+     * The member's own chat session. Runs for this member use it as their
+     * conversationId, so the member is a first-class, continuable conversation
+     * in the session tree (see V56).
+     */
+    private String sessionId;
+
     /** System prompt for this member's runs. */
     private String instructions;
 

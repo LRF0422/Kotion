@@ -200,6 +200,18 @@ export interface ThreadView {
  */
 export interface AgentChatSession {
     sessionId: string
+    /**
+     * Parent conversation for the session tree. Absent on a root chat and on
+     * legacy rows; team member sessions point at the session that spawned them.
+     */
+    parentSessionId?: string
+    /** `chat` or `team_member`. Absent means `chat` (legacy backend). */
+    sessionKind?: string
+    /** Agent identity of a team member session, for the list/breadcrumb. */
+    agentName?: string
+    agentRole?: string
+    teamId?: string
+    teamMemberId?: string
     title?: string
     targetPage?: unknown
     boundPage?: unknown

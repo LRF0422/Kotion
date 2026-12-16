@@ -1,16 +1,17 @@
 # 常驻 Agent 团队（Resident Agent Team）
 
 > 实现：`knowledge-service/knowledge-agent-skills` 的 `com.knowledge.agent.core.team`
-> 迁移：`script/migration/V51__agent_team.sql`
-> UI：沿用现有聊天（`/ai` + dock）；每个新会话在创建 run 时绑定主 Agent
+> 迁移：`script/migration/V51__agent_team.sql`、`V56__agent_team_sessions.sql`
+> UI：沿用现有聊天（`/ai` + dock）；主 Agent 会话是根，团队成员各有自己的子会话，可分级导航
 > 相关：[SUPER_AGENT_ROADMAP.md](SUPER_AGENT_ROADMAP.md)、[AGENT_GOALS.md](AGENT_GOALS.md)
 
 ## 一句话
 
-**常驻的是团队身份和收件箱，不是线程。** 每个用户有一个主 Agent（coordinator）；外部事件进入团队总线后，
-调度器唤醒空闲的主 Agent，主 Agent 用 `team_spawn` 拉起成员、用 `team_publish` 收结果；
-成员完成或提问都会变成总线事件，再次唤醒主 Agent。所有过程都落在现有聊天 UI 里
-（主 Agent 的会话 + 工具卡片 / 子 agent 树），没有独立的团队面板。
+**常驻的是团队身份、成员会话和收件箱，不是一条永不结束的线程。** 每个用户有一个主 Agent
+（coordinator）；外部事件进入团队总线后，调度器唤醒空闲的主 Agent，主 Agent 用 `team_spawn`
+拉起成员、用 `team_publish` 收结果；成员完成或提问都会变成总线事件，再次唤醒主 Agent。
+每个成员都有自己的会话：它创建在拉起它的会话之下，在会话列表里按父子层级展示，可以打开并继续聊。
+没有独立的团队面板。
 
 ## 为什么不是「一个永不结束的 run」
 
@@ -37,12 +38,15 @@ member runs（有限 run）→ 结果以事件回到总线
 | 概念 | 表 | 说明 |
 |---|---|---|
 | 团队 | `agent_team` | 每用户一个；主 Agent 身份 + 输出会话 + ingest token |
-| 成员 | `agent_team_member` | role（coordinator/researcher/coder/reviewer/custom）+ 指令 |
+| 成员 | `agent_team_member` | role（coordinator/researcher/coder/reviewer/custom）+ 指令 + `session_id`（成员自己的会话） |
 | 总线 | `agent_team_event` | append-only：inbound.* / agent.* / system.*；有 from/to、状态、去重 |
 | 运行 | `agent_team_run` | runId → team/member；终态后把结果写回总线 |
 | 连接器 | `agent_team_connector` | **插件注册的配置**；宿主只存非敏感配置，不实现事件源 |
 
 `run` 本身不需要新字段：工具用 `ToolContext.runId` 反查 `agent_team_run` 就知道团队/成员。
+会话侧新增 `parent_session_id` / `session_kind` / `agent_name` / `agent_role` / `team_id` /
+`team_member_id`（V56）：成员会话的 `conversationId` 就是它的 `session_id`，因此 run 投影、
+会话列表和续聊都走普通根会话路径。
 
 ## 事件流
 
@@ -65,12 +69,14 @@ member runs（有限 run）→ 结果以事件回到总线
 
 | 工具 | 谁用 | 作用 |
 |---|---|---|
-| `team_spawn(role, task, name?, maxSteps?)` | 主 Agent / 成员 | 创建成员 run，立即返回；成员完成后发事件 |
+| `team_spawn(role, task, name?, maxSteps?)` | 主 Agent / 成员 | 创建/复用成员及其子会话，在成员会话里发起 run，立即返回；完成后发事件 |
 | `team_publish(to, type, payload, key?)` | 所有团队 run | 给成员/主 Agent/广播发消息；结果、提问、补充信息 |
 | `team_inbox(sinceId?, limit?)` | 所有团队 run | 读总线发给自己的消息（不改投递状态） |
 
-`team_spawn` 创建的 run 与主 Agent 有 `parent_run_id`，但**不阻塞**父 run；结果通过总线回来。
-成员 run 不投影进聊天会话，只出现在团队时间线；主 Agent 的最终答复投影进团队会话。
+`team_spawn` 记录的团队 run 与主 Agent 有 `parent_run_id`，但**不阻塞**父 run；结果通过总线回来。
+成员 run 是**成员自己会话里的根 run**（正常投影、可续聊），其会话的 `parent_session_id` 指向
+发起 spawn 的会话（主 Agent 会话或更上层的成员会话）。成员会话按创建时的层级稳定存在；
+对已存在成员再次 spawn 时，会把它挂到当前发起者会话下，方便围绕当前聊天浏览团队。
 
 ## API
 
@@ -119,19 +125,24 @@ member runs（有限 run）→ 结果以事件回到总线
 > 通用 webhook 也走同一个入口：外部系统（或插件的转发服务）把 payload 归一化后 POST 到
 > `/teams/{id}/events`。需要原始 webhook 接收+验签的，由插件/外部网关完成。
 
-## UI：沿用原来的聊天，不另做团队页
+## UI：会话树 + 分级导航
 
-- 新建/打开一个会话时，`EditorAgentController.create` 调用 `TeamService.prepareRootRun`：
-  把该 run 标成 `teamRun=true`、绑定到团队 coordinator，并把会话设为团队输出会话。
-  所以用户看到的就是**和主 Agent 的普通聊天**，只是它多了 `team_spawn` / `team_publish` /
-  `team_inbox` 三个工具。
-- 子 agent 的展示沿用现有 UI：`delegate` 的子 run 走原来的子 agent 树/卡片；
-  `team_spawn` 成员的结果通过团队事件回到主 Agent，工具卡片显示在发起它的那一轮里。
-- 外部事件唤醒的主 Agent run 会写到 `agent_team.conversation_id`；每次新会话会把它更新为
-  当前会话，因此事件驱动的后续回复也出现在聊天列表里，而不是独立的团队面板。
-- **团队输出会话跟随最近一次新会话**：`prepareRootRun` 会把 `agent_team.conversation_id`
-  更新为当前会话，所以事件驱动的后续回复落在你最近用的聊天里；并发多个会话时是「最后活跃者赢」，
-  需要按事件精确回投时再加 `event.conversation_id`。
+- **主 Agent 会话是普通聊天根节点。** 新建/打开会话时，`EditorAgentController.create` 调用
+  `TeamService.prepareRootRun`：把该 run 标成 `teamRun=true`、绑定 coordinator，并把它设为
+  团队输出会话。所以用户看到的是**和主 Agent 的普通聊天**，只是多了
+  `team_spawn` / `team_publish` / `team_inbox` 三个工具。
+- **每个团队成员是一个子会话。** `team_spawn` 会确保成员有 `team_member_<memberId>` 会话，
+  记录父会话和 agent 身份；成员 run（spawn 或总线唤醒）的 `conversationId` 就是这个会话。
+  成员的最终答复、工具调用、思考过程都落在自己的 transcript 里，不再混进主 Agent 会话。
+- **会话列表分级展示。** 左边会话栏按 `parent_session_id` 建树：子会话缩进显示在父会话下，
+  父节点可折叠/展开（折叠状态记在本地）；定位到子会话时自动展开全部祖先。会话历史下拉
+  （dock）同样按树缩进。聊天头部显示 `根 / … / 当前` 面包屑，点击祖先可返回。成员会话
+  带子 Agent 图标和角色标签。
+- **成员会话可打开、可继续聊。** 打开成员会话看到的是该成员的完整对话；在输入框里发消息时，
+  `prepareRootRun` 识别出这是成员会话，把 run 绑定到该成员并使用成员角色上下文，不会把
+  团队输出会话改到这个成员会话上。删除成员会话后，下一次 spawn/唤醒会按需重建空会话。
+- **团队输出会话跟随最近一次新会话**： coordinator 路径仍会把 `agent_team.conversation_id`
+  更新为当前主会话，事件驱动的后续回复落在最近用的主聊天里；并发多个会话时是「最后活跃者赢」。
 - **没有独立 Team 页**；连接器配置由插件自己的设置页/安装流程完成
   （`AgentClient.registerTeamConnector(...)`），宿主不提供「添加 GitHub/邮箱」的页面。
 
@@ -140,8 +151,8 @@ member runs（有限 run）→ 结果以事件回到总线
 - **团队归属**：每用户一个；JWT 只能访问自己的团队；外部投递用 team token。
 - **外部内容信任级**：事件 payload 在提示里用 `<event-data>` 包裹，声明是数据不是指令；截断。
 - **不实现事件源**：没有内置邮件/GitHub/IMAP；连接器由插件注册与实现。
-- **成员 run 不投影到会话**：成员 run（`createChild`）不写聊天记录，避免多个 agent 交错；
-  主 Agent 的 run 和工具卡片才是聊天内容。
+- **成员会话是独立会话树**：成员 run 在自己的成员会话里投影，主 Agent 的 run 仍在主会话里；
+  两者不会交错。成员结果仍通过团队总线回到 coordinator。
 - **团队工具只对团队 run 可见**：`Checkpoint.teamRun` 由团队调度器设置，
   `ToolGateway.buildToolsJson(..., teamRun)` 会过滤 `ToolSpec.teamOnly` 的工具；
   普通对话的工具目录里没有 `team_spawn`/`team_publish`/`team_inbox`。
@@ -150,7 +161,8 @@ member runs（有限 run）→ 结果以事件回到总线
   唤醒时，事件内容会作为 user 消息出现在该会话；最终答复也在。若只想保留最终答复，
   后续可改成 child run（不投影）或用 nudge 标记。
 - **未做**：团队级 token 预算、跨团队协作、成员间直接点对点（当前经总线/主 Agent）、
-  连接器凭证托管、团队时间线的实时 SSE（当前 3s 轮询）。
+  连接器凭证托管、团队时间线的实时 SSE（当前 3s 轮询）、成员会话列表的独立管理页
+  （新增/暂停成员仍走 `team_spawn` 或设置页）。
 
 ## 测试
 
@@ -161,9 +173,11 @@ mvn -pl knowledge-service/knowledge-agent-skills -am test \
 ```
 
 覆盖：token 哈希/校验、团队创建、事件入队/去重/背压、成员发布路由、终态事件回写、
-调度器唤醒/暂停/失败退避。
+调度器唤醒/暂停/失败退避、成员会话创建/父子关系/成员会话续聊绑定。
 
-前端：`pnpm --filter @kn/common build && pnpm --filter @kn/plugin-main build`。
+前端：`pnpm --filter @kn/common build && pnpm --filter @kn/plugin-ai build`；
+会话树/合并规则：`pnpm --filter @kn/plugin-ai check:sessions`、
+`pnpm --filter @kn/plugin-ai check:session-merge`。
 
 ## 下一步
 
@@ -173,3 +187,4 @@ mvn -pl knowledge-service/knowledge-agent-skills -am test \
 3. 团队级预算与并发上限；主 Agent 的失败恢复策略。
 4. 成员之间的事件订阅（`to=member` 已在数据模型里，调度器已支持唤醒）。
 5. 团队记忆：把总线摘要沉淀为团队级长期记忆。
+6. 成员会话的显式管理（重命名/归档/暂停/删除后清理），以及成员运行状态的会话列表展示。

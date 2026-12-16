@@ -25,6 +25,7 @@ import { ArtifactsShelf } from './ArtifactsShelf'
 import { ChatHeaderActions } from '../menu/chat/ChatHeaderActions'
 import { ChatTabStatusLight, type ChatTabStatus } from '../menu/chat/ChatTabs'
 import { SessionSidebar, SessionSidebarSheet } from '../menu/chat/SessionSidebar'
+import { SessionBreadcrumb } from '../menu/chat/SessionBreadcrumb'
 import { sessionPageTitle } from '../menu/chat/session-list'
 import { KernelConversation } from './KernelConversation'
 import { useChatSessions } from '../menu/useChatSessions'
@@ -367,7 +368,6 @@ export const KernelHomePage: React.FC = () => {
         : sidebarCollapsed
             ? t('ai.chat.sessions.expand', { defaultValue: '展开会话列表' })
             : t('ai.chat.sessions.collapse', { defaultValue: '收起会话列表' })
-    const activeTitle = activeSession?.title || t('ai.chat.newChat')
     const activePageTitle = sessionPageTitle(activeSession)
     const activeStatus = runStatus[activeSessionId] ?? 'idle'
     const hasActiveMessages = (messageCounts[activeSessionId] ?? 0) > 0
@@ -534,9 +534,11 @@ export const KernelHomePage: React.FC = () => {
                     </TooltipProvider>
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         <ChatTabStatusLight status={activeStatus} />
-                        <span className="truncate text-xs font-medium" title={activeTitle}>
-                            {activeTitle}
-                        </span>
+                        <SessionBreadcrumb
+                            sessions={allSessions}
+                            activeSessionId={activeSessionId}
+                            onSelect={handleSelectSession}
+                        />
                         {activePageTitle && (
                             <span className="flex min-w-0 max-w-[40%] shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground">
                                 <AtSign className="h-2.5 w-2.5 shrink-0" />

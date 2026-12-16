@@ -13,6 +13,13 @@
 export interface MergeSessionMeta {
     id: string
     updatedAt?: number
+    /** Server-owned conversation-tree/agent metadata (never client-authored). */
+    parentSessionId?: string
+    sessionKind?: string
+    agentName?: string
+    agentRole?: string
+    teamId?: string
+    teamMemberId?: string
     /**
      * Conversation group. A group MOVE is a metadata-only write that must not
      * advance `updatedAt` (that column orders the recency list), so the merge
@@ -24,6 +31,31 @@ export interface MergeSessionMeta {
      * `updatedAt` — same tie-break requirement as `groupId`.
      */
     archivedAt?: number
+}
+
+/**
+ * The session tree and agent identity are written by the server. A local copy
+ * can be newer for title/recency yet stale for these fields (e.g. a member
+ * session was just materialized on the server), so keep the remote values
+ * whenever the server speaks the upgraded contract.
+ */
+function withRemoteAgentFields<T extends MergeSessionMeta>(chosen: T, remote: T | undefined): T {
+    if (!remote) return chosen
+    const upgraded = remote.sessionKind !== undefined
+        || remote.parentSessionId !== undefined
+        || remote.agentName !== undefined
+        || remote.agentRole !== undefined
+        || remote.teamId !== undefined
+        || remote.teamMemberId !== undefined
+    if (!upgraded) return chosen
+    const merged = { ...chosen }
+    merged.parentSessionId = remote.parentSessionId
+    merged.sessionKind = remote.sessionKind
+    merged.agentName = remote.agentName
+    merged.agentRole = remote.agentRole
+    merged.teamId = remote.teamId
+    merged.teamMemberId = remote.teamMemberId
+    return merged
 }
 
 /** The slice of group metadata the merge cares about. */
@@ -77,7 +109,7 @@ export function mergeSessionMeta<T extends MergeSessionMeta>(remote: T[], local:
         const localTime = session.updatedAt || 0
         const remoteTime = existing.updatedAt || 0
         if (localTime > remoteTime) {
-            byId.set(session.id, session)
+            byId.set(session.id, withRemoteAgentFields(session, existing))
             continue
         }
         // Only an EXACT tie falls back to the client-owned tie-breaks: a newer

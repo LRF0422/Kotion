@@ -53,6 +53,24 @@ function asTargetPage(value: unknown): ChatTargetPage | undefined {
 function toMeta(session: AgentChatSession): ChatSessionMeta {
     return {
         id: session.sessionId,
+        parentSessionId: typeof session.parentSessionId === 'string' && session.parentSessionId
+            ? session.parentSessionId
+            : undefined,
+        sessionKind: typeof session.sessionKind === 'string' && session.sessionKind
+            ? session.sessionKind
+            : undefined,
+        agentName: typeof session.agentName === 'string' && session.agentName
+            ? session.agentName
+            : undefined,
+        agentRole: typeof session.agentRole === 'string' && session.agentRole
+            ? session.agentRole
+            : undefined,
+        teamId: typeof session.teamId === 'string' && session.teamId
+            ? session.teamId
+            : undefined,
+        teamMemberId: typeof session.teamMemberId === 'string' && session.teamMemberId
+            ? session.teamMemberId
+            : undefined,
         title: session.title || 'New chat',
         createdAt: session.createdAt || 0,
         updatedAt: session.updatedAt || 0,

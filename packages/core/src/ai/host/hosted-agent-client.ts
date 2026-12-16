@@ -14,6 +14,7 @@ import {
     AgentRunManager,
     AgentStateError,
     defaultAgentPromptBuilder,
+    notifyAgentSessionsChanged,
     type AgentEvent,
     type AgentHostStateApi,
     type AgentLlmClient,
@@ -138,6 +139,10 @@ export class HostedAgentClient extends AgentClient {
         const started = result?.startedRuns ?? []
         for (const runId of started) {
             await this.manager.attach(runId).catch(() => undefined)
+        }
+        // A tick may create runs in (or materialize) team member sessions.
+        if (started.length > 0 || (result?.settled ?? 0) > 0 || (result?.woken ?? 0) > 0) {
+            notifyAgentSessionsChanged()
         }
         return {
             settled: result?.settled ?? 0,

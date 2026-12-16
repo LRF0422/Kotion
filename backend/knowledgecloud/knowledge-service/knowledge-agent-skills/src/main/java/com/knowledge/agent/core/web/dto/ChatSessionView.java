@@ -14,6 +14,21 @@ public class ChatSessionView {
 
     private String sessionId;
 
+    /** Parent conversation in the session tree; absent for a root chat. */
+    private String parentSessionId;
+
+    /** chat | team_member. */
+    private String sessionKind;
+
+    /** Agent identity for a team member session. */
+    private String agentName;
+
+    private String agentRole;
+
+    private String teamId;
+
+    private String teamMemberId;
+
     private String title;
 
     private JsonNode targetPage;
@@ -41,6 +56,12 @@ public class ChatSessionView {
         }
         ChatSessionView view = new ChatSessionView();
         view.setSessionId(entity.getSessionId());
+        view.setParentSessionId(entity.getParentSessionId());
+        view.setSessionKind(entity.getSessionKind());
+        view.setAgentName(entity.getAgentName());
+        view.setAgentRole(entity.getAgentRole());
+        view.setTeamId(entity.getTeamId());
+        view.setTeamMemberId(entity.getTeamMemberId());
         view.setTitle(entity.getTitle());
         view.setTargetPage(read(mapper, entity.getTargetPageJson()));
         view.setBoundPage(read(mapper, entity.getBoundPageJson()));
