@@ -1,8 +1,8 @@
 import React from 'react'
 import { useTranslation } from '@kn/common'
-import { Bot, ChevronRight } from '@kn/icon'
+import { Bot, ChevronRight, Users } from '@kn/icon'
 import type { ChatSessionMeta } from '../chat-sessions'
-import { isAgentSession, sessionPath } from './session-list'
+import { isAgentSession, isTeamSession, sessionPath } from './session-list'
 
 interface SessionBreadcrumbProps {
     sessions: ChatSessionMeta[]
@@ -37,9 +37,15 @@ export const SessionBreadcrumb: React.FC<SessionBreadcrumbProps> = ({
                 const last = index === path.length - 1
                 const title = session.title || t('ai.chat.newChat')
                 const isAgent = isAgentSession(session)
+                const isTeamMember = isTeamSession(session)
                 const label = (
                     <>
-                        {isAgent && (
+                        {isTeamMember ? (
+                            <Users
+                                className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
+                                aria-hidden
+                            />
+                        ) : isAgent && (
                             <Bot
                                 className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
                                 aria-hidden

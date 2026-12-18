@@ -52,7 +52,19 @@ export class HostedAgentClient extends AgentClient {
             availableTools: options.availableTools,
             heartbeatMs: options.heartbeatMs,
             web: createAgentWebPort(),
-            teamCall: (runId, tool, args) => callAgentTeamTool(runId, tool, args),
+            teamCall: async (runId, tool, args) => {
+                const result = await callAgentTeamTool(runId, tool, args)
+                // team_spawn creates a team-member session + run; team members
+                // are NOT sub-agent delegations, so drive that run here instead
+                // of adding it to the parent's sub-agent tree.
+                if (tool === 'team_spawn' && result && typeof result === 'object') {
+                    const memberRunId = (result as { subRunId?: unknown }).subRunId
+                    if (typeof memberRunId === 'string' && memberRunId) {
+                        await this.manager.attach(memberRunId).catch(() => undefined)
+                    }
+                }
+                return result
+            },
             memory: {
                 remember: input => this.createMemory(input),
                 recall: async query => {

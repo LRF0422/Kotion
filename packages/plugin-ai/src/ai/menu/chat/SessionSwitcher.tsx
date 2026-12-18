@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from '@kn/common'
-import { Archive, ArchiveRestore, AtSign, Bot, ChevronDown, Plus, X, Check } from '@kn/icon'
+import { Archive, ArchiveRestore, AtSign, Bot, ChevronDown, Plus, Users, X, Check } from '@kn/icon'
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -13,6 +13,7 @@ import {
     buildSessionTree,
     flattenSessionTree,
     isAgentSession,
+    isTeamSession,
     sessionPageTitle,
     splitArchivedSessions,
 } from './session-list'
@@ -104,6 +105,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
         const title = s.title || t('ai.chat.newChat')
         const pageTitle = sessionPageTitle(s)
         const isAgent = isAgentSession(s)
+        const isTeamMember = isTeamSession(s)
         const actionLabel = archived
             ? t('ai.chat.sessions.restoreChat', { title })
             : t('ai.chat.sessions.archiveChat', { title })
@@ -135,7 +137,12 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                     }
                     title={pageTitle ? `${title} — @${pageTitle}` : title}
                 >
-                    {isAgent && (
+                    {isTeamMember ? (
+                        <Users
+                            className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
+                            aria-hidden
+                        />
+                    ) : isAgent && (
                         <Bot
                             className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
                             aria-hidden

@@ -6,6 +6,8 @@ import {
     ConversationScrollButton,
     Loader,
     PlanApprovalCard,
+    VirtualizedConversation,
+    cn,
 } from "@kn/ui"
 import {
     fileToAgentImage,
@@ -283,6 +285,24 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         () => messages.filter(isRenderableMessage),
         [messages],
     )
+    // Keep the settled transcript's row list stable across streaming updates.
+    // The virtualiser only mounts the rows in the viewport.
+    const historyItems = useMemo(() => {
+        const items: Array<{ key: string; node: React.ReactNode }> = []
+        for (const message of visibleMessages) {
+            if (isActive && message.steered) continue
+            items.push({
+                key: `msg:${message.id}`,
+                node: (
+                    <MessageBubble
+                        message={message}
+                        onOpenSession={onOpenSession}
+                    />
+                ),
+            })
+        }
+        return items
+    }, [visibleMessages, isActive, onOpenSession])
     const isEmpty = visibleMessages.length === 0 && !isActive && !loadingTranscript
 
     const generateId = useCallback(
@@ -307,6 +327,122 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         state.answerStepId, state.grounding, state.reasoning, state.steps, state.subRuns, state.text,
         state.todos, currentSteps,
     ])
+
+    // Current-run rows. Kept separate from the settled history so a streaming
+    // live message never rebuilds the old rows' elements.
+    const liveItems = useMemo(() => {
+        const items: Array<{ key: string; node: React.ReactNode }> = []
+        if (isActive) {
+            items.push({
+                key: 'live',
+                node: (
+                    <MessageBubble
+                        message={liveMessage}
+                        isStreaming
+                        onOpenSession={onOpenSession}
+                    />
+                ),
+            })
+            for (const message of visibleMessages) {
+                if (!message.steered) continue
+                items.push({
+                    key: `msg:${message.id}`,
+                    node: (
+                        <MessageBubble
+                            message={message}
+                            onOpenSession={onOpenSession}
+                        />
+                    ),
+                })
+            }
+        }
+        if (state.phase === 'waiting-approval' && state.plan) {
+            items.push({
+                key: 'plan',
+                node: (
+                    <div className="mx-2 my-1.5">
+                        <PlanApprovalCard
+                            planText={state.plan.text}
+                            onDecision={(approved, feedback) => agent.approvePlan(approved, feedback)}
+                        />
+                    </div>
+                ),
+            })
+        }
+        if (state.phase === 'suspended' && state.suspendReason === 'budget') {
+            items.push({
+                key: 'budget',
+                node: (
+                    <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-border/60 bg-card p-2.5 text-[12px] text-muted-foreground">
+                        <span>{t('ai.chat.budgetPaused')}</span>
+                        <button
+                            type="button"
+                            className="ml-auto shrink-0 rounded-md bg-primary px-2.5 py-1 text-[12px] font-medium text-primary-foreground hover:opacity-90"
+                            onClick={() => void agent.continueRun()}
+                        >
+                            {t('ai.chat.continueRun')}
+                        </button>
+                    </div>
+                ),
+            })
+        }
+        for (const request of pendingForms) {
+            items.push({
+                key: `form:${request.id}`,
+                node: (
+                    <div className="mx-2 my-1.5">
+                        <FormRequestCard request={request} />
+                    </div>
+                ),
+            })
+        }
+        if (pendingChoice) {
+            items.push({
+                key: 'choice',
+                node: (
+                    <UserChoiceCard
+                        choice={pendingChoice}
+                        customInput={customInput}
+                        onCustomInputChange={setCustomInput}
+                        onSelect={handleOptionSelect}
+                        onCustomSubmit={handleCustomSubmit}
+                        onCancel={handleCancelChoice}
+                    />
+                ),
+            })
+        }
+        if (sessionError || (state.error && state.phase !== 'failed')) {
+            items.push({
+                key: 'session-error',
+                node: (
+                    <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                        <span className="min-w-0 flex-1">
+                            {sessionError ?? t('ai.chat.unavailable', { error: state.error })}
+                        </span>
+                        {state.error && (
+                            <button
+                                type="button"
+                                className="shrink-0 rounded-md border border-amber-500/30 px-2 py-1 font-medium hover:bg-amber-500/10"
+                                onClick={agent.retryConnection}
+                            >
+                                {t('ai.chat.retry')}
+                            </button>
+                        )}
+                    </div>
+                ),
+            })
+        }
+        return items
+    }, [
+        agent, customInput, handleCancelChoice, handleCustomSubmit, handleOptionSelect,
+        isActive, liveMessage, onOpenSession, pendingChoice, pendingForms, sessionError,
+        setCustomInput, state.error, state.phase, state.plan, state.suspendReason, t,
+        visibleMessages,
+    ])
+    const transcriptItems = useMemo(
+        () => [...historyItems, ...liveItems],
+        [historyItems, liveItems],
+    )
 
     // ─── Artifacts shelf (kernel abstraction) ────────────────────────
     // A session can touch many targets; the kernel derives the shelf from the
@@ -519,122 +655,52 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
 
     return (
         <div className="flex min-h-0 w-full flex-1 flex-col">
-            {/* Conversation (AI Elements) owns the scroll container: it ships
-                auto-follow (useAutoScroll + a "back to bottom" affordance) and
-                re-enables following once the user returns to the bottom.
+            {/* Only the rows in and near the viewport mount. The virtualised
+                scroller follows the tail while the reader is at the bottom and
+                keeps the readable max-w-3xl column per row. */}
+            {transcriptItems.length > 0 ? (
+                <VirtualizedConversation
+                    data={transcriptItems}
+                    computeItemKey={(_index, item) => item.key}
+                    itemContent={(index, item) => (
+                        <div
+                            className={cn(
+                                "mx-auto w-full max-w-3xl px-5 md:px-6",
+                                index === 0 && "pt-2",
+                                index === transcriptItems.length - 1 ? "pb-2" : "pb-0.5",
+                            )}
+                        >
+                            {item.node}
+                        </div>
+                    )}
+                    followKey={liveMessage}
+                >
+                    <ConversationScrollButton label={t('ai.chat.scrollToBottom')} />
+                </VirtualizedConversation>
+            ) : (
+                <Conversation>
+                    <ConversationContent className="flex flex-col p-0">
+                        <div className="mx-auto flex w-full max-w-3xl grow flex-col gap-0.5 px-5 py-2 md:px-6">
+                            {loadingTranscript && messages.length === 0 && (
+                                <div className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground">
+                                    <Loader size={18} />
+                                    <span className="text-xs">
+                                        {t('ai.chat.loadingSession')}
+                                    </span>
+                                </div>
+                            )}
 
-                The scrollport spans the whole panel (its scrollbar therefore
-                rides the panel's right edge instead of floating mid-window),
-                while the transcript column keeps its readable max-w-3xl width
-                by centering itself inside the scrollport. */}
-            <Conversation>
-                <ConversationContent className="flex flex-col p-0">
-                    <div className="mx-auto flex w-full max-w-3xl grow flex-col gap-0.5 px-5 py-2 md:px-6">
-                        {loadingTranscript && messages.length === 0 && (
-                            <div className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground">
-                                <Loader size={18} />
-                                <span className="text-xs">
-                                    {t('ai.chat.loadingSession')}
-                                </span>
-                            </div>
-                        )}
-
-                        {/* Center the hero in the message viewport instead of
-                            pinning it to the top of the scroll area. */}
-                        {isEmpty && (
-                            <div className="flex flex-1 flex-col justify-center">
-                                <ChatEmptyState mode={chatMode} onSubmit={handleQuickSubmit} />
-                            </div>
-                        )}
-
-                        {/* A steered turn is handled after the step that is still
-                            running, so while the run is live it sits below the
-                            streaming answer rather than in the history above it. */}
-                        {visibleMessages.map(message => (
-                            isActive && message.steered ? null : (
-                                <MessageBubble
-                                    key={message.id}
-                                    message={message}
-                                    onOpenSession={onOpenSession}
-                                />
-                            )
-                        ))}
-
-                        {isActive && (
-                            <MessageBubble
-                                message={liveMessage}
-                                isStreaming
-                                onOpenSession={onOpenSession}
-                            />
-                        )}
-
-                        {isActive && visibleMessages.filter(message => message.steered).map(message => (
-                            <MessageBubble
-                                key={message.id}
-                                message={message}
-                                onOpenSession={onOpenSession}
-                            />
-                        ))}
-
-                        {state.phase === 'waiting-approval' && state.plan && (
-                            <div className="mx-2 my-1.5">
-                                <PlanApprovalCard
-                                    planText={state.plan.text}
-                                    onDecision={(approved, feedback) => agent.approvePlan(approved, feedback)}
-                                />
-                            </div>
-                        )}
-
-                        {state.phase === 'suspended' && state.suspendReason === 'budget' && (
-                            <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-border/60 bg-card p-2.5 text-[12px] text-muted-foreground">
-                                <span>{t('ai.chat.budgetPaused')}</span>
-                                <button
-                                    type="button"
-                                    className="ml-auto shrink-0 rounded-md bg-primary px-2.5 py-1 text-[12px] font-medium text-primary-foreground hover:opacity-90"
-                                    onClick={() => void agent.continueRun()}
-                                >
-                                    {t('ai.chat.continueRun')}
-                                </button>
-                            </div>
-                        )}
-
-                        {pendingForms.map(request => (
-                            <div key={request.id} className="mx-2 my-1.5">
-                                <FormRequestCard request={request} />
-                            </div>
-                        ))}
-
-                        {pendingChoice && (
-                            <UserChoiceCard
-                                choice={pendingChoice}
-                                customInput={customInput}
-                                onCustomInputChange={setCustomInput}
-                                onSelect={handleOptionSelect}
-                                onCustomSubmit={handleCustomSubmit}
-                                onCancel={handleCancelChoice}
-                            />
-                        )}
-
-                        {(sessionError || (state.error && state.phase !== 'failed')) && (
-                            <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-                                <span className="min-w-0 flex-1">
-                                    {sessionError ?? t('ai.chat.unavailable', { error: state.error })}
-                                </span>
-                                {state.error && (
-                                    <button
-                                        type="button"
-                                        className="shrink-0 rounded-md border border-amber-500/30 px-2 py-1 font-medium hover:bg-amber-500/10"
-                                        onClick={agent.retryConnection}
-                                    >
-                                        {t('ai.chat.retry')}
-                                    </button>
-                                )}
-                            </div>
-                        )}
-                    </div>
-                </ConversationContent>
-                <ConversationScrollButton label={t('ai.chat.scrollToBottom')} />
-            </Conversation>
+                            {/* Center the hero in the message viewport instead of
+                                pinning it to the top of the scroll area. */}
+                            {isEmpty && (
+                                <div className="flex flex-1 flex-col justify-center">
+                                    <ChatEmptyState mode={chatMode} onSubmit={handleQuickSubmit} />
+                                </div>
+                            )}
+                        </div>
+                    </ConversationContent>
+                </Conversation>
+            )}
 
             {/* No top divider: the composer draws its own outline, so a
                 full-bleed hairline over a max-w-3xl composer is just a stray

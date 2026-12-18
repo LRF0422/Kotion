@@ -8,6 +8,7 @@ import {
     ConversationScrollButton,
     Loader,
     PlanApprovalCard,
+    VirtualizedConversation,
     cn,
 } from "@kn/ui"
 import { Editor } from "@kn/editor"
@@ -1563,6 +1564,152 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         () => messages.filter(isRenderableMessage),
         [messages],
     )
+    // The settled transcript's row list stays stable across streaming updates;
+    // the virtualiser mounts only the rows in and near the viewport.
+    const historyItems = useMemo(() => {
+        const items: Array<{ key: string; node: React.ReactNode }> = []
+        for (const message of visibleMessages) {
+            if (isActive && message.steered) continue
+            items.push({
+                key: `msg:${message.id}`,
+                node: (
+                    <MessageBubble
+                        message={message}
+                        onRevealReference={handleRevealReference}
+                        onOpenSession={onOpenSession}
+                    />
+                ),
+            })
+        }
+        return items
+    }, [visibleMessages, isActive, handleRevealReference, onOpenSession])
+
+    // Current-run rows and the inline controls. Kept separate from the settled
+    // history so a streaming live message never rebuilds the old rows.
+    const liveItems = useMemo(() => {
+        const items: Array<{ key: string; node: React.ReactNode }> = []
+        if (isActive) {
+            items.push({
+                key: 'live',
+                node: (
+                    <MessageBubble
+                        message={liveMessage}
+                        isStreaming
+                        onRevealReference={handleRevealReference}
+                        onOpenSession={onOpenSession}
+                    />
+                ),
+            })
+            for (const message of visibleMessages) {
+                if (!message.steered) continue
+                items.push({
+                    key: `msg:${message.id}`,
+                    node: (
+                        <MessageBubble
+                            message={message}
+                            onRevealReference={handleRevealReference}
+                            onOpenSession={onOpenSession}
+                        />
+                    ),
+                })
+            }
+        }
+        if (agent.state.phase === 'waiting-approval' && agent.state.plan) {
+            items.push({
+                key: 'plan',
+                node: (
+                    <div className="mx-2 my-1.5">
+                        <PlanApprovalCard
+                            planText={agent.state.plan.text}
+                            onDecision={(approved, feedback) => agent.approvePlan(approved, feedback)}
+                        />
+                    </div>
+                ),
+            })
+        }
+        if (agent.state.phase === 'suspended' && agent.state.suspendReason === 'budget') {
+            items.push({
+                key: 'budget',
+                node: (
+                    <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-border/60 bg-card p-2.5 text-[12px] text-muted-foreground">
+                        <span>{t('ai.chat.budgetPaused')}</span>
+                        <button
+                            type="button"
+                            className="ml-auto shrink-0 rounded-md bg-primary px-2.5 py-1 text-[12px] font-medium text-primary-foreground hover:opacity-90"
+                            onClick={() => void agent.continueRun()}
+                        >
+                            {t('ai.chat.continueRun')}
+                        </button>
+                    </div>
+                ),
+            })
+        }
+        if (agent.state.error && agent.state.phase !== 'failed') {
+            items.push({
+                key: 'state-error',
+                node: (
+                    <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                        <span className="min-w-0 flex-1">{t('ai.chat.unavailable', { error: agent.state.error })}</span>
+                        {agent.state.phase === 'suspended' && (
+                            <button
+                                type="button"
+                                className="shrink-0 rounded-md border border-amber-500/30 px-2 py-1 font-medium hover:bg-amber-500/10"
+                                onClick={agent.retryConnection}
+                            >
+                                {t('ai.chat.retry')}
+                            </button>
+                        )}
+                    </div>
+                ),
+            })
+        }
+        for (const request of pendingForms) {
+            items.push({
+                key: `form:${request.id}`,
+                node: (
+                    <div className="mx-2 my-1.5">
+                        <FormRequestCard request={request} />
+                    </div>
+                ),
+            })
+        }
+        if (pendingChoice) {
+            items.push({
+                key: 'choice',
+                node: (
+                    <UserChoiceCard
+                        choice={pendingChoice}
+                        customInput={customInput}
+                        onCustomInputChange={setCustomInput}
+                        onSelect={handleOptionSelect}
+                        onCustomSubmit={handleCustomSubmit}
+                        onCancel={handleCancelChoice}
+                    />
+                ),
+            })
+        }
+        if (error) {
+            items.push({
+                key: 'error',
+                node: (
+                    <ErrorDisplay
+                        error={error}
+                        onRetry={handleRetry}
+                        onDismiss={() => setError(null)}
+                    />
+                ),
+            })
+        }
+        return items
+    }, [
+        agent, customInput, error, handleCancelChoice, handleCustomSubmit, handleOptionSelect,
+        handleRetry, handleRevealReference, isActive, liveMessage, onOpenSession, pendingChoice,
+        pendingForms, setCustomInput, setError, t, visibleMessages,
+    ])
+    const transcriptItems = useMemo(
+        () => [...historyItems, ...liveItems],
+        [historyItems, liveItems],
+    )
     const isEmpty = visibleMessages.length === 0 && !isActive && !loadingTranscript
     // The document the next turn would act on: an explicit target wins, the
     // open page is the default. It also ranks the empty state's suggestions.
@@ -1593,120 +1740,45 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                 {/* On mobile the pane takes over the panel (push navigation);
                     on desktop it is an inline side peek next to the chat. */}
                 <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', inlinePaneArtifact && 'hidden md:flex')}>
-                    <Conversation>
-                        <ConversationContent className="flex flex-col gap-0.5 p-2">
-                            {loadingTranscript && messages.length === 0 && (
+                    {transcriptItems.length > 0 ? (
+                        <VirtualizedConversation
+                            data={transcriptItems}
+                            computeItemKey={(_index, item) => item.key}
+                            itemContent={(index, item) => (
                                 <div
-                                    role="status"
-                                    aria-live="polite"
-                                    className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground"
-                                >
-                                    <Loader size={18} />
-                                    <span className="text-xs">{t('ai.chat.loadingSession')}</span>
-                                </div>
-                            )}
-
-                            {isEmpty && (
-                                <ChatEmptyState mode={chatMode} onSubmit={handleQuickSubmit} page={starterPage} />
-                            )}
-
-                            {/* A steered turn is only handled after the step that is
-                                still running, so while the run is live it is rendered
-                                BELOW the streaming answer instead of being spliced into
-                                the history above it. */}
-                            {visibleMessages.map((message) => (
-                                isActive && message.steered ? null : (
-                                    <MessageBubble
-                                        key={message.id}
-                                        message={message}
-                                        onRevealReference={handleRevealReference}
-                                        onOpenSession={onOpenSession}
-                                    />
-                                )
-                            ))}
-
-                            {isActive && (
-                                <MessageBubble
-                                    message={liveMessage}
-                                    isStreaming
-                                    onRevealReference={handleRevealReference}
-                                    onOpenSession={onOpenSession}
-                                />
-                            )}
-
-                            {isActive && visibleMessages.filter(message => message.steered).map((message) => (
-                                <MessageBubble
-                                    key={message.id}
-                                    message={message}
-                                    onRevealReference={handleRevealReference}
-                                    onOpenSession={onOpenSession}
-                                />
-                            ))}
-
-                            {agent.state.phase === 'waiting-approval' && agent.state.plan && (
-                                <div className="mx-2 my-1.5">
-                                    <PlanApprovalCard
-                                        planText={agent.state.plan.text}
-                                        onDecision={(approved, feedback) => agent.approvePlan(approved, feedback)}
-                                    />
-                                </div>
-                            )}
-
-                            {agent.state.phase === 'suspended' && agent.state.suspendReason === 'budget' && (
-                                <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-border/60 bg-card p-2.5 text-[12px] text-muted-foreground">
-                                    <span>{t('ai.chat.budgetPaused')}</span>
-                                    <button
-                                        type="button"
-                                        className="ml-auto shrink-0 rounded-md bg-primary px-2.5 py-1 text-[12px] font-medium text-primary-foreground hover:opacity-90"
-                                        onClick={() => void agent.continueRun()}
-                                    >
-                                        {t('ai.chat.continueRun')}
-                                    </button>
-                                </div>
-                            )}
-
-                            {agent.state.error && agent.state.phase !== 'failed' && (
-                                <div className="mx-2 my-1.5 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-                                    <span className="min-w-0 flex-1">{t('ai.chat.unavailable', { error: agent.state.error })}</span>
-                                    {agent.state.phase === 'suspended' && (
-                                        <button
-                                            type="button"
-                                            className="shrink-0 rounded-md border border-amber-500/30 px-2 py-1 font-medium hover:bg-amber-500/10"
-                                            onClick={agent.retryConnection}
-                                        >
-                                            {t('ai.chat.retry')}
-                                        </button>
+                                    className={cn(
+                                        'px-2',
+                                        index === 0 && 'pt-2',
+                                        index === transcriptItems.length - 1 ? 'pb-2' : 'pb-0.5',
                                     )}
+                                >
+                                    {item.node}
                                 </div>
                             )}
+                            followKey={liveMessage}
+                        >
+                            <ConversationScrollButton label={t('ai.chat.scrollToBottom')} />
+                        </VirtualizedConversation>
+                    ) : (
+                        <Conversation>
+                            <ConversationContent className="flex flex-col gap-0.5 p-2">
+                                {loadingTranscript && messages.length === 0 && (
+                                    <div
+                                        role="status"
+                                        aria-live="polite"
+                                        className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground"
+                                    >
+                                        <Loader size={18} />
+                                        <span className="text-xs">{t('ai.chat.loadingSession')}</span>
+                                    </div>
+                                )}
 
-                            {pendingForms.map(request => (
-                                <div key={request.id} className="mx-2 my-1.5">
-                                    <FormRequestCard request={request} />
-                                </div>
-                            ))}
-
-                            {pendingChoice && (
-                                <UserChoiceCard
-                                    choice={pendingChoice}
-                                    customInput={customInput}
-                                    onCustomInputChange={setCustomInput}
-                                    onSelect={handleOptionSelect}
-                                    onCustomSubmit={handleCustomSubmit}
-                                    onCancel={handleCancelChoice}
-                                />
-                            )}
-
-                            {error && (
-                                <ErrorDisplay
-                                    error={error}
-                                    onRetry={handleRetry}
-                                    onDismiss={() => setError(null)}
-                                />
-                            )}
-                        </ConversationContent>
-                        <ConversationScrollButton label={t('ai.chat.scrollToBottom')} />
-                    </Conversation>
+                                {isEmpty && (
+                                    <ChatEmptyState mode={chatMode} onSubmit={handleQuickSubmit} page={starterPage} />
+                                )}
+                            </ConversationContent>
+                        </Conversation>
+                    )}
                 </div>
                 {inlinePaneArtifact && (
                     <aside className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-background md:w-3/5 md:flex-none">

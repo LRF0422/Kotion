@@ -77,6 +77,9 @@ member runs（有限 run）→ 结果以事件回到总线
 成员 run 是**成员自己会话里的根 run**（正常投影、可续聊），其会话的 `parent_session_id` 指向
 发起 spawn 的会话（主 Agent 会话或更上层的成员会话）。成员会话按创建时的层级稳定存在；
 对已存在成员再次 spawn 时，会把它挂到当前发起者会话下，方便围绕当前聊天浏览团队。
+**Team 与 subagent 是两个概念**：`team_spawn` 不写 `sub.spawned`、不进入父 run 的
+`delegations` / `wait_for_children`，也不出现在「Sub-agent delegations」里；成员 run 由宿主直接
+认领执行。`delegate` 才产生 subagent（父 run 的子 run + 子 Agent 会话）。
 
 ## API
 
@@ -138,6 +141,10 @@ member runs（有限 run）→ 结果以事件回到总线
   `subRunId` 可直接用于导航），会话 `parent_session_id` 指向发起委派的会话，
   `session_kind=subagent`；主会话的「Sub-agent delegations」行提供「打开子会话」入口。
   子 Agent 会话当前是只读视图（委派/结果回传由父会话负责），会话树上可继续展开它自己委派的下级。
+- **Team 与 Subagent 分开呈现。** 团队成员会话使用 `session_kind=team_member`，在会话树中以
+  「团队成员」分组、团队图标与角色标签显示，可打开/续聊；delegate 的 subagent 使用
+  `session_kind=subagent`，在「子 Agent」分组、子 Agent 图标与名字下显示，当前只读。两者可以
+  同时挂在同一个父会话下，但不会混在同一个分组或同一个 `delegations` 列表里。
 - **会话列表分级展示。** 左边会话栏按 `parent_session_id` 建树：子会话缩进显示在父会话下，
   父节点可折叠/展开（折叠状态记在本地）；定位到子会话时自动展开全部祖先。会话历史下拉
   （dock）同样按树缩进。聊天头部显示 `根 / … / 当前` 面包屑，点击祖先可返回。成员会话

@@ -59,12 +59,21 @@ public interface AgentHostLeaseMapper {
      * token is bumped so the old page's loop is fenced off immediately; a
      * different tab (different deviceId) cannot use this path.
      *
+     * <p>The explicit null-safe comparison is deliberate: MyBatis-Plus parses
+     * every UPDATE through JSqlParser before preparing it, and that parser
+     * rejects MySQL's {@code <=>} operator. Writing it as {@code <=>} makes the
+     * statement fail before it ever reaches MySQL (AGENT_HOST_INTERNAL). Keep the
+     * two-branch form so a null deviceId still matches a null column.
+     *
      * @return 1 when the same-device takeover won, 0 otherwise
      */
     @Update("UPDATE agent_host_lease SET fencing_token = fencing_token + 1, "
             + "expires_at = #{expiresAt}, update_time = #{now} "
             + "WHERE resource_kind = #{kind} AND resource_id = #{resourceId} "
-            + "AND host_id = #{hostId} AND device_id <=> #{deviceId} AND expires_at > #{now}")
+            + "AND host_id = #{hostId} "
+            + "AND (device_id = #{deviceId,jdbcType=VARCHAR} "
+            + "OR (device_id IS NULL AND #{deviceId,jdbcType=VARCHAR} IS NULL)) "
+            + "AND expires_at > #{now}")
     int takeoverOwn(@Param("kind") String kind,
                     @Param("resourceId") String resourceId,
                     @Param("hostId") String hostId,

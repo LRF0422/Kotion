@@ -14,6 +14,7 @@ import {
     Pencil,
     Plus,
     Trash2,
+    Users,
     X,
 } from '@kn/icon'
 import {
@@ -51,6 +52,8 @@ import { ChatTabStatusLight } from './ChatTabs'
 import {
     buildSessionTree,
     isAgentSession,
+    isSubagentSession,
+    isTeamSession,
     isSessionArchived,
     partitionSessionsByGroup,
     sessionAncestorIds,
@@ -149,11 +152,13 @@ const SessionRow: React.FC<{
     const title = session.title || t('ai.chat.newChat')
     const pageTitle = sessionPageTitle(session)
     const isAgent = isAgentSession(session)
-    const agentSubtitle = isAgent
-        ? (session.agentRole
-            || (session.agentName && session.agentName !== title ? session.agentName : undefined)
-            || t('ai.chat.sessions.agent', { defaultValue: 'Sub-agent' }))
-        : pageTitle
+    const isTeamMember = isTeamSession(session)
+    const isSubagent = isSubagentSession(session)
+    const agentSubtitle = isTeamMember
+        ? (session.agentRole || t('ai.chat.sessions.teamMember', { defaultValue: 'Team member' }))
+        : isSubagent
+            ? (session.agentName || t('ai.chat.sessions.agent', { defaultValue: 'Sub-agent' }))
+            : pageTitle
     const statusKey = STATUS_LABEL_KEY[status]
     const deleteLabel = t('ai.chat.deleteChat', { title })
     const moveLabel = t('ai.chat.sessions.groups.moveTo')
@@ -235,7 +240,12 @@ const SessionRow: React.FC<{
                 </span>
                 <span className="min-w-0 flex-1">
                     <span className={cn('line-clamp-2 break-words text-[12px] leading-4', isActive && 'font-medium')}>
-                        {isAgent && (
+                        {isTeamMember ? (
+                            <Users
+                                className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
+                                aria-hidden
+                            />
+                        ) : isAgent && (
                             <Bot
                                 className="mr-1 inline-block h-3 w-3 shrink-0 align-[-2px] text-muted-foreground/70"
                                 aria-hidden
@@ -245,8 +255,10 @@ const SessionRow: React.FC<{
                     </span>
                     {agentSubtitle && (
                         <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] leading-3 text-muted-foreground/80">
-                            {isAgent
-                                ? <Bot className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                            {isTeamMember
+                                ? <Users className="h-2.5 w-2.5 shrink-0" aria-hidden />
+                                : isSubagent
+                                    ? <Bot className="h-2.5 w-2.5 shrink-0" aria-hidden />
                                 : <AtSign className="h-2.5 w-2.5 shrink-0" />}
                             <span className="truncate">{agentSubtitle}</span>
                         </span>
@@ -595,8 +607,39 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                     onRestore={() => onRestore(session.id)}
                     onMove={groupId => onMoveSession(session.id, groupId)}
                 />
-                {hasChildren && !collapsed && node.children.map(child =>
-                    renderSessionNode(child, depth + 1, archived))}
+                {hasChildren && !collapsed && (() => {
+                    // Team members and delegated sub-agents are different
+                    // concepts; never present them as one mixed child list.
+                    const groups = [
+                        {
+                            key: 'team',
+                            label: t('ai.chat.sessions.teamMembers', { defaultValue: 'Team members' }),
+                            children: node.children.filter(child => isTeamSession(child.session)),
+                        },
+                        {
+                            key: 'subagent',
+                            label: t('ai.chat.sessions.subagents', { defaultValue: 'Sub-agents' }),
+                            children: node.children.filter(child => isSubagentSession(child.session)),
+                        },
+                        {
+                            key: 'other',
+                            label: t('ai.chat.sessions.children', { defaultValue: 'Child chats' }),
+                            children: node.children.filter(child =>
+                                !isTeamSession(child.session) && !isSubagentSession(child.session)),
+                        },
+                    ].filter(group => group.children.length > 0)
+                    return groups.map(group => (
+                        <React.Fragment key={group.key}>
+                            <div
+                                style={{ paddingLeft: 8 + (depth + 1) * 14 }}
+                                className="pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/50"
+                            >
+                                {group.label}
+                            </div>
+                            {group.children.map(child => renderSessionNode(child, depth + 1, archived))}
+                        </React.Fragment>
+                    ))
+                })()}
             </React.Fragment>
         )
     }

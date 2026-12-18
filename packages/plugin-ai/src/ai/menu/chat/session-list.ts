@@ -20,8 +20,10 @@ export interface SessionListMeta {
     createdAt?: number
     /** Parent conversation for the session tree (server-owned). */
     parentSessionId?: string
-    /** `chat` or `team_member` (server-owned). */
+    /** `chat`, `team_member` or `subagent` (server-owned). */
     sessionKind?: string
+    teamId?: string
+    teamMemberId?: string
     /** Team member identity for the tree row/breadcrumb. */
     agentName?: string
     agentRole?: string
@@ -297,13 +299,19 @@ export function splitArchivedSessions<T extends SessionListMeta>(sessions: T[]):
     return { active, archived }
 }
 
-/** Team member and delegated sub-agent conversations render as agent rows. */
-export function isAgentSession(session: Pick<SessionListMeta, 'sessionKind' | 'agentName'> | undefined): boolean {
-    return !!session && (
-        session.sessionKind === 'team_member'
-        || session.sessionKind === 'subagent'
-        || !!session.agentName
-    )
+/** A durable team member conversation (team_spawn), NOT a delegated sub-agent. */
+export function isTeamSession(session: Pick<SessionListMeta, 'sessionKind' | 'teamMemberId'> | undefined): boolean {
+    return !!session && (session.sessionKind === 'team_member' || !!session.teamMemberId)
+}
+
+/** A one-shot delegated sub-agent conversation (delegate), NOT a team member. */
+export function isSubagentSession(session: Pick<SessionListMeta, 'sessionKind'> | undefined): boolean {
+    return !!session && session.sessionKind === 'subagent'
+}
+
+/** Either kind renders as an indented agent conversation in the tree. */
+export function isAgentSession(session: Pick<SessionListMeta, 'sessionKind' | 'agentName' | 'teamMemberId'> | undefined): boolean {
+    return isTeamSession(session) || isSubagentSession(session) || !!session?.agentName
 }
 
 /**

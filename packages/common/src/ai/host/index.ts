@@ -23,6 +23,7 @@ export * from './host'
 // The engine is transport-agnostic: it takes the state API, the LLM client and
 // a prompt builder as seams, so it can run in a tab, a worker or a Node test.
 export * from './prompt'
+export * from './context-compaction'
 export * from './engine/run-engine'
 export * from './engine/run-manager'
 export * from './engine/state'

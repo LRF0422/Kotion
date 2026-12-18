@@ -309,6 +309,8 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 > **成员会话（V56）**：每个团队成员有独立会话（`agent_team_member.session_id`，父会话
 > `agent_chat_session.parent_session_id`），成员 run 是成员会话里的根 run，可打开/续聊；
 > `delegate` 子 Agent 也各自成为子会话（`session_kind=subagent`，子 run id 即会话 id，当前只读），
+> 但 **Team 与 subagent 是两套东西**：`team_spawn` 不进入父 run 的 delegations /
+> 「Sub-agent delegations」，成员 run 由宿主直接认领；会话树分别以「团队成员」「子 Agent」分组。
 > 前端会话列表按父子树展示并支持折叠、面包屑与层叠历史下拉。
 > 事件源仍由第三方插件实现（凭证在插件本地 safeStorage）。
 

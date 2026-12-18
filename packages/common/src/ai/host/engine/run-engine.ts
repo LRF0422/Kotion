@@ -16,10 +16,10 @@
  * - a second host can take over after the lease expires, because the checkpoint
  *   carries pending calls and the event log carries the rest.
  *
- * Scope of this iteration (P1): text turns, client tools + suspend/resume,
- * truncation continuation, cancel, checkpoint and terminal finalize. Not yet
- * ported (tracked in docs/AGENT_CLIENT_HOSTED.md §7): plan approval, delegation,
- * todo nudges, context compaction, grounding.
+ * Scope: text turns, client tools + suspend/resume, truncation continuation,
+ * cancel, checkpoint and terminal finalize. Context compaction is applied to
+ * every request by `context-compaction.ts` (the port of the server-side
+ * `ContextManager` budget gate).
  */
 
 import { resolveToolName, unknownToolError } from '../../agent/tool-name-recovery'
@@ -69,6 +69,7 @@ import {
     type AgentWebPort,
 } from './native-tools'
 import { USER_STEER_NOTE } from './steering'
+import { compactAgentPromptMessages } from '../context-compaction'
 
 /** Context handed to the prompt builder; it owns system/skills/context blocks. */
 export interface AgentPromptContext {
@@ -122,6 +123,17 @@ const DEFAULT_WAIT_FOR_CHILDREN_SEC = 120
 const GROUNDING_NUDGE =
     '你的回答包含未能映射到本轮工具观测的行动/引用（例如声称已完成但没有任何成功的工具结果，或引用了未出现过的链接）。' +
     '请修正这些陈述，或明确说明它们未经工具验证；只陈述【已观测事实】索引能够支持的内容。'
+
+/**
+ * Unfinished task list = the turn is not done. Java `AgentLoop` nudge (max 2,
+ * once per distinct open list); without it the ending condition only looked at
+ * "this turn has no tool calls" and the model could summarize and stop while
+ * most of its own plan was still pending.
+ */
+const MAX_TODO_CONTINUES = 2
+
+/** How many open titles the nudge spells out (a long list is not a reminder). */
+const TODO_NUDGE_MAX_TITLES = 10
 
 export class AgentRunEngine {
     private readonly options: AgentRunEngineOptions
@@ -554,8 +566,22 @@ export class AgentRunEngine {
         // the VOLATILE TAIL of the request: it changes every turn, so putting it
         // before the conversation would invalidate the provider's prefix cache
         // and it must never be written back into `state.messages`/checkpoints.
-        const messages = [...this.options.prompts({ envelope: this.envelope!, state: this.runState! })]
-        this.injectGroundingContext(messages)
+        const promptMessages = [...this.options.prompts({ envelope: this.envelope!, state: this.runState! })]
+        this.injectGroundingContext(promptMessages)
+        // Preserve the current run's input turn and any later user steering
+        // turns as anchors; older run output may still be folded so a long
+        // multi-step turn cannot grow the prompt without bound. The prompt
+        // builder shares message objects with `state.messages`, so the identity
+        // lookup survives system/instruction prefixes.
+        const inputBoundary = this.runState!.inputMessageCount
+        const currentInput = inputBoundary > 0
+            ? this.runState!.messages[inputBoundary - 1]
+            : undefined
+        const promptInputIndex = currentInput ? promptMessages.indexOf(currentInput) : -1
+        const messages = compactAgentPromptMessages(promptMessages, {
+            tools: this.envelope!.noTools ? undefined : this.envelope!.toolCatalog,
+            anchorFromIndex: promptInputIndex >= 0 ? promptInputIndex : undefined,
+        })
         const request = {
             model: this.envelope!.model,
             messages,
@@ -629,6 +655,12 @@ export class AgentRunEngine {
             return 'continue'
         }
 
+        // A turn that ends with rows still open on the task list is not a
+        // finished turn: either the model has work left, or it hit a blocker
+        // and never told the user. Before the completion guard so an unverified
+        // "completed" claim cannot slip through on exhausted repair budget.
+        if (this.continueForUnfinishedTodos()) return 'continue'
+
         // Completion guard: only the deterministic check decides whether the
         // answer may finish. One bounded repair, then complete WITH the report
         // attached — the text is never silently rewritten.
@@ -641,6 +673,47 @@ export class AgentRunEngine {
         }
         await this.complete(finishReason ?? 'stop')
         return 'terminal'
+    }
+
+    /**
+     * Nudge one bounded time per distinct open list, naming the unfinished
+     * rows, so the model either keeps working or explains the blocker. Skipped
+     * for plan mode (it ends through present_plan) and pure-text runs (they
+     * have no todo tool, so they cannot act on the nudge).
+     */
+    private continueForUnfinishedTodos(): boolean {
+        if (this.envelope!.noTools || this.envelope!.mode === 'plan') return false
+        const open = this.runState!.todos.filter(todo => todo && todo.status !== 'completed')
+        if (open.length === 0) {
+            this.runState!.lastTodoKey = undefined
+            return false
+        }
+        // A model that stops again without touching its list is blocked, not
+        // forgetful: a second identical nudge would only burn a step.
+        const key = open.map(todo => `${todo.id}:${todo.status}|`).join('')
+        if (this.runState!.todoNudges >= MAX_TODO_CONTINUES) return false
+        if (key === this.runState!.lastTodoKey) return false
+        this.runState!.todoNudges++
+        this.runState!.lastTodoKey = key
+        const titles = open
+            .slice(0, TODO_NUDGE_MAX_TITLES)
+            .map(todo => `- ${todo.title}（${todo.status}）`)
+            .join('\n')
+        const more = open.length > TODO_NUDGE_MAX_TITLES
+            ? `\n- …另有 ${open.length - TODO_NUDGE_MAX_TITLES} 项`
+            : ''
+        // user role (not system) so providers that only accept a leading system
+        // message do not reject the follow-up; `__nudge__` keeps it out of every
+        // persistence/UI projection.
+        this.runState!.messages.push({
+            role: 'user',
+            name: '__nudge__',
+            content: `[系统] 任务清单里还有 ${open.length} 项没有完成：\n${titles}${more}\n` +
+                '不要在这里结束本轮。能继续就继续做：每完成一项立刻用 update_todos 重发整份清单，' +
+                '把那一项标成 completed。确实做不下去（缺工具、缺权限、必须等用户操作）就保持 pending，' +
+                '并在回答里说明卡在哪、需要用户做什么。',
+        })
+        return true
     }
 
     private async routeToolCalls(
@@ -777,25 +850,6 @@ export class AgentRunEngine {
                     subAgents: this.options.subAgents,
                     team: this.options.team,
                 })
-                if (native.ok && resolved === 'team_spawn') {
-                    const spawned = native.result as {
-                        subRunId?: string
-                        memberName?: string
-                    } | null
-                    if (spawned?.subRunId) {
-                        const task = String(parseToolArgs(call.arguments).task ?? '')
-                        this.journal!.append({
-                            type: 'sub.spawned',
-                            callId: call.callId,
-                            subRunId: spawned.subRunId,
-                            task,
-                            agentName: spawned.memberName,
-                        })
-                        this.runState!.delegations.push({
-                            callId: call.callId, subRunId: spawned.subRunId, task,
-                        })
-                    }
-                }
                 if (resolved === 'update_todos' && native.ok && (native.result as any)?.changed) {
                     this.journal!.append({ type: 'todo.updated', items: this.runState!.todos })
                     // Cross-session task index; a failure must not fail the run.

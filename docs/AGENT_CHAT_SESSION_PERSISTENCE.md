@@ -23,10 +23,12 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
    assistant/tool 消息插入会话日志（`inputMessageCount - 1` 位置，见下）。
 4. **UI 投影由规范日志纯推导**。`toUi(modelLog)` 每次写库时重算，二者不可能分叉；
    不再单独 append UI。
-5. **压缩交给 `ContextManager.assemble`**，引擎日志只做容量上限（400 条）。
-   压缩是**前锚定、一次性**的：超长工具结果按「头 + 标记 + 尾」确定性裁剪（与年龄无关，幂等），
-   超预算时按固定的 prompt 预算把**最旧**的连续区段折叠成摘要，直到装得下。
-   这样模型可见前缀是 append-only 日志的纯函数，不会随尾部增长被反复改写（provider 前缀缓存只增不减）。
+5. **压缩在客户端每次模型请求前执行**（`packages/common/src/ai/host/context-compaction.ts`；
+   原服务端 `ContextManager.assemble` 随服务端 loop 一起移除），引擎日志只做容量上限（400 条）。
+   压缩是确定性的：超长工具结果按「头 + 标记 + 尾」裁剪（与年龄无关，幂等）；超预算时把
+   **最旧**的一段消息折叠成一份要点摘要，保留当前 run 的输入/产出、最新的稳定/每轮上下文块
+   以及技能/工具发现载荷（它们是当前能力的唯一副本）。同一段历史总是生成同一份请求字节，且
+   不写回 `model_messages_json`——压缩只影响模型上下文，UI transcript 与用户可见的历史不丢。
 6. **注入上下文分「稳定 / 每轮」两段持久化**（不再「本轮插入、下轮丢弃」）：
    - 稳定段拆成两块，各自带标记、各自只在内容变化时追加一次：
      - `__context_stable__`（**技能片段 + 技能索引**）由 `ContextManager.buildSkillsContext` 生成。
@@ -45,11 +47,10 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
    （`MAX_INJECTED_CONTEXT_CHARS`）——通用的 2 万字符截断曾把目录整段切掉，导致所有 deferred 工具不可调用；
    技能说明按需加载后，注入段不再随已安装技能数线性膨胀到该上限。
    绑定页面提示走 `CreateRunRequest.contextNote`，**不再拼进 `systemPrompt`（index 0）**。
-7. **压缩摘要持久化，但不重写 model log**。摘要写入 `CompactionSummaryStore`
-   （Redis：`agent:compaction:summary:{conversation}:{sha256(model+span)}`，TTL 30 天，失败即当未命中）。
-   之所以不把压缩后的会话写回 `model_messages_json`：该列同时是 UI transcript 的来源，覆盖它会让
-   已被压缩的历史回合从用户回滚里消失（DSH 能压缩 surface 是因为 UI 读独立的事件日志，本仓库尚未分层）。
-   持久化「摘要」消除了压缩里唯一的非确定性 —— 换实例 / 重启后重建出的模型前缀与上一轮一致。
+7. **压缩不写回 model log**。客户端每次构造模型请求时按确定性规则裁剪/折叠，结果只存在于请求里；
+   `model_messages_json` 与 UI transcript 保持不变。之所以不把压缩后的会话写回，是因为该列同时是
+   UI transcript 的来源，覆盖它会让已被压缩的历史回合从用户回滚里消失。没有引入需要持久化的模型摘要：
+   同一段历史在任何实例、任何一次重启后都会生成相同的压缩前缀。
 8. **deferred 工具首次调用即并入 `tools`（不冻结）**。技能自带工具（如插件开发台的 20 个）在首次
    调用后会被提升为已声明工具：provider 在历史里出现该 `tool_calls` 时必须能在 `tools` 中找到对应
    函数，否则拒绝请求——把它从工具列表挪走会让插件开发等技能工具流程直接不可用。
@@ -115,6 +116,8 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 npx tsc -p packages/common/tsconfig.json --noEmit
 npx tsc -p packages/plugin-ai/tsconfig.json --noEmit
 npx tsc -p packages/core/tsconfig.json --noEmit
+pnpm --filter @kn/common check:agent-context
+pnpm --filter @kn/common check:agent-runtime
 
 # 后端
 cd backend/knowledgecloud

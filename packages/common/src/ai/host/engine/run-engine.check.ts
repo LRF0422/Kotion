@@ -106,6 +106,17 @@ function textScript(text: string): LlmStreamEvent[] {
     ]
 }
 
+function todoScript(items: Array<{ id?: string; title: string; status: string }>): LlmStreamEvent[] {
+    return [
+        { type: 'start', requestId: 'req', model: 'test-model' },
+        {
+            type: 'tool_call.delta', index: 0, id: 'call-todos', name: 'update_todos',
+            argumentsDelta: JSON.stringify({ items }),
+        },
+        { type: 'finish', reason: 'tool_calls' },
+    ]
+}
+
 async function start(state: InMemoryAgentState, engine: AgentRunEngine) {
     const claim = await state.claimRun('run-1', { hostId: 'host-a' })
     return engine.run(claim)
@@ -506,6 +517,128 @@ console.log('\ntruncated answer continuation')
 }
 
 // ============================================================================
+console.log('\nunfinished todo guard: a summary is not a finished run')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        todoScript([
+            { id: 't1', title: 'read current code', status: 'completed' },
+            { id: 't2', title: 'write the new editor', status: 'pending' },
+        ]),
+        textScript('dependencies are installed; now I will write the code'),
+        textScript('blocked: waiting for the user to choose a file'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const nudges = engine.state!.messages.filter(message =>
+        message.role === 'user' && message.name === '__nudge__' &&
+        (message.content ?? '').includes('任务清单'))
+
+    check('a text-only stop with open rows takes another model turn',
+        outcome.status === 'COMPLETED' && llm.requests.length === 3, {
+            status: outcome.status,
+            requests: llm.requests.length,
+        })
+    check('the todo nudge names the open row and its count but not finished rows',
+        nudges.length === 1 &&
+        nudges[0].content!.includes('write the new editor') &&
+        nudges[0].content!.includes('1 项') &&
+        !nudges[0].content!.includes('read current code'),
+        nudges)
+    check('the nudge is user-role (providers reject a second system turn)',
+        nudges[0]?.role === 'user')
+    check('the guard is recorded on the run state',
+        engine.state!.todoNudges === 1 && !!engine.state!.lastTodoKey)
+    check('the same open list is not nudged twice',
+        llm.requests.length === 3 && nudges.length === 1)
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        todoScript([{ id: 't1', title: 'read current code', status: 'completed' }]),
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    check('a fully completed list completes without a nudge',
+        outcome.status === 'COMPLETED' && llm.requests.length === 2, {
+            status: outcome.status,
+            requests: llm.requests.length,
+        })
+    check('a completed list leaves no nudge message',
+        !engine.state!.messages.some(message =>
+            message.role === 'user' && (message.content ?? '').includes('任务清单')))
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        todoScript([{ id: 't1', title: 'step one', status: 'pending' }]),
+        textScript('summary one'),
+        todoScript([{ id: 't1', title: 'step one', status: 'in_progress' }]),
+        textScript('summary two'),
+        todoScript([{ id: 't1', title: 'step one renamed', status: 'pending' }]),
+        textScript('still blocked'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    check('a changed open list earns a fresh nudge but the budget stays bounded',
+        outcome.status === 'COMPLETED' && engine.state!.todoNudges === 2 &&
+        llm.requests.length === 6, {
+            status: outcome.status,
+            nudges: engine.state!.todoNudges,
+            requests: llm.requests.length,
+        })
+}
+
+{
+    const planState = new InMemoryAgentState({
+        envelope: envelope({
+            mode: 'plan',
+            toolCatalog: withNativeTools(envelope().toolCatalog),
+        }),
+    })
+    const planLlm = new ScriptedLlm([
+        todoScript([{ id: 't1', title: 'step one', status: 'pending' }]),
+        textScript('here is the plan'),
+    ])
+    const planEngine = engineFor(planState, planLlm)
+    const planOutcome = await start(planState, planEngine)
+    check('plan mode is not nudged for an open todo list',
+        planOutcome.status === 'COMPLETED' && planLlm.requests.length === 2, {
+            status: planOutcome.status,
+            requests: planLlm.requests.length,
+        })
+
+    const noToolsState = new InMemoryAgentState({
+        envelope: envelope({
+            noTools: true,
+            toolCatalog: withNativeTools(envelope().toolCatalog),
+        }),
+    })
+    const noToolsLlm = new ScriptedLlm([
+        todoScript([{ id: 't1', title: 'step one', status: 'pending' }]),
+        textScript('plain answer'),
+    ])
+    const noToolsEngine = engineFor(noToolsState, noToolsLlm)
+    const noToolsOutcome = await start(noToolsState, noToolsEngine)
+    check('a pure-text run is not nudged for an open todo list',
+        noToolsOutcome.status === 'COMPLETED' && noToolsLlm.requests.length === 2, {
+            status: noToolsOutcome.status,
+            requests: noToolsLlm.requests.length,
+        })
+}
+
+// ============================================================================
 console.log('\nlost append response')
 // ============================================================================
 
@@ -731,6 +864,9 @@ console.log('\nnative run-state tools')
             },
             { type: 'finish', reason: 'tool_calls' },
         ],
+        textScript('done'),
+        // The list still has an in_progress row, so the first 'done' is nudged;
+        // the unchanged list is not nudged twice and the run completes here.
         textScript('done'),
     ])
     const engine = engineFor(state, llm)
@@ -1005,10 +1141,13 @@ console.log('\ndelegation')
     const outcome = await start(state, engine)
     check('team_spawn goes through the team port and keeps the run going',
         outcome.status === 'COMPLETED' && calls[0] === 'team_spawn')
-    check('a spawned member run is announced on the parent stream',
-        eventsOf(state).some(event => event.type === 'sub.spawned' && (event as any).subRunId === 'team-sub-1'))
-    check('the member run is tracked for waiting',
-        engine.state!.delegations.some(item => item.subRunId === 'team-sub-1'))
+    // Team members and delegated sub-agents are different concepts: a
+    // team_spawn run must NOT appear in the parent's sub-agent tree or be
+    // waited on by wait_for_children.
+    check('team_spawn is not announced as a sub-agent delegation',
+        !eventsOf(state).some(event => event.type === 'sub.spawned' && (event as any).subRunId === 'team-sub-1'))
+    check('the team member run is not tracked as a sub-agent child',
+        !engine.state!.delegations.some(item => item.subRunId === 'team-sub-1'))
 }
 
 // ============================================================================

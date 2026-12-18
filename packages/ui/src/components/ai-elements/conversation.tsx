@@ -17,10 +17,14 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   type HTMLAttributes,
   type ReactNode,
 } from "react";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 
 import { ArrowDown } from "@kn/icon";
 
@@ -92,6 +96,125 @@ export const ConversationContent = ({ className, ...props }: ConversationContent
     />
   );
 };
+
+export interface VirtualizedConversationProps<Data = unknown> {
+  /** Ordered rows to render. */
+  data: readonly Data[];
+  /** Stable Virtuoso key for each row. */
+  computeItemKey: (index: number, item: Data) => string | number;
+  /** Render one row. Only rows in the viewport (plus overscan) mount. */
+  itemContent: (index: number, item: Data) => ReactNode;
+  /** Shown instead of the scroller when `data` is empty. */
+  emptyContent?: ReactNode;
+  /** Overlay content above the scroller (for example the scroll-to-bottom button). */
+  children?: ReactNode;
+  className?: string;
+  /**
+   * Changes whenever the last row's content grows. The scroller keeps following
+   * the tail while the reader is at the bottom; this catches streaming text
+   * growth, which changes an item's height without changing the item count.
+   */
+  followKey?: unknown;
+  increaseViewportBy?: number | { top: number; bottom: number };
+}
+
+/**
+ * ChatGPT-style virtualised transcript.
+ *
+ * Renders only the visible messages and follows the tail with Virtuoso's own
+ * scroll state instead of the height-polling `useAutoScroll` hook. The
+ * Conversation context is provided so `ConversationScrollButton` keeps working.
+ */
+export function VirtualizedConversation<Data = unknown>({
+  data,
+  computeItemKey,
+  itemContent,
+  emptyContent,
+  children,
+  className,
+  followKey,
+  increaseViewportBy = { top: 400, bottom: 600 },
+}: VirtualizedConversationProps<Data>) {
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [isAtBottom, setIsAtBottom] = useState(true);
+  const isAtBottomRef = useRef(true);
+
+  const handleAtBottomChange = useCallback((atBottom: boolean) => {
+    isAtBottomRef.current = atBottom;
+    setIsAtBottom(atBottom);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
+    isAtBottomRef.current = true;
+    setIsAtBottom(true);
+  }, []);
+
+  const disableAutoScroll = useCallback(() => {
+    // Virtuoso follows only while its own at-bottom state is true; scrolling up
+    // flips that state, so there is no separate flag to lower here.
+  }, []);
+
+  const handleScrollerRef = useCallback((node: HTMLElement | Window | null) => {
+    scrollRef.current = typeof HTMLElement !== "undefined" && node instanceof HTMLElement
+      ? (node as HTMLDivElement)
+      : null;
+  }, []);
+
+  // `followOutput` fires when the row count changes. A streaming answer grows
+  // an existing row instead, so nudge Virtuoso once per frame while following.
+  useLayoutEffect(() => {
+    if (!isAtBottomRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (isAtBottomRef.current) virtuosoRef.current?.autoscrollToBottom();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, followKey]);
+
+  const contextValue = useMemo<ConversationContextValue>(
+    () => ({ scrollRef, isAtBottom, scrollToBottom, disableAutoScroll }),
+    [isAtBottom, scrollToBottom, disableAutoScroll],
+  );
+
+  const followOutput = useCallback(
+    (atBottom: boolean) => (atBottom ? ("auto" as const) : false),
+    [],
+  );
+
+  return (
+    <ConversationContext.Provider value={contextValue}>
+      <div
+        role="log"
+        className={cn(
+          "relative flex min-h-0 w-full flex-1 flex-col overflow-hidden",
+          className,
+        )}
+      >
+        {data.length === 0 ? (
+          <div className="flex min-h-0 flex-1 flex-col">{emptyContent}</div>
+        ) : (
+          <div className="min-h-0 flex-1">
+            <Virtuoso
+              ref={virtuosoRef}
+              data={data}
+              computeItemKey={computeItemKey}
+              itemContent={itemContent}
+              style={{ height: "100%", overflowX: "hidden" }}
+              scrollerRef={handleScrollerRef}
+              followOutput={followOutput}
+              atBottomStateChange={handleAtBottomChange}
+              atBottomThreshold={20}
+              increaseViewportBy={increaseViewportBy}
+              initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+            />
+          </div>
+        )}
+        {children}
+      </div>
+    </ConversationContext.Provider>
+  );
+}
 
 export type ConversationEmptyStateProps = HTMLAttributes<HTMLDivElement> & {
   title?: string;

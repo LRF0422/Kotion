@@ -184,7 +184,12 @@ export const AgentActivityTimeline = React.memo(function AgentActivityTimeline({
         [activitySteps, answerStepId, reasoningFallback, steps],
     )
 
-    const [open, setOpen] = useState(true)
+    // Only the live turn starts expanded. A settled turn's activity can be
+    // hundreds of tool rows and reasoning blocks; rendering every historical
+    // group open made a long conversation's DOM grow with its whole work
+    // history and slowed every later streaming update. Collapsed groups mount
+    // no children until the user opens them.
+    const [open, setOpen] = useState(isRunning)
     const showGrounding = grounding?.status === 'unverified' && grounding.violations.length > 0
 
     if (items.length === 0 && !isRunning && !showGrounding) return null
