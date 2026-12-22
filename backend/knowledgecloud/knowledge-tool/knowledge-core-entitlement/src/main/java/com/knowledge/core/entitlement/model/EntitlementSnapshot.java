@@ -31,6 +31,9 @@ public class EntitlementSnapshot implements Serializable {
 	/** 数值配额：code -> 额度（-1 不限）。 */
 	private Map<String, Long> quotas = new LinkedHashMap<>();
 
+	/** 当前生效订阅的到期时间戳（毫秒）；永久或免费版为 null。 */
+	private Long expiresAt;
+
 	/**
 	 * 未订阅/解析失败时的免费版兜底（fail-closed：取最小权益）。
 	 *

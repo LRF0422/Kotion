@@ -12,7 +12,7 @@ Agent 只通过 OpenAI 兼容的 `POST .../chat/completions` 调模型，所有�
 | `llm/LlmClientFactory.java` | 读 `agent.providers.*`，建客户端，启动时打印每个 provider 的真实 endpoint |
 | `llm/ChatEndpoint.java` | `base-url` + `chat-path` 归一化（本文第 2 节） |
 | `llm/OpenAiCompatibleClient.java` | 真正发请求；错误日志带 provider + 真实 URL + 响应体 |
-| `llm/ModelConfig.java` | 单模型配置：`aliases` / `vision` / `extra` |
+| `llm/ModelConfig.java` | 单模型配置：`aliases` / `vision` / `advanced` / `extra` |
 
 ---
 
@@ -108,6 +108,7 @@ models:
   - name: deepseek-v3
     aliases: [deepseek-chat]
     vision: false              # true = 该模型能读图；不配则按名称启发式（*-vl/gpt-4o/…）判断
+    advanced: true             # true = 需要 Pro/Pro+ 的 ai.advancedModels 权益；默认所有套餐可用
     extra:                     # 原样并入请求体，厂家扩展参数用
       stream_options:
         include_usage: true

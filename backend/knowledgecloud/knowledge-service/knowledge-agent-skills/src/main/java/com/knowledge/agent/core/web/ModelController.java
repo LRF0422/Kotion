@@ -1,6 +1,7 @@
 package com.knowledge.agent.core.web;
 
 import com.knowledge.agent.llm.LlmClientFactory;
+import com.knowledge.agent.llm.ModelConfig;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import lombok.RequiredArgsConstructor;
@@ -34,8 +35,10 @@ public class ModelController {
     public ResponseEntity<Map<String, Object>> listModels() {
         List<Map<String, Object>> data = new ArrayList<>();
         Map<String, List<String>> allModels = llmClientFactory.getAllModels();
+        Map<String, LlmClientFactory.ProviderConfig> providers = llmClientFactory.getProviders();
         for (Map.Entry<String, List<String>> entry : allModels.entrySet()) {
             String provider = entry.getKey();
+            LlmClientFactory.ProviderConfig providerConfig = providers == null ? null : providers.get(provider);
             for (String model : entry.getValue()) {
                 Map<String, Object> modelInfo = new LinkedHashMap<>();
                 modelInfo.put("id", model);
@@ -45,6 +48,8 @@ public class ModelController {
                 // Vision capability — lets the client surface image affordances
                 // and warn before a model silently drops the images.
                 modelInfo.put("supportsVision", llmClientFactory.supportsVision(model));
+                ModelConfig modelConfig = providerConfig == null ? null : providerConfig.findModelConfig(model);
+                modelInfo.put("advanced", modelConfig != null && Boolean.TRUE.equals(modelConfig.getAdvanced()));
                 data.add(modelInfo);
             }
         }

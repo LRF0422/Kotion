@@ -3,7 +3,10 @@ package com.knowledge.system.service;
 import com.knowledge.system.domain.vo.PlanEntitlementsVO;
 
 /**
- * 权益解析：把「用户 -> 方案 -> 权益」收敛成唯一入口，并做短时缓存。
+ * 权益解析：把「用户 -> 方案 -> 权益」收敛成唯一入口。
+ *
+ * <p>这里只读权威数据，不做进程内缓存；跨进程缓存与版本失效统一由
+ * {@code EntitlementGate} 负责，避免两层缓存出现失效不同步。</p>
  *
  * @author Kotion
  */
@@ -17,10 +20,4 @@ public interface IEntitlementService {
 
 	/** 取某数值配额；-1 表示不限，未知编码按 0。 */
 	Long getQuota(Long userId, String entCode);
-
-	/** 订阅变更后主动失效缓存。 */
-	void evict(Long userId);
-
-	/** 方案权益配置变更后清空全部缓存。 */
-	void evictAll();
 }

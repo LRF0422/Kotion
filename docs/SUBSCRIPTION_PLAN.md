@@ -93,7 +93,7 @@
 
 - 实体：`SubscriptionPlan` / `SubscriptionEntitlement` / `SubscriptionPlanEntitlement` / `UserSubscription` / `SubscriptionGrantLog`
 - 枚举：`PlanCode` / `EntitlementCategory` / `EntitlementValueType` / `SubscriptionSource` / `SubscriptionStatus`
-- 服务：`ISubscriptionPlanService`（目录与权益取值）、`IUserSubscriptionService`（状态与授予）、`IEntitlementService`（解析 + 进程内 60s TTL 缓存，授予后主动失效）
+- 服务：`ISubscriptionPlanService`（目录与权益取值）、`IUserSubscriptionService`（状态与授予）、`IEntitlementService`（权威解析，不做进程内缓存；缓存由 `EntitlementGate` 统一负责并按版本号失效）
 - 控制器：`SubscriptionController`（`/subscription`）、`AdminSubscriptionController`（`/subscription/admin`）
 - 门禁：`@RequireEntitlement` + `EntitlementInterceptor` + `SubscriptionWebMvcConfiguration`
 
@@ -145,9 +145,9 @@
 | `ai.runs.daily` + `ai.credits.monthly` | knowledge-agent-skills | `RunQuota.checkCreateAllowed`（创建）+ `AgentLoop` 每轮熔断 | `CreditUsageService`（今日根 run 数 / 本月积分，按模型单价折算） |
 | `ai.runs.concurrent` | knowledge-agent-skills | `RunQuota.checkCreateAllowed` | `AgentRunMapper.countActiveByUser` |
 
-- 配额 `-1` 不限、`<= 0`（未配置）跳过；免费版兜底数值写进 `EntitlementSnapshot.free()`，权益服务不可用时不会把额度降成 0 而全量拦截。
+- 配额 `-1` 不限，`0` 表示无额度（未配置也按 0 处理，fail-closed）；免费版兜底数值写进 `EntitlementSnapshot.free()`，权益服务不可用时不会把额度降成 0 而全量拦截。
 - 内部调用鉴权：`EntitlementFeignConfiguration` 用 `Knowledge-Internal-Token` 携带服务令牌，knowledge-system 的 `EntitlementClient` 校验该头（与 wiki 的 `OrganizationMembership` 内部接口同构），不依赖被透传的用户 Authorization。
-- 管理员授予/撤销会同时失效 `IEntitlementService` 与 `EntitlementGate` 两级缓存，改动即时生效。
+- 管理员授予/撤销在事务提交后失效当前实例的 `EntitlementGate` 缓存并递增 Redis 用户版本；方案权益变更递增全局版本。到期时间随权益快照下发，缓存到点自动失效。
 
 ---
 
@@ -169,7 +169,7 @@
 
 - `apps/admin/src/api/index.ts`：`getAdminUserSubscriptions / grantUserSubscription / revokeUserSubscription / getSubscriptionGrantLogs` 及类型。
 - `apps/admin/src/pages/membership/SubscriptionUsers.tsx`：用户订阅列表（搜索、方案筛选、分页）、调整（方案 + 天数 + 备注）、撤销。
-- `apps/admin/src/App.tsx` 路由 `/subscription`；`AdminLayout` 菜单「订阅管理」（权限码 `platform.subscription.manage`，管理员角色豁免）。
+- `apps/admin/src/App.tsx` 路由 `/subscription`；`AdminLayout` 菜单「订阅管理」读权限兼容 `platform.dashboard.read`，写操作（授予/撤销/方案权益/兑换码）要求 `platform.subscription.manage`。
 
 ---
 
@@ -187,3 +187,12 @@
 - **P1 权益落地（进行中）**：跨服务客户端与 `space.count` / `file.maxSize` / `storage.bytes` / `ai.runs.daily` / `ai.credits.monthly` / `ai.runs.concurrent` 已落地；**待办**：`space.members`、`plugin.installed.count`、`plugin.publish`、`export.pdf`、`collaboration.*` 等其余权益接入，以及前端 `PaywallGate` 铺到具体功能与配额进度条。
 - **P2 运营化**：兑换码、试用、到期提醒任务、admin 可视化权益配置。
 - **支付**：保留 `subscription_plan` 的价格字段与 `subscription_grant_log` 来源枚举（`REDEEM`/`TRIAL`/`PAYMENT` 预留），将来接入时不需要改模型。
+
+## 9. 2026-12 修复记录
+
+- 订阅写接口与读权限拆分；只读运营账号不能再授予/撤销/改方案/建兑换码。
+- 同方案续期从原到期时间顺延，避免覆盖剩余时长；赠送天数、负数天数、用户存在性已校验。
+- 试用领取改为唯一主键原子领取（`V57`）；兑换码新增按用户核销记录（`V58`）与启停接口。
+- 配额 `0` 不再被当成不限；`@RequireEntitlement` 改抛 40301；到期时间随权益快照下发，缓存到点失效。
+- 管理端列表/看板按「当前生效方案」统计，过期用户显示为已过期/免费版。
+- `ai.advancedModels` 已接入 LLM 流式代理：在 `agent.providers.<name>.models[]` 中给高级模型加 `advanced: true` 后，Free 账号调用会返回 40301；未标记的模型仍对所有套餐开放。

@@ -16,9 +16,9 @@ import com.knowledge.system.domain.vo.AdminUserSubscriptionVO;
 import com.knowledge.system.domain.vo.SubscriptionGrantVO;
 import com.knowledge.system.domain.vo.UserSubscriptionVO;
 import com.knowledge.system.mapper.SubscriptionGrantLogMapper;
+import com.knowledge.system.mapper.SubscriptionTrialClaimMapper;
 import com.knowledge.system.mapper.UserMapper;
 import com.knowledge.system.mapper.UserSubscriptionMapper;
-import com.knowledge.system.service.IEntitlementService;
 import com.knowledge.system.service.ISubscriptionPlanService;
 import com.knowledge.system.service.IUserSubscriptionService;
 import com.knowledge.core.entitlement.EntitlementGate;
@@ -28,6 +28,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
@@ -53,8 +55,8 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 
 	private final ISubscriptionPlanService planService;
 	private final SubscriptionGrantLogMapper grantLogMapper;
+	private final SubscriptionTrialClaimMapper trialClaimMapper;
 	private final UserMapper userMapper;
-	private final IEntitlementService entitlementService;
 	private final ObjectProvider<EntitlementGate> entitlementGateProvider;
 	private final ObjectProvider<StringRedisTemplate> redisProvider;
 
@@ -98,13 +100,18 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 		if (userId == null) {
 			throw new IllegalArgumentException("userId 不能为空");
 		}
+		if (userMapper.selectById(userId) == null) {
+			throw new IllegalArgumentException("用户不存在：" + userId);
+		}
 		SubscriptionPlan plan = planService.getByCode(planCode);
 		if (plan == null) {
 			throw new IllegalArgumentException("方案不存在：" + planCode);
 		}
+		if (days != null && days <= 0) {
+			throw new IllegalArgumentException("有效天数必须大于 0；留空表示永久");
+		}
 		PlanCode code = PlanCode.fromCode(plan.getPlanCode());
 		LocalDateTime now = LocalDateTime.now();
-		LocalDateTime end = days != null && days > 0 ? now.plusDays(days) : null;
 
 		UserSubscription subscription = findRow(userId);
 		PlanCode from = effectiveCode(subscription);
@@ -112,19 +119,35 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 			subscription = new UserSubscription();
 			subscription.setUserId(userId);
 		}
+		boolean sameActivePlan = subscription.getId() != null
+			&& code.getCode().equalsIgnoreCase(subscription.getPlanCode())
+			&& !isExpired(subscription, now);
+		LocalDateTime start;
+		LocalDateTime end;
+		if (days == null) {
+			// 留空表示永久：同方案延永久，换方案从现在开始永久。
+			start = sameActivePlan && subscription.getStartTime() != null ? subscription.getStartTime() : now;
+			end = null;
+		} else if (sameActivePlan) {
+			// 续期从原到期时间顺延，避免吞掉尚未用完的时长；
+			// 原本永久的订阅再授予天数不应被缩短为限时。
+			start = subscription.getStartTime() != null ? subscription.getStartTime() : now;
+			end = subscription.getEndTime() == null ? null : subscription.getEndTime().plusDays(days);
+		} else {
+			start = now;
+			end = now.plusDays(days);
+		}
 		subscription.setPlanCode(code.getCode());
 		subscription.setStatus(SubscriptionStatus.ACTIVE.getCode());
-		subscription.setStartTime(now);
+		subscription.setStartTime(start);
 		subscription.setEndTime(end);
 		subscription.setSource(source.getCode());
 		subscription.setOperatorId(operatorId);
 		subscription.setRemark(remark);
 		saveOrUpdate(subscription);
 
-		writeLog(userId, from, code, source, operatorId, now, end, remark);
-		entitlementService.evict(userId);
-		evictGate(userId);
-		bumpVersion(userId);
+		writeLog(userId, from, code, source, operatorId, start, end, remark);
+		invalidateAfterCommit(userId);
 	}
 
 	@Override
@@ -145,6 +168,10 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 		SubscriptionPlan pro = planService.getByCode(PlanCode.PRO.getCode());
 		if (pro == null) {
 			throw new IllegalArgumentException("专业版方案未配置");
+		}
+		// 唯一主键原子领取，避免并发请求同时通过上面的日志计数检查。
+		if (trialClaimMapper.claim(userId) != 1) {
+			return false;
 		}
 		grant(userId, PlanCode.PRO.getCode(), days, SubscriptionSource.TRIAL, null, "试用 " + days + " 天");
 		return true;
@@ -172,9 +199,7 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 		saveOrUpdate(subscription);
 
 		writeLog(userId, from, PlanCode.FREE, SubscriptionSource.ADMIN, operatorId, now, null, remark);
-		entitlementService.evict(userId);
-		evictGate(userId);
-		bumpVersion(userId);
+		invalidateAfterCommit(userId);
 	}
 
 	@Override
@@ -262,6 +287,25 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 		}
 	}
 
+	/**
+	 * 等事务提交后再失效缓存：若在提交前递增版本号，其他实例可能读到尚未提交的旧订阅，
+	 * 并用新版本号把旧快照缓存下来，直到 TTL 过期。
+	 */
+	private void invalidateAfterCommit(Long userId) {
+		if (TransactionSynchronizationManager.isSynchronizationActive()) {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					evictGate(userId);
+					bumpVersion(userId);
+				}
+			});
+			return;
+		}
+		evictGate(userId);
+		bumpVersion(userId);
+	}
+
 	/** 递增 Redis 版本号，让其它实例的 EntitlementGate 缓存秒级失效。 */
 	private void bumpVersion(Long userId) {
 		if (userId == null) {
@@ -291,9 +335,13 @@ public class UserSubscriptionServiceImpl extends ServiceImpl<UserSubscriptionMap
 		if (subscription == null || !StringUtils.hasText(subscription.getPlanCode())) {
 			return PlanCode.FREE;
 		}
-		if (subscription.getEndTime() != null && subscription.getEndTime().isBefore(LocalDateTime.now())) {
+		if (isExpired(subscription, LocalDateTime.now())) {
 			return PlanCode.FREE;
 		}
 		return PlanCode.fromCode(subscription.getPlanCode());
+	}
+
+	private boolean isExpired(UserSubscription subscription, LocalDateTime now) {
+		return subscription != null && subscription.getEndTime() != null && subscription.getEndTime().isBefore(now);
 	}
 }

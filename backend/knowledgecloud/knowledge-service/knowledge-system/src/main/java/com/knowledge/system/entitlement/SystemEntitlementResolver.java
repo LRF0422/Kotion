@@ -29,6 +29,7 @@ public class SystemEntitlementResolver implements EntitlementResolver {
 		snapshot.setPlanCode(vo.getPlanCode());
 		snapshot.setPlanName(vo.getPlanName());
 		snapshot.setTier(vo.getTier());
+		snapshot.setExpiresAt(vo.getExpiresAt());
 		if (vo.getFeatures() != null) {
 			snapshot.setFeatures(vo.getFeatures());
 		}

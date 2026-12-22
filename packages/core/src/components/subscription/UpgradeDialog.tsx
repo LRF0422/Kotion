@@ -41,7 +41,7 @@ export const UpgradeDialog: React.FC<UpgradeDialogProps> = ({
     }
     const [code, setCode] = useState('')
     const [busy, setBusy] = useState(false)
-    const { refresh } = useEntitlements()
+    const { refresh, planCode } = useEntitlements()
 
     const redeem = async () => {
         if (!code.trim()) return
@@ -62,7 +62,11 @@ export const UpgradeDialog: React.FC<UpgradeDialogProps> = ({
     const startTrial = async () => {
         setBusy(true)
         try {
-            await useApi(APIS.POST_SUBSCRIPTION_TRIAL)
+            const res = await useApi(APIS.POST_SUBSCRIPTION_TRIAL)
+            if (res.data !== true) {
+                toast.error('试用未开通：每个账号限一次，且仅免费版可开通')
+                return
+            }
             toast.success('试用已开通')
             await refresh()
             setOpen(false)
@@ -100,17 +104,19 @@ export const UpgradeDialog: React.FC<UpgradeDialogProps> = ({
                             </Button>
                         </div>
                     </div>
-                    <div className="rounded-lg border border-border/60 p-3">
-                        <div className="flex items-center justify-between gap-3">
-                            <div>
-                                <div className="text-sm font-medium text-foreground">免费试用 7 天</div>
-                                <div className="text-xs text-muted-foreground">每个账号限一次</div>
+                    {planCode === 'FREE' ? (
+                        <div className="rounded-lg border border-border/60 p-3">
+                            <div className="flex items-center justify-between gap-3">
+                                <div>
+                                    <div className="text-sm font-medium text-foreground">免费试用 7 天</div>
+                                    <div className="text-xs text-muted-foreground">每个账号限一次</div>
+                                </div>
+                                <Button variant="outline" size="sm" onClick={startTrial} disabled={busy}>
+                                    试用
+                                </Button>
                             </div>
-                            <Button variant="outline" size="sm" onClick={startTrial} disabled={busy}>
-                                试用
-                            </Button>
                         </div>
-                    </div>
+                    ) : null}
                     <p className="text-xs text-muted-foreground">也可以联系平台管理员直接开通 Pro / Pro+。</p>
                 </div>
                 <DialogFooter>

@@ -39,9 +39,8 @@ public class EntitlementInterceptor implements HandlerInterceptor {
 		if (userId == null) {
 			throw new BusinessException(ResultCode.UN_AUTHORIZED.getCode(), "用户未登录");
 		}
-		if (!entitlementGate.hasFeature(userId, annotation.value())) {
-			throw new BusinessException(ResultCode.FAILURE.getCode(), annotation.message());
-		}
+		// 走统一门禁：抛出带 40301 的 EntitlementException，前端才能弹出升级引导。
+		entitlementGate.requireFeature(userId, annotation.value(), annotation.message());
 		return true;
 	}
 }

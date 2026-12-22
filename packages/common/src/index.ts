@@ -75,7 +75,6 @@ import deepEqual from "deep-equal"
 import moment from "moment"
 import { isArray, isObject } from "lodash";
 export { smoothScrollIntoViewIfNeeded, axios, deepEqual, moment, isArray, isObject }
-export { default as request, setRequestToast, setSessionExpiredHandler, resetSessionExpiredGuard, setEntitlementRequiredHandler, isEntitlementError, ENTITLEMENT_ERROR_CODES, getApiErrorMessage, extractBackendMessage } from "./utils/request"
+export { default as request, setRequestToast, setSessionExpiredHandler, resetSessionExpiredGuard, setEntitlementRequiredHandler, notifyEntitlementRequired, isEntitlementError, ENTITLEMENT_ERROR_CODES, getApiErrorMessage, extractBackendMessage } from "./utils/request"
 export { createRoot } from "react-dom/client"
 export * from "browser-fs-access"
-

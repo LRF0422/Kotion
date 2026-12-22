@@ -74,6 +74,13 @@ export function isEntitlementError(error: unknown): boolean {
     return typeof code === 'number' && (ENTITLEMENT_ERROR_CODES as readonly number[]).includes(code)
 }
 
+/** 让不走 Axios 的请求（如 LLM 流式代理）也能触发全局升级引导。 */
+export function notifyEntitlementRequired(code: number, message: string) {
+    if (_entitlementRequiredHandler) {
+        _entitlementRequiredHandler({ code, message })
+    }
+}
+
 const isSensitiveResponse = (url?: string): boolean =>
     !!url && (
         /\/file\/upload-sessions\/[^/]+\/parts\/sign(?:\?|$)/.test(url)

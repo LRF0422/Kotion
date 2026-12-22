@@ -39,7 +39,8 @@ public class EntitlementGate {
 		String version = readVersion(userId);
 		Cached cached = cache.get(userId);
 		if (cached != null && now - cached.at < ttlMillis
-				&& (version == null || Objects.equals(version, cached.version))) {
+				&& (version == null || Objects.equals(version, cached.version))
+				&& (cached.snapshot.getExpiresAt() == null || cached.snapshot.getExpiresAt() > now)) {
 			return cached.snapshot;
 		}
 		EntitlementSnapshot snapshot = resolver.resolve(userId);
@@ -72,12 +73,15 @@ public class EntitlementGate {
 	}
 
 	/**
-	 * 额度校验：{@code limit > 0 且 used + delta > limit} 时拒绝。
-	 * {@code limit <= 0}（未配置或 -1 不限）放行。
+	 * 额度校验：{@code limit >= 0 且 used + delta > limit} 时拒绝；
+	 * {@code limit < 0}（即 -1）表示不限。
+	 *
+	 * <p>未配置或读取失败时 {@code getQuota} 返回 0，按 0 额度 fail-closed，
+	 * 不会因为配置缺失而意外放开额度。0 是合法的“无额度”配置，不能当成不限。</p>
 	 */
 	public void requireQuota(Long userId, String code, long used, long delta, String message) {
 		long limit = getQuota(userId, code);
-		if (limit > 0 && used + delta > limit) {
+		if (limit >= 0 && used + delta > limit) {
 			throw new EntitlementException(EntitlementErrorCodes.QUOTA_EXCEEDED, code,
 					message == null ? "已超出套餐额度，请升级方案" : message);
 		}

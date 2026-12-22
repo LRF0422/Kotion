@@ -41,7 +41,7 @@ import { Alerts } from './pages/ops/Alerts'
 import { Referrals } from './pages/ops/Referrals'
 import { DataExport } from './pages/ops/DataExport'
 import { isOperatorLoggedIn, getAuthUser } from './lib/auth'
-import { can, OPS_READ_CODES } from './lib/permissions'
+import { can, OPS_READ_CODES, SUBSCRIPTION_CODES, SUBSCRIPTION_MANAGE_CODES } from './lib/permissions'
 
 const RequireAuth = ({ children }: { children: React.ReactNode }) => {
   if (!isOperatorLoggedIn()) {
@@ -90,9 +90,18 @@ export const App = () => {
             <Route path="ai-usage" element={<AiUsage />} />
             <Route path="logs" element={<LogList />} />
             <Route path="settings" element={<SystemSettings />} />
-            <Route path="subscription" element={<SubscriptionUsers />} />
-            <Route path="subscription/ops" element={<SubscriptionOps />} />
-            <Route path="subscription/levels" element={<MembershipLevels />} />
+            <Route
+              path="subscription"
+              element={<RequirePermission codes={SUBSCRIPTION_CODES}><SubscriptionUsers /></RequirePermission>}
+            />
+            <Route
+              path="subscription/ops"
+              element={<RequirePermission codes={SUBSCRIPTION_CODES}><SubscriptionOps /></RequirePermission>}
+            />
+            <Route
+              path="subscription/levels"
+              element={<RequirePermission codes={SUBSCRIPTION_MANAGE_CODES}><MembershipLevels /></RequirePermission>}
+            />
 
             {/* 运营 · 洞察 */}
             <Route path="ops/home" element={ops(<OpsHome />)} />

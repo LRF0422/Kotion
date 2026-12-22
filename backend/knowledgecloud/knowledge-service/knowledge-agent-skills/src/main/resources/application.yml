@@ -36,6 +36,7 @@ agent:
   #         models:
   #           - name: deepseek-v3
   #             aliases: [deepseek-chat]
+  #             # advanced: true  # 需要 Pro/Pro+ 的 ai.advancedModels 权益；不写则所有套餐可用
   #             vision: false
   #
   # The name must match the id the client sends (or `default-model`). The

@@ -77,12 +77,12 @@ export const EntitlementsProvider: React.FC<React.PropsWithChildren<Entitlements
     const [loading, setLoading] = useState<boolean>(enabled)
     const [error, setError] = useState<string | undefined>(undefined)
 
-    const refresh = useCallback(async () => {
+    const load = useCallback(async (showLoading: boolean) => {
         if (!enabled || !hasAccessToken()) {
-            setLoading(false)
+            if (showLoading) setLoading(false)
             return
         }
-        setLoading(true)
+        if (showLoading) setLoading(true)
         try {
             const [ent, sub] = await Promise.all([
                 useApi(APIS.GET_MY_ENTITLEMENTS, undefined, undefined, undefined, true),
@@ -94,13 +94,31 @@ export const EntitlementsProvider: React.FC<React.PropsWithChildren<Entitlements
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         } finally {
-            setLoading(false)
+            if (showLoading) setLoading(false)
         }
     }, [enabled])
 
+    const refresh = useCallback(() => load(true), [load])
+
     useEffect(() => {
-        void refresh()
-    }, [refresh])
+        void load(true)
+    }, [load])
+
+    // 管理员授予/撤销后，客户端不必整页刷新：回到窗口时静默重取一次。
+    useEffect(() => {
+        if (!enabled) return
+        const onFocus = () => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                void load(false)
+            }
+        }
+        window.addEventListener('focus', onFocus)
+        document.addEventListener('visibilitychange', onFocus)
+        return () => {
+            window.removeEventListener('focus', onFocus)
+            document.removeEventListener('visibilitychange', onFocus)
+        }
+    }, [enabled, load])
 
     const value = useMemo<EntitlementsState>(() => {
         const features = entitlements?.features ?? {}

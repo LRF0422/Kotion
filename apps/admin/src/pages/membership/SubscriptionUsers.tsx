@@ -21,6 +21,8 @@ import {
 import { PageHeader } from '@/components/PageHeader'
 import { TablePagination } from '@/components/TablePagination'
 import { formatDateTime } from '@/lib/use-paged-data'
+import { getAuthUser } from '@/lib/auth'
+import { can, SUBSCRIPTION_MANAGE_CODES } from '@/lib/permissions'
 import {
   getAdminUserSubscriptions,
   getSubscriptionGrantLogs,
@@ -65,6 +67,7 @@ export const SubscriptionUsers = () => {
   const [formDays, setFormDays] = useState('30')
   const [formRemark, setFormRemark] = useState('')
   const [saving, setSaving] = useState(false)
+  const canManage = can(getAuthUser(), ...SUBSCRIPTION_MANAGE_CODES)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -85,6 +88,7 @@ export const SubscriptionUsers = () => {
   }, [load])
 
   const openGrant = (row: AdminUserSubscription) => {
+    if (!canManage) return
     setTarget(row)
     setFormPlan(row.planCode === 'FREE' ? 'PRO' : row.planCode)
     setFormDays('30')
@@ -114,6 +118,7 @@ export const SubscriptionUsers = () => {
   }
 
   const submitRevoke = async (row: AdminUserSubscription) => {
+    if (!canManage) return
     setSaving(true)
     try {
       await revokeUserSubscription(row.userId, '管理员撤销')
@@ -193,6 +198,7 @@ export const SubscriptionUsers = () => {
             <TableRow>
               <TableHead>用户</TableHead>
               <TableHead>方案</TableHead>
+              <TableHead>状态</TableHead>
               <TableHead>到期</TableHead>
               <TableHead>来源</TableHead>
               <TableHead className="text-right">操作</TableHead>
@@ -208,6 +214,11 @@ export const SubscriptionUsers = () => {
                 <TableCell>
                   <Badge variant={row.planCode === 'FREE' ? 'outline' : 'secondary'}>{planLabel(row.planCode)}</Badge>
                 </TableCell>
+                <TableCell>
+                  <Badge variant={row.status === 'EXPIRED' ? 'outline' : 'secondary'}>
+                    {row.status === 'EXPIRED' ? '已过期' : '生效中'}
+                  </Badge>
+                </TableCell>
                 <TableCell className="text-xs text-muted-foreground">
                   {row.endTime ? formatDateTime(row.endTime) : '永久'}
                 </TableCell>
@@ -219,7 +230,13 @@ export const SubscriptionUsers = () => {
                   <Button size="sm" variant="ghost" onClick={() => openGrants(row)}>
                     日志
                   </Button>
-                  <Button size="sm" variant="outline" className="ml-2" onClick={() => openGrant(row)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ml-2"
+                    onClick={() => openGrant(row)}
+                    disabled={saving || !canManage}
+                  >
                     调整
                   </Button>
                   <Button
@@ -227,7 +244,7 @@ export const SubscriptionUsers = () => {
                     variant="ghost"
                     className="ml-2"
                     onClick={() => submitRevoke(row)}
-                    disabled={saving || row.planCode === 'FREE'}
+                    disabled={saving || !canManage || row.planCode === 'FREE'}
                   >
                     撤销
                   </Button>
@@ -236,7 +253,7 @@ export const SubscriptionUsers = () => {
             ))}
             {!loading && rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-10 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
                   暂无数据
                 </TableCell>
               </TableRow>

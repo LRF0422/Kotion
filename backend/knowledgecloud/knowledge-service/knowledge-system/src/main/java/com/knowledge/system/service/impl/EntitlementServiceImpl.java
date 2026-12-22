@@ -12,14 +12,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 权益解析实现。
  *
- * <p>缓存为进程内短 TTL（单实例安全）；订阅变更走 {@link #evict(Long)}。
- * 多实例部署时最多 60 秒陈旧窗口，可接受；若需强一致再换 Redis。</p>
+ * <p>这里只读权威数据，不保留进程内缓存：缓存由 {@code EntitlementGate}
+ * 统一负责，并通过 Redis 版本号跨实例失效。若在这里再缓存一层，授权变更时
+ * 其他实例即使拿到新版本号，仍可能读到本层的旧快照。</p>
  *
  * @author Kotion
  */
@@ -27,32 +28,31 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 public class EntitlementServiceImpl implements IEntitlementService {
 
-	private static final long CACHE_TTL_MILLIS = 60_000L;
-
 	private final ISubscriptionPlanService planService;
 	private final UserSubscriptionMapper userSubscriptionMapper;
-	private final ConcurrentHashMap<Long, Cached> cache = new ConcurrentHashMap<>();
 
 	@Override
 	public PlanEntitlementsVO resolve(Long userId) {
 		if (userId == null) {
 			return build(null, PlanCode.FREE);
 		}
-		long now = System.currentTimeMillis();
-		Cached cached = cache.get(userId);
-		if (cached != null && now - cached.at < CACHE_TTL_MILLIS) {
-			return cached.value;
+		UserSubscription subscription = findSubscription(userId);
+		PlanCode code = resolvePlanCode(subscription);
+		PlanEntitlementsVO value = build(userId, code);
+		if (code != PlanCode.FREE) {
+			value.setExpiresAt(expiryEpoch(subscription));
 		}
-		PlanEntitlementsVO value = build(userId, resolvePlanCode(userId));
-		cache.put(userId, new Cached(value, now));
 		return value;
 	}
 
-	private PlanCode resolvePlanCode(Long userId) {
-		UserSubscription subscription = userSubscriptionMapper.selectOne(new LambdaQueryWrapper<UserSubscription>()
+	private UserSubscription findSubscription(Long userId) {
+		return userSubscriptionMapper.selectOne(new LambdaQueryWrapper<UserSubscription>()
 			.eq(UserSubscription::getUserId, userId)
 			.orderByDesc(UserSubscription::getUpdateTime)
 			.last("limit 1"));
+	}
+
+	private PlanCode resolvePlanCode(UserSubscription subscription) {
 		if (subscription == null || subscription.getPlanCode() == null) {
 			return PlanCode.FREE;
 		}
@@ -60,6 +60,13 @@ public class EntitlementServiceImpl implements IEntitlementService {
 			return PlanCode.FREE;
 		}
 		return PlanCode.fromCode(subscription.getPlanCode());
+	}
+
+	private Long expiryEpoch(UserSubscription subscription) {
+		if (subscription == null || subscription.getEndTime() == null) {
+			return null;
+		}
+		return subscription.getEndTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
 	}
 
 	private PlanEntitlementsVO build(Long userId, PlanCode code) {
@@ -86,27 +93,5 @@ public class EntitlementServiceImpl implements IEntitlementService {
 	public Long getQuota(Long userId, String entCode) {
 		Long value = resolve(userId).getQuotas().get(entCode);
 		return value == null ? 0L : value;
-	}
-
-	@Override
-	public void evict(Long userId) {
-		if (userId != null) {
-			cache.remove(userId);
-		}
-	}
-
-	@Override
-	public void evictAll() {
-		cache.clear();
-	}
-
-	private static final class Cached {
-		private final PlanEntitlementsVO value;
-		private final long at;
-
-		private Cached(PlanEntitlementsVO value, long at) {
-			this.value = value;
-			this.at = at;
-		}
 	}
 }

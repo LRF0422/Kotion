@@ -107,7 +107,17 @@ public class LlmModelResolver {
         resolved.setModel(model != null && model.getName() != null ? model.getName() : requested);
         resolved.setMaxTokens(model != null && model.getMaxTokens() > 0 ? model.getMaxTokens() : 4096);
         resolved.setTemperature(model != null ? model.getTemperature() : 0.7d);
+        resolved.setAdvanced(resolveAdvanced(model));
         return resolved;
+    }
+
+    /**
+     * Advanced-model policy is opt-in per model. Existing deployments keep every
+     * model usable by free accounts until a model is explicitly marked
+     * {@code advanced: true}.
+     */
+    private Boolean resolveAdvanced(ModelConfig model) {
+        return model != null && Boolean.TRUE.equals(model.getAdvanced());
     }
 
     /** A resolved provider + vendor model id, with the client to call it. */
@@ -130,5 +140,8 @@ public class LlmModelResolver {
 
         /** Per-model default temperature, used when the request omits one. */
         private double temperature;
+
+        /** Whether this model requires the paid advanced-models entitlement. */
+        private Boolean advanced;
     }
 }

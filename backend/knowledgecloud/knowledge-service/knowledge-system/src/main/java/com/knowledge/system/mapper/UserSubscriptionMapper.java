@@ -24,8 +24,10 @@ public interface UserSubscriptionMapper extends BaseMapper<UserSubscription> {
 	 */
 	@Select("<script>" +
 		"SELECT u.id AS userId, u.account AS account, u.name AS userName, u.avatar AS avatar, " +
-		"COALESCE(s.plan_code, 'FREE') AS planCode, " +
-		"COALESCE(s.status, 'ACTIVE') AS status, s.end_time AS endTime, s.source AS source " +
+		"CASE WHEN s.end_time IS NOT NULL AND s.end_time &lt; NOW() THEN 'FREE' " +
+		"ELSE COALESCE(s.plan_code, 'FREE') END AS planCode, " +
+		"CASE WHEN s.end_time IS NOT NULL AND s.end_time &lt; NOW() THEN 'EXPIRED' " +
+		"ELSE COALESCE(s.status, 'ACTIVE') END AS status, s.end_time AS endTime, s.source AS source " +
 		"FROM knowledge_user u " +
 		"LEFT JOIN user_subscription s ON s.user_id = u.id AND s.is_deleted = 0 " +
 		"WHERE u.is_deleted = 0 " +
@@ -33,7 +35,8 @@ public interface UserSubscriptionMapper extends BaseMapper<UserSubscription> {
 		"AND (u.account LIKE CONCAT('%', #{keyword}, '%') OR u.name LIKE CONCAT('%', #{keyword}, '%')) " +
 		"</if> " +
 		"<if test='planCode != null and planCode.length() > 0'> " +
-		"AND COALESCE(s.plan_code, 'FREE') = #{planCode} " +
+		"AND (CASE WHEN s.end_time IS NOT NULL AND s.end_time &lt; NOW() THEN 'FREE' " +
+		"ELSE COALESCE(s.plan_code, 'FREE') END) = #{planCode} " +
 		"</if> " +
 		"ORDER BY u.id DESC" +
 		"</script>")
@@ -42,7 +45,8 @@ public interface UserSubscriptionMapper extends BaseMapper<UserSubscription> {
 
 	/** 各方案人数（看板用）。 */
 	@InterceptorIgnore(tenantLine = "true")
-	@Select("SELECT plan_code AS planCode, COUNT(*) AS total FROM user_subscription "
-			+ "WHERE is_deleted = 0 GROUP BY plan_code")
+	@Select("SELECT CASE WHEN end_time IS NOT NULL AND end_time < NOW() THEN 'FREE' ELSE plan_code END AS planCode, "
+			+ "COUNT(*) AS total FROM user_subscription WHERE is_deleted = 0 "
+			+ "GROUP BY CASE WHEN end_time IS NOT NULL AND end_time < NOW() THEN 'FREE' ELSE plan_code END")
 	List<Map<String, Object>> selectPlanCounts();
 }

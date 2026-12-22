@@ -7,6 +7,8 @@ import com.knowledge.agent.core.llm.LlmGateway;
 import com.knowledge.agent.core.llm.LlmPreparedCall;
 import com.knowledge.agent.core.llm.LlmProxyException;
 import com.knowledge.agent.core.llm.LlmProxyRequestFactory;
+import com.knowledge.core.entitlement.EntitlementGate;
+import com.knowledge.core.entitlement.constant.EntitlementCodes;
 import com.knowledge.agent.core.llm.LlmStreamBridge;
 import com.knowledge.agent.core.llm.LlmStreamRequest;
 import com.knowledge.agent.core.llm.LlmUsageRecorder;
@@ -87,6 +89,7 @@ public class LlmStreamController {
     private final RunStore runStore;
     private final AgentCoreProperties properties;
     private final ObjectMapper objectMapper;
+    private final EntitlementGate entitlementGate;
 
     /**
      * One thread per open stream; bounded like {@code RunStreamer} so a burst
@@ -106,13 +109,15 @@ public class LlmStreamController {
                                LlmUsageRecorder usageRecorder,
                                RunStore runStore,
                                AgentCoreProperties properties,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               EntitlementGate entitlementGate) {
         this.requestFactory = requestFactory;
         this.llmGateway = llmGateway;
         this.usageRecorder = usageRecorder;
         this.runStore = runStore;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.entitlementGate = entitlementGate;
     }
 
     /**
@@ -150,6 +155,10 @@ public class LlmStreamController {
         // provider connection.
         LlmPreparedCall call = requestFactory.prepare(request, requestId, userId, tenantId);
         requireRunOwnership(call.getRunId(), userId, tenantId);
+        if (Boolean.TRUE.equals(call.getAdvanced())) {
+            entitlementGate.requireFeature(userId, EntitlementCodes.AI_ADVANCED_MODELS,
+                    "高级模型需要专业版及以上");
+        }
 
         LlmConcurrencyGate.Permit permit = acquireSlot(call.getProvider());
 

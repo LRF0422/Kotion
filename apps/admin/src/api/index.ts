@@ -768,6 +768,7 @@ export interface SubscriptionOverview {
   expired: number
   redeemCodes: number
   redeemUsed: number
+  redeemTotalUses: number
 }
 
 export const getSubscriptionOverview = () =>
@@ -806,3 +807,6 @@ export const getRedeemCodes = () =>
 
 export const createRedeemCode = (body: Partial<RedeemCode>) =>
   post<RedeemCode>('/knowledge-system/subscription/admin/redeem/create', body)
+
+export const updateRedeemCodeStatus = (id: string, status: number) =>
+  post<RedeemCode>(`/knowledge-system/subscription/admin/redeem/${id}/status`, { status })

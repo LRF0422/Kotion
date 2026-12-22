@@ -40,4 +40,7 @@ public class SubscriptionOverviewVO implements Serializable {
 
 	@ApiModelProperty("兑换码累计核销次数")
 	private long redeemUsed;
+
+	@ApiModelProperty("兑换码总可用次数（各码 maxUses 之和）")
+	private long redeemTotalUses;
 }

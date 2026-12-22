@@ -28,6 +28,9 @@ public class LlmPreparedCall {
     /** Model id the caller asked for (alias preserved for diagnostics). */
     private String requestedModel;
 
+    /** Whether the resolved model requires the paid advanced-models entitlement. */
+    private Boolean advanced;
+
     private LlmClient client;
 
     /** Provider-shaped request (messages normalised, tools converted). */

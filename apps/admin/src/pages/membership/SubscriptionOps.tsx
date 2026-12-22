@@ -25,6 +25,8 @@ import {
 } from '@kn/ui'
 import { PageHeader } from '@/components/PageHeader'
 import { formatDateTime } from '@/lib/use-paged-data'
+import { getAuthUser } from '@/lib/auth'
+import { can, SUBSCRIPTION_MANAGE_CODES } from '@/lib/permissions'
 import {
   batchGrantSubscriptions,
   batchRevokeSubscriptions,
@@ -54,6 +56,7 @@ export const SubscriptionOps = () => {
   const [busy, setBusy] = useState(false)
   const [revokeOpen, setRevokeOpen] = useState(false)
   const [revokeRemark, setRevokeRemark] = useState('')
+  const canManage = can(getAuthUser(), ...SUBSCRIPTION_MANAGE_CODES)
 
   const load = useCallback(() => {
     getSubscriptionOverview().then(setOverview).catch(() => setOverview(null))
@@ -76,6 +79,7 @@ export const SubscriptionOps = () => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
   const doGrant = async () => {
+    if (!canManage) return
     if (selected.length === 0) {
       toast.error('请先选择用户')
       return
@@ -99,6 +103,7 @@ export const SubscriptionOps = () => {
   }
 
   const doRevoke = async () => {
+    if (!canManage) return
     if (selected.length === 0) {
       toast.error('请先选择用户')
       return
@@ -125,7 +130,10 @@ export const SubscriptionOps = () => {
         { label: '7 天内到期', value: overview.expiring7 },
         { label: '30 天内到期', value: overview.expiring30 },
         { label: '已过期', value: overview.expired },
-        { label: '兑换码核销', value: String(overview.redeemUsed) + ' / ' + String(overview.redeemCodes) },
+        {
+          label: '兑换码核销量',
+          value: String(overview.redeemUsed) + ' / ' + String(overview.redeemTotalUses) + '（共 ' + String(overview.redeemCodes) + ' 张）',
+        },
       ]
     : []
 
@@ -179,10 +187,15 @@ export const SubscriptionOps = () => {
           ))}
         </select>
         <Input className="h-9 w-24" value={grantDays} onChange={(event) => setGrantDays(event.target.value)} placeholder="天数" />
-        <Button size="sm" onClick={doGrant} disabled={busy || selected.length === 0}>
+        <Button size="sm" onClick={doGrant} disabled={busy || !canManage || selected.length === 0}>
           批量续期/授予（{selected.length}）
         </Button>
-        <Button size="sm" variant="outline" onClick={() => setRevokeOpen(true)} disabled={busy || selected.length === 0}>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setRevokeOpen(true)}
+          disabled={busy || !canManage || selected.length === 0}
+        >
           批量撤销
         </Button>
       </div>

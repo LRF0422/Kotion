@@ -11,8 +11,10 @@
 import {
     AGENT_HOST_APIS,
     AGENT_HOST_PROTOCOL_VERSION,
+    ENTITLEMENT_ERROR_CODES,
     LlmProxyError,
     getAgentTransport,
+    notifyEntitlementRequired,
     type AgentLlmClient,
     type LlmStreamEvent,
     type LlmStreamRequest,
@@ -45,6 +47,10 @@ export function createAgentLlmClient(): AgentLlmClient {
                     payload = text ? JSON.parse(text) : null
                 } catch {
                     payload = null
+                }
+                const code = typeof payload?.code === 'number' ? payload.code : undefined
+                if (code !== undefined && (ENTITLEMENT_ERROR_CODES as readonly number[]).includes(code)) {
+                    notifyEntitlementRequired(code, payload?.msg || payload?.message || '该功能需要升级订阅方案')
                 }
                 throw new LlmProxyError(
                     payload?.code || 'LLM_PROXY_' + response.status,

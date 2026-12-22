@@ -34,4 +34,7 @@ public class PlanEntitlementsVO implements Serializable {
 
 	@ApiModelProperty(value = "解析时间戳（毫秒），便于前端判断缓存新鲜度")
 	private Long resolvedAt;
+
+	@ApiModelProperty(value = "当前生效订阅的到期时间戳（毫秒），永久或免费版为 null")
+	private Long expiresAt;
 }

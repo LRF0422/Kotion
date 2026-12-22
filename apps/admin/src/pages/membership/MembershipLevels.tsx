@@ -26,6 +26,7 @@ import {
   getSubscriptionPlanDetail,
   savePlanEntitlements,
   saveSubscriptionPlan,
+  updateRedeemCodeStatus,
   type EntitlementDefinition,
   type RedeemCode,
   type SubscriptionPlanVO,
@@ -150,6 +151,17 @@ export const MembershipLevels = () => {
     }
   }
 
+  const toggleCode = async (item: RedeemCode) => {
+    if (!item.id) return
+    try {
+      await updateRedeemCodeStatus(item.id, item.status === 1 ? 0 : 1)
+      toast.success(item.status === 1 ? '已停用兑换码' : '已启用兑换码')
+      loadCodes()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   return (
     <div>
       <PageHeader title="方案与兑换码" description="编辑 Free / Pro / Pro+ 权益，管理兑换码（本期不做支付）" />
@@ -213,6 +225,7 @@ export const MembershipLevels = () => {
         </div>
       </div>
 
+      <p className="mb-2 text-xs text-muted-foreground">数值配额：-1 表示不限，0 表示无额度。</p>
       <div className="mb-8 divide-y rounded-xl border">
         {defs.map((def) => (
           <div key={def.code} className="flex items-center justify-between gap-4 px-4 py-3">
@@ -231,6 +244,7 @@ export const MembershipLevels = () => {
             ) : (
               <Input
                 className="h-9 w-40 text-right"
+                placeholder="-1"
                 value={quotas[def.code] === undefined ? '' : String(quotas[def.code])}
                 onChange={(event) => {
                   const value = Number(event.target.value)
@@ -257,7 +271,9 @@ export const MembershipLevels = () => {
               <TableHead>方案</TableHead>
               <TableHead>时长</TableHead>
               <TableHead>使用</TableHead>
+              <TableHead>状态</TableHead>
               <TableHead>创建时间</TableHead>
+              <TableHead className="text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -269,14 +285,24 @@ export const MembershipLevels = () => {
                 <TableCell>
                   {item.usedCount ?? 0} / {item.maxUses ?? 1}
                 </TableCell>
+                <TableCell>
+                  <span className={item.status === 0 ? 'text-muted-foreground' : 'text-foreground'}>
+                    {item.status === 0 ? '已停用' : '启用中'}
+                  </span>
+                </TableCell>
                 <TableCell className="text-xs text-muted-foreground">
                   {item.createTime ? formatDateTime(item.createTime) : '-'}
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button size="sm" variant="ghost" onClick={() => toggleCode(item)}>
+                    {item.status === 0 ? '启用' : '停用'}
+                  </Button>
                 </TableCell>
               </TableRow>
             ))}
             {codes.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
                   暂无兑换码
                 </TableCell>
               </TableRow>

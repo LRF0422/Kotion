@@ -22,6 +22,8 @@ export const OPS_READ_CODES = ['platform.landing.read', 'platform.dashboard.read
 export const OPS_MANAGE_CODES = ['platform.landing.manage', 'platform.settings.manage']
 /** 订阅运维权限：新码优先；过渡期兼容平台仪表盘读权限，保证运营账号可见。 */
 export const SUBSCRIPTION_CODES = ['platform.subscription.manage', 'platform.dashboard.read']
+/** 订阅写权限：授予/撤销、方案权益与兑换码管理必须持有该权限。 */
+export const SUBSCRIPTION_MANAGE_CODES = ['platform.subscription.manage']
 
 export interface OpsPermission {
   canRead: boolean

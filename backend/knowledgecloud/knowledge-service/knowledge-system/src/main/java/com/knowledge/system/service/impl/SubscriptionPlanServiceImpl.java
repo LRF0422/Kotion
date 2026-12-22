@@ -137,20 +137,58 @@ public class SubscriptionPlanServiceImpl extends ServiceImpl<SubscriptionPlanMap
 		}
 		java.util.Set<String> codes = new java.util.HashSet<>();
 		if (features != null) {
-			codes.addAll(features.keySet());
+			for (Map.Entry<String, Boolean> entry : features.entrySet()) {
+				if (!StringUtils.hasText(entry.getKey())) {
+					throw new IllegalArgumentException("权益编码不能为空");
+				}
+				if (entry.getValue() == null) {
+					throw new IllegalArgumentException("权益值不能为空：" + entry.getKey());
+				}
+				codes.add(entry.getKey());
+			}
 		}
 		if (quotas != null) {
-			codes.addAll(quotas.keySet());
+			for (Map.Entry<String, Long> entry : quotas.entrySet()) {
+				if (!StringUtils.hasText(entry.getKey())) {
+					throw new IllegalArgumentException("权益编码不能为空");
+				}
+				if (entry.getValue() == null) {
+					throw new IllegalArgumentException("权益值不能为空：" + entry.getKey());
+				}
+				if (entry.getValue() < -1) {
+					throw new IllegalArgumentException("权益额度只能为 -1（不限）或非负数：" + entry.getKey());
+				}
+				codes.add(entry.getKey());
+			}
 		}
-		codes.removeIf(code -> !StringUtils.hasText(code));
+		java.util.Map<String, SubscriptionEntitlement> definitions = new java.util.HashMap<>();
 		if (!codes.isEmpty()) {
-			java.util.Set<String> known = entitlementMapper.selectList(
+			for (SubscriptionEntitlement definition : entitlementMapper.selectList(
 					new LambdaQueryWrapper<SubscriptionEntitlement>()
-						.in(SubscriptionEntitlement::getEntCode, codes))
-				.stream().map(SubscriptionEntitlement::getEntCode).collect(Collectors.toSet());
+						.in(SubscriptionEntitlement::getEntCode, codes))) {
+				definitions.put(definition.getEntCode(), definition);
+			}
 			for (String code : codes) {
-				if (!known.contains(code)) {
+				if (!definitions.containsKey(code)) {
 					throw new IllegalArgumentException("未知权益编码：" + code);
+				}
+			}
+		}
+		if (features != null) {
+			for (String code : features.keySet()) {
+				SubscriptionEntitlement definition = definitions.get(code);
+				if (!com.knowledge.system.domain.enums.EntitlementCategory.FEATURE.getCode().equals(definition.getCategory())
+						|| !com.knowledge.system.domain.enums.EntitlementValueType.BOOLEAN.getCode().equals(definition.getValueType())) {
+					throw new IllegalArgumentException("不是布尔能力类权益：" + code);
+				}
+			}
+		}
+		if (quotas != null) {
+			for (String code : quotas.keySet()) {
+				SubscriptionEntitlement definition = definitions.get(code);
+				if (!com.knowledge.system.domain.enums.EntitlementCategory.QUOTA.getCode().equals(definition.getCategory())
+						|| !com.knowledge.system.domain.enums.EntitlementValueType.NUMBER.getCode().equals(definition.getValueType())) {
+					throw new IllegalArgumentException("不是数值配额类权益：" + code);
 				}
 			}
 		}

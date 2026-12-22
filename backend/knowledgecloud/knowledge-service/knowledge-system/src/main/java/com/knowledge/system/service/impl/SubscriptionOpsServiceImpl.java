@@ -72,12 +72,15 @@ public class SubscriptionOpsServiceImpl implements ISubscriptionOpsService {
 
 		long codes = 0L;
 		long used = 0L;
+		long totalUses = 0L;
 		for (SubscriptionRedeemCode code : redeemService.list()) {
 			codes++;
 			used += code.getUsedCount() == null ? 0L : code.getUsedCount();
+			totalUses += code.getMaxUses() == null ? 0L : code.getMaxUses();
 		}
 		vo.setRedeemCodes(codes);
 		vo.setRedeemUsed(used);
+		vo.setRedeemTotalUses(totalUses);
 		return vo;
 	}
 

@@ -50,6 +50,15 @@ public class ModelConfig {
     private boolean vision = false;
 
     /**
+     * Whether this model requires the paid {@code ai.advancedModels} entitlement.
+     *
+     * <p>Opt-in: {@code null}/{@code false} keeps the model available to every
+     * plan (the existing deployment behaviour); set {@code true} for premium
+     * models that require Pro/Pro+.</p>
+     */
+    private Boolean advanced;
+
+    /**
      * Raw provider request extensions. OpenAI-compatible stream options are sent
      * only for streaming requests.
      */

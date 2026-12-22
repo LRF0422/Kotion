@@ -20,4 +20,7 @@ public interface ISubscriptionRedeemService {
 
 	/** 管理端列表。 */
 	List<SubscriptionRedeemCode> list();
+
+	/** 启用/停用兑换码（0 停用，1 启用）。 */
+	SubscriptionRedeemCode updateStatus(Long id, Integer status);
 }

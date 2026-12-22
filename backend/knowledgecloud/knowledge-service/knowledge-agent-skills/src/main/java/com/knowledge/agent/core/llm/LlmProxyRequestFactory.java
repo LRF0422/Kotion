@@ -104,6 +104,7 @@ public class LlmProxyRequestFactory {
                 .provider(resolved.getProvider())
                 .model(resolved.getModel())
                 .requestedModel(resolved.getRequestedModel())
+                .advanced(resolved.getAdvanced())
                 .client(resolved.getClient())
                 .llmRequest(llmRequest)
                 .userId(userId)

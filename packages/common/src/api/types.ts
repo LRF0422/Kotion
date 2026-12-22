@@ -160,4 +160,5 @@ export interface PlanEntitlements {
     features: Record<string, boolean>
     quotas: Record<string, number>
     resolvedAt?: number
+    expiresAt?: number
 }
