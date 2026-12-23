@@ -51,6 +51,19 @@ public class Checkpoint {
      */
     private int inputMessageCount;
 
+    /**
+     * Position in the canonical session log where this run's history ended.
+     *
+     * <p>The client-facing envelope may carry a bounded view of the history
+     * (older turns folded into a digest) rather than the whole log. Its
+     * {@code messages} length is then a window length, not a canonical index,
+     * so the server carries the real insertion point here when projecting the
+     * run's produced turns. Server-only; never serialized into the client
+     * checkpoint.
+     */
+    @JsonIgnore
+    private Integer historyInsertIndex;
+
     /** Step budget per grant cycle (defaults from config; sub-runs may differ). */
     private Integer maxSteps;
 

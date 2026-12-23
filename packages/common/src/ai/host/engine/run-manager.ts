@@ -33,6 +33,7 @@ import type {
 import type { AgentHostStateApi } from '../state-client'
 import { AgentStateError } from '../state-client'
 import type { AgentLlmClient } from '../llm'
+import { AgentSequenceGapError } from '../../agent/events'
 import type { AgentPromptBuilder, AgentRunOutcome, AgentRunStopReason } from './run-engine'
 import type { AgentMemoryPort, AgentSubAgentPort, AgentTeamPort, AgentWebPort } from './native-tools'
 import { AgentRunEngine } from './run-engine'
@@ -53,6 +54,8 @@ export interface AgentRunManagerOptions {
     heartbeatMs?: number
     /** Disable the per-run timer (tests drive `heartbeatAll()` themselves). */
     enableHeartbeatTimer?: boolean
+    /** Keep at most this many terminal runs in memory (0 disables pruning). */
+    maxRetainedTerminalRuns?: number
     memory?: AgentMemoryPort
     web?: AgentWebPort
     teamCall?: (runId: string, tool: string, args: Record<string, unknown>) => Promise<unknown>
@@ -71,12 +74,17 @@ interface ManagedRun {
     lease: AgentRunLease
     status: RunStatus
     lastSeq: number
+    /** Highest seq the server has acknowledged; may trail `lastSeq`. */
+    committedSeq: number
     /** Tool catalog this run was created with, inherited by delegated children. */
     toolCatalog: AgentRunEnvelope['toolCatalog']
     createdAt: number
     queue: Promise<void>
     timer: ReturnType<typeof setInterval> | null
     closed: boolean
+    /** The engine task (including finalize) has resolved; safe to prune. */
+    settled: boolean
+    pendingTasks: number
     heartbeating: boolean
     finished: Promise<AgentRunOutcome>
     resolveFinished: (outcome: AgentRunOutcome) => void
@@ -89,6 +97,7 @@ export class AgentRunManager {
     private readonly deviceId: string
     private readonly heartbeatMs: number
     private readonly timerEnabled: boolean
+    private readonly maxRetainedTerminalRuns: number
     private readonly runs = new Map<string, ManagedRun>()
     private readonly opening = new Map<string, Promise<ManagedRun>>()
     private readonly subAgents: AgentSubAgentPort
@@ -100,6 +109,7 @@ export class AgentRunManager {
         this.deviceId = options.deviceId ?? ''
         this.heartbeatMs = options.heartbeatMs ?? 10_000
         this.timerEnabled = options.enableHeartbeatTimer !== false
+        this.maxRetainedTerminalRuns = options.maxRetainedTerminalRuns ?? 100
         this.subAgents = {
             spawn: (input, parent) => this.spawnSubAgent(input, parent),
             wait: (ids, timeoutMs) => this.waitForSubAgents(ids, timeoutMs),
@@ -167,7 +177,7 @@ export class AgentRunManager {
         _options?: AgentStreamOptions
     ): AsyncGenerator<AgentEvent> {
         const run = await this.ensure(runId)
-        yield* run.channel.iterate(afterSeq, signal)
+        yield* this.drainEvents(run, afterSeq, signal)
     }
 
     async resume(
@@ -181,7 +191,65 @@ export class AgentRunManager {
         const { input, key } = toRunInput(runId, payload)
         const record = await this.options.state.appendInput(runId, input, key)
         this.enqueue(run, () => run.engine.resume([record]))
-        return run.channel.iterate(afterSeq, signal)
+        return this.drainEvents(run, afterSeq, signal)
+    }
+
+    /**
+     * Yield events after `afterSeq` without silently skipping a gap.
+     *
+     * The local channel is bounded and receives events before they are
+     * durable. A late subscriber can therefore be behind the buffer while the
+     * durable journal has not caught up yet. We replay from `readEvents` only
+     * up to what the server has actually committed (`committedSeq`), and wait
+     * while the channel is ahead. An empty buffer is not treated as "no gap":
+     * a reattached running/terminal claim may have a durable tail that was
+     * never replayed into this channel.
+     */
+    private async *drainEvents(
+        run: ManagedRun,
+        afterSeq: number,
+        signal?: AbortSignal
+    ): AsyncGenerator<AgentEvent> {
+        let cursor = afterSeq
+        for (;;) {
+            if (signal?.aborted) return
+            const oldest = run.channel.oldestSeq
+            const durableTarget = oldest === null
+                ? run.committedSeq
+                : Math.min(oldest - 1, run.committedSeq)
+            if (cursor < durableTarget) {
+                const batch = await this.options.state.readEvents(
+                    run.runId, cursor, Math.min(500, durableTarget - cursor)
+                )
+                let advanced = false
+                for (const event of batch) {
+                    if (!event || event.seq <= cursor) continue
+                    if (event.seq > durableTarget) break
+                    if (event.seq > cursor + 1) {
+                        throw new AgentSequenceGapError(cursor + 1, event.seq)
+                    }
+                    cursor = event.seq
+                    advanced = true
+                    yield event
+                }
+                if (advanced) continue
+                // `committedSeq` says these seqs are durable; an empty read is
+                // a real hole (retention trim or a broken read), not lag.
+                throw new AgentSequenceGapError(cursor + 1, durableTarget + 1)
+            }
+            if (oldest !== null && cursor < oldest - 1) {
+                if (signal?.aborted) return
+                if (run.closed && run.settled) {
+                    throw new AgentSequenceGapError(cursor + 1, oldest)
+                }
+                // Emitted but not flushed yet (a long single-turn stream). Do
+                // not skip it; wait for the journal batch to commit.
+                await new Promise(resolve => setTimeout(resolve, 200))
+                continue
+            }
+            break
+        }
+        yield* run.channel.iterate(cursor, signal)
     }
 
     async sendMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
@@ -191,13 +259,25 @@ export class AgentRunManager {
         // dropped it. Let the caller start a new turn instead.
         if (run.closed || isTerminalStatus(run.status)) return false
         const content = input.content ?? ''
-        if (!content.trim()) return false
+        const hasParts = Array.isArray(input.contentParts) && input.contentParts.length > 0
+        if (!content.trim() && !hasParts) return false
         const record = await this.options.state.appendInput(
             runId,
             { kind: 'user_message', content, contentParts: input.contentParts },
-            'msg:' + runId + ':' + hashText(content)
+            // One key per user action, not per content: two identical "继续"
+            // messages in one run are two turns. A content hash made the second
+            // one collapse onto the first durable input and disappear.
+            'msg:' + runId + ':' + (this.options.newId ?? defaultId)()
         )
-        this.enqueue(run, () => run.engine.resume([record]))
+        // The run may have finished while appendInput was in flight; in that
+        // case the caller must answer the turn with a new run. Never return
+        // true for an input no engine will consume.
+        if (run.closed || isTerminalStatus(run.status)) return false
+        // Deliver immediately so the current drive can adopt the turn at its
+        // next safe boundary; a queued resume would be skipped if that drive
+        // happened to end first.
+        run.engine.offerInputs([record])
+        this.enqueue(run, () => run.engine.resume([]))
         return true
     }
 
@@ -333,11 +413,14 @@ export class AgentRunManager {
             lease: claim.lease,
             status: claim.status === 'QUEUED' ? 'QUEUED' : claim.status,
             lastSeq: claim.lastSeq,
+            committedSeq: claim.lastSeq,
             toolCatalog: claim.envelope.toolCatalog,
             createdAt: claim.envelope.createdAt || Date.now(),
             queue: Promise.resolve(),
             timer: null,
             closed: false,
+            settled: false,
+            pendingTasks: 0,
             heartbeating: false,
             finished: Promise.resolve({ runId: claim.envelope.runId, status: claim.status, reason: 'parked' }),
             resolveFinished: () => undefined,
@@ -361,6 +444,9 @@ export class AgentRunManager {
             subAgents: this.subAgents,
             team: claim.envelope.teamRun ? this.team : undefined,
             onEvent: event => this.onEvent(run, event),
+            onCommit: seq => {
+                if (seq > run.committedSeq) run.committedSeq = seq
+            },
             onWarning: this.options.onWarning,
         })
         // Prepare synchronously so the first view already knows checkpoint
@@ -369,6 +455,7 @@ export class AgentRunManager {
         run.status = run.engine.runStatus
         for (const event of replay) channel.push(event)
         this.runs.set(run.runId, run)
+        this.pruneTerminalRuns()
         // A parent restored from its checkpoint owns child runs it may no longer
         // have locally. Adopt them in the background so wait_for_children sees
         // their real terminal state instead of "unknown".
@@ -412,9 +499,13 @@ export class AgentRunManager {
     }
 
     private enqueue(run: ManagedRun, task: () => Promise<AgentRunOutcome>): void {
+        run.settled = false
+        run.pendingTasks += 1
         run.queue = run.queue
             .then(async () => {
-                if (run.closed) return
+                if (run.closed) {
+                    return
+                }
                 const outcome = await task()
                 run.status = outcome.status
                 if (outcome.reason !== 'parked') {
@@ -434,6 +525,10 @@ export class AgentRunManager {
                     isTerminalStatus(run.status) ? undefined : asError(error, 'run stopped unexpectedly')
                 )
                 this.options.onWarning?.('run ' + run.runId + ' stopped', error)
+            })
+            .finally(() => {
+                run.pendingTasks = Math.max(0, run.pendingTasks - 1)
+                if (run.pendingTasks === 0) this.markRunSettled(run)
             })
     }
 
@@ -457,7 +552,15 @@ export class AgentRunManager {
             }
             if (heartbeat.pendingInputCount > 0) {
                 const inputs = await this.options.state.listPendingInputs(run.runId)
-                if (inputs.length > 0) this.enqueue(run, () => run.engine.resume(inputs))
+                if (inputs.length > 0) {
+                    if (run.closed || isTerminalStatus(run.status)) return
+                    // Same rule as sendMessage: deliver to the live engine
+                    // immediately, then wake it. Queueing the record behind the
+                    // current drive would drop it if that drive reached a
+                    // terminal outcome first.
+                    run.engine.offerInputs(inputs)
+                    this.enqueue(run, () => run.engine.resume([]))
+                }
             }
         } catch (error) {
             if (isLeaseLost(error)) {
@@ -484,6 +587,45 @@ export class AgentRunManager {
         run.timer = null
         if (failure) run.channel.fail(failure)
         else run.channel.close()
+    }
+
+    private markRunSettled(run: ManagedRun): void {
+        run.settled = true
+        if (this.runs.get(run.runId) === run
+                && run.closed && isTerminalStatus(run.status)) {
+            // Keep terminal retention in completion order, not creation order.
+            this.runs.delete(run.runId)
+            this.runs.set(run.runId, run)
+        }
+        this.pruneTerminalRuns()
+    }
+
+    /**
+     * Terminal views are kept only for the active UI/tab and child waits. A
+     * long-lived host must not retain every completed run's state, checkpoint
+     * and 4000-event buffer forever. Active runs are never candidates.
+     */
+    private pruneTerminalRuns(): void {
+        if (this.maxRetainedTerminalRuns <= 0) return
+        const protectedIds = new Set<string>()
+        for (const run of this.runs.values()) {
+            if (run.closed) continue
+            for (const delegation of run.engine?.state?.delegations ?? []) {
+                protectedIds.add(delegation.subRunId)
+            }
+        }
+        let terminal = 0
+        for (const run of this.runs.values()) {
+            if (run.settled && run.closed && isTerminalStatus(run.status)) terminal += 1
+        }
+        if (terminal <= this.maxRetainedTerminalRuns) return
+        for (const [runId, run] of this.runs) {
+            if (terminal <= this.maxRetainedTerminalRuns) break
+            if (!run.settled || !run.closed || !isTerminalStatus(run.status)) continue
+            if (protectedIds.has(runId)) continue
+            this.runs.delete(runId)
+            terminal -= 1
+        }
     }
 
     private async syncTerminalStatus(run: ManagedRun): Promise<void> {
@@ -562,10 +704,17 @@ export class AgentRunManager {
             .filter((run): run is ManagedRun => !!run)
         const waitMs = timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_SUBAGENT_WAIT_MS
         if (runs.length > 0) {
-            await Promise.race([
-                Promise.all(runs.map(run => run.finished)),
-                new Promise(resolve => setTimeout(resolve, waitMs)),
-            ])
+            let timer: ReturnType<typeof setTimeout> | undefined
+            try {
+                await Promise.race([
+                    Promise.all(runs.map(run => run.finished)),
+                    new Promise(resolve => {
+                        timer = setTimeout(resolve, waitMs)
+                    }),
+                ])
+            } finally {
+                if (timer) clearTimeout(timer)
+            }
         }
         return Promise.all(subRunIds.map(async id => {
             const run = this.runs.get(id)

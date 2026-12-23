@@ -313,15 +313,18 @@
 2. **DB 乐观锁 CAS**：`version` 列（`MIG/V29__agent_chat_session_version.sql`）。
    - 读行拿 `version` → 计算新状态 → `UPDATE … WHERE version = #{version}`（`mapper/AgentChatSessionMapper.java:89-96`）；
    - 0 行则 `INSERT … ON DUPLICATE KEY UPDATE` no-op 兜底（`:103-110`）；
-   - 仍失败 → 重读重算，最多 `MAX_CAS_ATTEMPTS = 5`（`:74,168-210`），耗尽只打 warn 并返回旧 history。
+   - 仍失败 → 重读重算，最多 `MAX_CAS_ATTEMPTS = 5`；耗尽（以及写库异常）会抛错，让创建 run 的
+     事务回滚，不再用未落库的历史启动运行。
 
 **终态写入的幂等**：`alreadyProjectedTerminal` = `source_run_id == runId && as_of_seq >= run.lastSeq`
 （`:1095-1100`）——cancel 路径与 loop 自身退出都会调 `onRunTerminal`，靠它去重。
 
-**容量约束**：`MAX_MODEL_MESSAGES = 400`；超出时把头部折叠成**一条** `system` 消息
-（`name=__folded_history__`，内容为「N 条较早消息…」+ 最多 2000 字的用户诉求摘要，`FOLD_DIGEST_MAX_CHARS`），
-而不是静默丢弃（`:62-87,473-519`）。单条内容上限：普通 20000、注入上下文 200000、推理 20000、
-用户图片 base64 合计 4000000（`:59-72`）。
+**容量约束**：不再在服务端按 400 条折叠规范日志——折叠摘要会被 `toUi` 跳过，导致旧消息从 UI
+永久消失。完整历史保留，模型窗口由客户端 `context-compaction` 在每次请求时计算且不写回。
+进入 run envelope 的客户端历史视图单独限制为最多 400 条 / 约 2MB UTF-8，更早轮次折叠成诉求
+摘要；envelope 携带 `historyInsertIndex`，finalize 据此把本轮产出插回完整日志。
+单条内容上限仍保留：用户/助手对话 1000000、工具输出 20000、注入上下文 200000、推理 20000、
+用户图片 base64 合计 4000000。
 
 ### 2.4 分组 / 归档
 
@@ -711,8 +714,8 @@ UPDATE agent_run_checkpoint
   所以 `PUT checkpoint` 不能与 `POST events` 并发发出——客户端必须**先等 events 的 200**。
 - 终态收尾顺序（doc §4.6）：`append terminal` → `put checkpoint(seq=terminalSeq)` → `POST /finalize`。
   **`finalize` 不可省**：transcript 投影（`SessionTranscriptProjector.onRunTerminal`）仍留在服务端，
-  否则每个客户端都要实现 400 条折叠、`__folded_history__`、`repairToolPairing` 和
-  `source_run_id/as_of_seq` 幂等——那会把格式兼容负担摊到每个客户端版本。
+  否则每个客户端都要实现 `repairToolPairing` 和 `source_run_id/as_of_seq` 幂等——那会把格式
+  兼容负担摊到每个客户端版本。终态投影失败会抛错删除幂等行，供重试；另有补投影扫描兜底。
 - `state` 里必须剥离 base64 图片（沿用 Java 的 `__agent_vision` 剥离策略，doc §4.6）。
 
 ### 6.5 端点 5：`host=client` 目标的派发与认领
@@ -1108,7 +1111,7 @@ ALTER TABLE `agent_team`
 
 | 表 | 迁移 | 关键列 | 索引/唯一键 |
 |---|---|---|---|
-| `agent_run` | V7 | `run_id, conversation_id, parent_run_id, user_id, tenant_id, model, mode, space_id, page_id, status, finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, completion_tokens, cached_prompt_tokens(V8), create_time, update_time` | `uk_run_id`、`idx_conversation_id`、`idx_parent_run_id`、`idx_user_id`、`idx_status_update` |
+| `agent_run` | V7 | `run_id, conversation_id, parent_run_id, user_id, tenant_id, model, mode, space_id, page_id, status, finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, completion_tokens, cached_prompt_tokens(V8), create_time, update_time, projection_attempts/next_attempt_at/last_error(V59), history_insert_index(V60)` | `uk_run_id`、`idx_conversation_id`、`idx_parent_run_id`、`idx_user_id`、`idx_status_update` |
 | `agent_run_event` | V7 | `run_id, seq, event_type, payload` | `uk_run_seq(run_id,seq)`、`idx_run_id` |
 | `agent_run_checkpoint` | V7 | `run_id, seq, state_json` | `uk_run_id` |
 | `agent_thread` | V7 | `thread_id, user_id, tenant_id, title, summary, active_run_id` | `uk_thread_id`、`idx_user_id` |

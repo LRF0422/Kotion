@@ -16,6 +16,7 @@ import com.knowledge.agent.core.run.AgentRun;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -70,8 +71,15 @@ public class SessionTranscriptProjector {
     };
 
     private static final int SCHEMA_VERSION = 3;
-    private static final int MAX_MODEL_MESSAGES = 400;
     private static final int MAX_CONTENT_CHARS = 20000;
+    /**
+     * User and assistant text is the conversation record. Keep it far above the
+     * tool-output cap so pasted documents / long answers are not permanently
+     * clipped on every reload; the client context compactor still windows them
+     * per request. Tool results stay bounded here because they are operational
+     * output and the dominant source of session size.
+     */
+    private static final int MAX_DIALOGUE_CHARS = 1_000_000;
     /**
      * The engine-injected per-turn context carries every skill fragment plus the
      * whole deferred-tool directory, and it is persisted so the next turn's
@@ -84,20 +92,20 @@ public class SessionTranscriptProjector {
     private static final int MAX_REASONING_CHARS = 20000;
     /** Cap on persisted base64 image data per message (chars). */
     private static final int MAX_IMAGE_PART_CHARS = 4_000_000;
-    /** Bounded compare-and-swap retries before giving up on a transcript write. */
-    private static final int MAX_CAS_ATTEMPTS = 5;
-
     /**
-     * Marker name of the system message that stands in for history that fell out
-     * of the model window. A {@code system} message is skipped by the UI
-     * projection, so a fold never shows up as a user-visible turn.
+     * Transport window for the history frozen into a run envelope. The full
+     * canonical log stays in the session; older turns are folded into a digest
+     * only for the client-facing run view. Bounding the window keeps envelopes,
+     * checkpoints and finalize payloads from growing with the whole session.
      */
+    private static final int MAX_ENVELOPE_MESSAGES = 400;
+    private static final long MAX_ENVELOPE_HISTORY_BYTES = 2_000_000L;
     private static final String FOLDED_HISTORY_NAME = "__folded_history__";
     private static final String FOLDED_HISTORY_PREFIX = "[较早对话已折叠]";
-    /** Budget for the rescued user asks carried inside one fold message. */
     private static final int FOLD_DIGEST_MAX_CHARS = 2000;
-    /** Per-ask truncation inside the digest. */
     private static final int FOLD_INTENT_MAX_CHARS = 120;
+    /** Bounded compare-and-swap retries before giving up on a transcript write. */
+    private static final int MAX_CAS_ATTEMPTS = 5;
 
     /**
      * Durable record that a run ended because the user stopped it (or a newer
@@ -221,14 +229,18 @@ public class SessionTranscriptProjector {
                         appendInput(state, input);
                     } else {
                         ChatMessage newUser = lastUser(input);
-                        if (newUser != null && !isDuplicateLastUser(state.messages, newUser)) {
+                        // Each create is one explicit user turn. A trailing
+                        // same-text message is a legitimate retry (e.g. the
+                        // previous run failed with no output); the run-create
+                        // clientRequestId already dedupes transport retries.
+                        if (newUser != null) {
                             appendContext(state, stableContext, ContextManager.STABLE_CONTEXT_NAME);
                             appendContext(state, toolsContext, ContextManager.STABLE_TOOLS_CONTEXT_NAME);
                             appendContext(state, perTurnContext, ContextManager.INJECTED_CONTEXT_NAME);
                             state.add(forLog(newUser));
                         }
                     }
-                    trim(state, run.getConversationId());
+                    dropLeadingOrphanTools(state);
                     history = state.messages;
                     if (persist(run, existing, state, titleOf(existing, input), run.getLastSeq(), null)) {
                         return history;
@@ -237,11 +249,17 @@ public class SessionTranscriptProjector {
                 } catch (Exception e) {
                     log.warn("Session history prepare failed for {}: {}",
                             run.getConversationId(), e.getMessage());
-                    return history;
+                    // Fail the run-creation transaction instead of starting a
+                    // run whose user turn was never persisted. Continuing here
+                    // lost that turn and also shifted the finalize boundary, so
+                    // the answer could be inserted without its question.
+                    throw new IllegalStateException(
+                            "session history prepare failed for " + run.getConversationId(), e);
                 }
             }
             log.warn("Session history prepare CAS exhausted for {}", run.getConversationId());
-            return history;
+            throw new IllegalStateException(
+                    "session history prepare CAS exhausted for " + run.getConversationId());
         }
     }
 
@@ -394,10 +412,13 @@ public class SessionTranscriptProjector {
                         // canonical index is inputMessageCount - 1. Client
                         // checkpoints have no system message (schemaVersion >= 1),
                         // so their boundary is exactly inputMessageCount.
-                        int boundary = checkpoint.getSchemaVersion() != null
-                                && checkpoint.getSchemaVersion().intValue() > 0
-                                ? checkpoint.getInputMessageCount()
-                                : checkpoint.getInputMessageCount() - 1;
+                        Integer explicitInsertIndex = checkpoint.getHistoryInsertIndex();
+                        int boundary = explicitInsertIndex != null
+                                ? explicitInsertIndex.intValue()
+                                : checkpoint.getSchemaVersion() != null
+                                    && checkpoint.getSchemaVersion().intValue() > 0
+                                    ? checkpoint.getInputMessageCount()
+                                    : checkpoint.getInputMessageCount() - 1;
                         int insertAt = Math.min(Math.max(boundary, 0), state.messages.size());
                         // A stop is a fact the transcript has to keep, or a
                         // reload makes the abandoned turn look like work in
@@ -408,7 +429,7 @@ public class SessionTranscriptProjector {
                         }
                         state.insertAll(insertAt, produced);
                     }
-                    trim(state, run.getConversationId());
+                    dropLeadingOrphanTools(state);
                     // Reduce this run's delegated children from the durable log so
                     // the reloaded panel comes from the DB, not a client cache. A
                     // projection failure must never cost us the transcript itself.
@@ -425,10 +446,16 @@ public class SessionTranscriptProjector {
                     // Another instance wrote first: re-read and recompute.
                 } catch (Exception e) {
                     log.warn("Session projection failed for {}: {}", run.getConversationId(), e.getMessage());
-                    return;
+                    // Propagate: the caller (RunTerminalStore) owns the
+                    // idempotency row. Swallowing here made finalize report
+                    // success and permanently dropped this run's answer.
+                    throw new IllegalStateException(
+                            "session projection failed for " + run.getConversationId(), e);
                 }
             }
             log.warn("Session projection CAS exhausted for {}", run.getConversationId());
+            throw new IllegalStateException(
+                    "session projection CAS exhausted for " + run.getConversationId());
         }
     }
 
@@ -525,7 +552,12 @@ public class SessionTranscriptProjector {
 
     private ChatMessage forLog(ChatMessage message) {
         boolean injected = ContextManager.isInjectedContext(message);
-        int contentLimit = injected ? MAX_INJECTED_CONTEXT_CHARS : MAX_CONTENT_CHARS;
+        String role = role(message);
+        int contentLimit = injected
+                ? MAX_INJECTED_CONTEXT_CHARS
+                : ("user".equals(role) || "assistant".equals(role))
+                    ? MAX_DIALOGUE_CHARS
+                    : MAX_CONTENT_CHARS;
         if (injected && message.getContent() != null
                 && message.getContent().length() > MAX_INJECTED_CONTEXT_CHARS) {
             log.warn("Injected context exceeds {} chars ({}); the deferred-tool directory may be cut",
@@ -620,49 +652,106 @@ public class SessionTranscriptProjector {
         return parts.isEmpty() ? null : parts;
     }
 
-    private void trim(State state, String conversationId) {
-        if (state.messages.size() > MAX_MODEL_MESSAGES) {
-            foldOverflow(state, conversationId);
-        }
+    /**
+     * The model log is retained in full: the client-side context compactor is
+     * the only window, and its result is never written back (see
+     * {@code context-compaction.ts}). Dropping history here used to shrink the
+     * UI projection too, because {@code toUi} skips the system digest that
+     * replaced it — long conversations silently lost old turns.
+     *
+     * <p>The only remaining cleanup is an orphan tool result at the head (it
+     * has no preceding assistant call, so providers reject the request). Such a
+     * message is not renderable as a turn anyway.
+     */
+    private void dropLeadingOrphanTools(State state) {
         while (!state.messages.isEmpty() && "tool".equals(role(state.messages.get(0)))) {
             state.removeFirst();
         }
     }
 
     /**
-     * Replace the messages that fall out of the window with ONE system message
-     * that records them, instead of deleting them silently.
+     * Bounded client-facing view of the canonical log.
      *
-     * <p>The log used to be trimmed by dropping its head: a long conversation lost
-     * its early turns with no trace in the model context and no trace in the
-     * transcript, so the model saw a conversation that appeared to start
-     * mid-task. There is no summarizer on this path — it runs inside the
-     * prepare-history CAS loop, before the run exists — so the fold is
-     * deterministic: the count, plus the user's earlier asks, newest last.
+     * <p>The full log remains the source for the UI. Only the run envelope gets
+     * this window (plus a deterministic digest of the dropped user asks), and
+     * the caller records the full-log length as the insertion point for
+     * finalize. That keeps long conversations from being copied into every
+     * envelope, checkpoint and finalize payload.
      */
-    private void foldOverflow(State state, String conversationId) {
-        int drop = state.messages.size() - MAX_MODEL_MESSAGES + 1;
-        // Never leave the kept head on a tool result whose call was folded away.
-        while (drop < state.messages.size() && "tool".equals(role(state.messages.get(drop)))) {
-            drop++;
+    public List<ChatMessage> envelopeHistory(List<ChatMessage> full) {
+        if (full == null || full.isEmpty()) {
+            return new ArrayList<ChatMessage>();
         }
-        List<ChatMessage> folded = new ArrayList<>(state.messages.subList(0, drop));
-        for (int i = 0; i < drop; i++) {
-            state.removeFirst();
+        int start = full.size();
+        int kept = 0;
+        long bytes = 0L;
+        // Keep at most the newest MAX messages within the byte budget. We may
+        // keep MAX here and drop one later to make room for the digest; the
+        // byte cap applies even when there are fewer than MAX messages.
+        while (start > 0 && kept < MAX_ENVELOPE_MESSAGES) {
+            ChatMessage candidate = full.get(start - 1);
+            long cost = messageBytes(candidate);
+            if (kept > 0 && bytes + cost > MAX_ENVELOPE_HISTORY_BYTES) {
+                break;
+            }
+            bytes += cost;
+            kept++;
+            start--;
         }
-        state.insertAt(0, foldedHistory(folded));
-        log.warn("Session {} model log over {} messages: folded {} into a digest",
-                conversationId, MAX_MODEL_MESSAGES, drop);
+        while (start < full.size() && "tool".equals(role(full.get(start)))) {
+            start++;
+        }
+        if (start == 0) {
+            return new ArrayList<ChatMessage>(full);
+        }
+        // Leave exactly one slot for the digest.
+        if (full.size() - start >= MAX_ENVELOPE_MESSAGES) {
+            start = full.size() - (MAX_ENVELOPE_MESSAGES - 1);
+        }
+        while (start < full.size() && "tool".equals(role(full.get(start)))) {
+            start++;
+        }
+        if (start == 0) {
+            return new ArrayList<ChatMessage>(full);
+        }
+        List<ChatMessage> folded = new ArrayList<ChatMessage>(full.subList(0, start));
+        List<ChatMessage> out = new ArrayList<ChatMessage>(kept + 2);
+        out.add(foldedHistory(folded));
+        out.addAll(full.subList(start, full.size()));
+        return out;
     }
 
-    /** The digest that takes the folded messages' place at the head of the log. */
+    private long messageBytes(ChatMessage message) {
+        if (message == null) {
+            return 0L;
+        }
+        try {
+            return objectMapper.writeValueAsString(message).getBytes(StandardCharsets.UTF_8).length;
+        } catch (Exception e) {
+            long chars = 512L;
+            if (message.getContent() != null) chars += (long) message.getContent().length() * 3L;
+            if (message.getReasoningContent() != null) {
+                chars += (long) message.getReasoningContent().length() * 3L;
+            }
+            if (message.getToolCalls() != null) {
+                for (ChatMessage.ToolCallInfo call : message.getToolCalls()) {
+                    if (call != null && call.getFunction() != null
+                            && call.getFunction().getArguments() != null) {
+                        chars += (long) call.getFunction().getArguments().length() * 3L;
+                    }
+                }
+            }
+            return chars;
+        }
+    }
+
+    /** Digest for the transport view: counts, plus the newest user asks that fit. */
     private ChatMessage foldedHistory(List<ChatMessage> dropped) {
-        List<String> intents = new ArrayList<>();
+        List<String> intents = new ArrayList<String>();
         int userTurns = 0;
         for (ChatMessage message : dropped) {
+            if (message == null) continue;
             if (FOLDED_HISTORY_NAME.equals(message.getName())) {
-                // Carry over the asks an earlier fold already rescued, or the
-                // second fold would erase the first one's digest.
                 intents.addAll(previousIntents(message.getContent()));
                 continue;
             }
@@ -677,10 +766,10 @@ public class SessionTranscriptProjector {
         }
         StringBuilder content = new StringBuilder(FOLDED_HISTORY_PREFIX)
                 .append(' ').append(dropped.size()).append(" 条较早消息（含 ")
-                .append(userTurns).append(" 个用户轮次）已折叠，仅保留诉求要点。");
+                .append(userTurns).append(" 个用户轮次）未带入本次模型上下文，仅保留诉求要点。");
         appendIntents(content, intents);
-        content.append("\n（被折叠的原文不可再引用；需要时请重新读取页面或文件，")
-                .append("任务进展以每轮注入的会话记忆为准。）");
+        content.append("\n（以工作记忆和已确认结论继续；只有确实缺少某个具体事实时才重读来源，")
+                .append("不要重新调研或反复总结。）");
         return ChatMessage.builder()
                 .role("system")
                 .name(FOLDED_HISTORY_NAME)
@@ -688,9 +777,8 @@ public class SessionTranscriptProjector {
                 .build();
     }
 
-    /** Append the newest asks that fit the digest budget. */
     private void appendIntents(StringBuilder content, List<String> intents) {
-        List<String> kept = new ArrayList<>();
+        List<String> kept = new ArrayList<String>();
         int used = 0;
         for (int i = intents.size() - 1; i >= 0; i--) {
             String line = intents.get(i);
@@ -715,9 +803,8 @@ public class SessionTranscriptProjector {
                 ? flat.substring(0, FOLD_INTENT_MAX_CHARS) + "…" : flat;
     }
 
-    /** {@code - } lines of an earlier fold, so a re-fold keeps them. */
     private static List<String> previousIntents(String content) {
-        List<String> lines = new ArrayList<>();
+        List<String> lines = new ArrayList<String>();
         if (content == null) {
             return lines;
         }
@@ -1238,19 +1325,6 @@ public class SessionTranscriptProjector {
             }
         }
         return false;
-    }
-
-    private boolean isDuplicateLastUser(List<ChatMessage> canonical, ChatMessage candidate) {
-        if (candidate.getContent() == null || canonical.isEmpty()) {
-            return false;
-        }
-        ChatMessage last = canonical.get(canonical.size() - 1);
-        // Only a TRAILING user message can be a retry of the same turn. Once the
-        // engine produced output, an identical prompt is a legitimate new turn
-        // and must not be silently dropped.
-        return last != null
-                && "user".equals(role(last))
-                && candidate.getContent().equals(last.getContent());
     }
 
     private Object lockFor(String conversationId) {

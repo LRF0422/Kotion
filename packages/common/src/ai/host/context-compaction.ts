@@ -72,6 +72,7 @@ const PINNED_CONTEXT_NAMES = new Set([
     '__context__',
     '__context_stable__',
     '__context_tools__',
+    '__context_scratchpad__',
 ])
 
 /** User-role messages authored by the engine rather than the human. */
@@ -81,6 +82,7 @@ const ENGINE_USER_NAMES = new Set([
     '__context_stable__',
     '__context_tools__',
     '__context_folded__',
+    '__context_scratchpad__',
 ])
 
 const FOLDED_CONTEXT_NAME = '__context_folded__'
@@ -222,7 +224,8 @@ function buildDigest(
     maxChars: number,
 ): AgentChatMessage | null {
     if (dropped.length === 0) return null
-    const header = `${FOLDED_CONTEXT_PREFIX} ${dropped.length} 条较早消息已压缩为要点（原文已移除，需要细节时请重新读取页面或文件）：`
+    const header = `${FOLDED_CONTEXT_PREFIX} ${dropped.length} 条较早消息已压缩为要点（原文已移除）。` +
+        '先依据工作记忆和已经确认的结论继续；只有确实缺少某个具体事实时才重读一次对应来源，不要重新调研或反复总结：'
     const lines: string[] = []
     let used = header.length
     // Newest lines win when the digest has to be clipped.
@@ -239,7 +242,8 @@ function buildDigest(
         name: FOLDED_CONTEXT_NAME,
         content: lines.length > 0
             ? header + '\n' + lines.join('\n')
-            : `${FOLDED_CONTEXT_PREFIX} ${dropped.length} 条较早消息已压缩（原文已移除，需要时请重新读取页面或文件）。`,
+            : `${FOLDED_CONTEXT_PREFIX} ${dropped.length} 条较早消息已压缩（原文已移除）。` +
+                '请依据工作记忆和已经确认的结论继续，不要重新调研或反复总结。',
     }
 }
 

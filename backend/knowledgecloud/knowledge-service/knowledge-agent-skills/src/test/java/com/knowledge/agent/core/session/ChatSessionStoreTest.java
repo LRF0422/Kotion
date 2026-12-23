@@ -84,6 +84,13 @@ class ChatSessionStoreTest {
     }
 
     @Test
+    void listPagesPastTheFirstIndexWindow() {
+        when(mapper.selectOwnedIndexPage(1L, 2L, 200, 200)).thenReturn(Collections.emptyList());
+        assertTrue(store.list(1L, 2L, 10_000, 200).isEmpty());
+        verify(mapper).selectOwnedIndexPage(1L, 2L, 200, 200);
+    }
+
+    @Test
     void deleteIsOwnerScopedAndBlankSafe() {
         when(mapper.deleteOwned(1L, 2L, "s-1")).thenReturn(1);
         assertTrue(store.delete(1L, 2L, "s-1"));

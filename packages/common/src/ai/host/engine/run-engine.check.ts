@@ -23,6 +23,7 @@ import { AGENT_HOST_MAX_BATCH_BYTES } from '../protocol'
 import { AgentRunEngine } from './run-engine'
 import { InMemoryAgentState } from './in-memory-state'
 import { ScriptedLlm } from './scripted-llm'
+import { createRunState } from './state'
 import { AGENT_SYSTEM_PROMPT_BASE, buildAgentPrompt, buildAgentSystemPrompt } from '../prompt'
 import { withNativeTools, withTeamTools } from './native-tools'
 import { AgentEventChannel } from './event-channel'
@@ -112,6 +113,17 @@ function todoScript(items: Array<{ id?: string; title: string; status: string }>
         {
             type: 'tool_call.delta', index: 0, id: 'call-todos', name: 'update_todos',
             argumentsDelta: JSON.stringify({ items }),
+        },
+        { type: 'finish', reason: 'tool_calls' },
+    ]
+}
+
+function readScript(callId: string, pageId = 'p1'): LlmStreamEvent[] {
+    return [
+        { type: 'start', requestId: 'req-' + callId, model: 'test-model' },
+        {
+            type: 'tool_call.delta', index: 0, id: callId, name: 'readPage',
+            argumentsDelta: JSON.stringify({ pageId }),
         },
         { type: 'finish', reason: 'tool_calls' },
     ]
@@ -237,6 +249,92 @@ console.log('\ntool call: park then resume')
         JSON.stringify(llm.requests[1]).includes('已观测事实') &&
         JSON.stringify(llm.requests[1]).includes('run-1:call-1') &&
         !engine.state!.messages.some(message => (message.content ?? '').includes('已观测事实')))
+}
+
+// ============================================================================
+console.log('\nduplicate-read guard: same bytes twice is a loop')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([readScript('call-1'), readScript('call-2'), textScript('done')])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    let input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { title: 'P1' } }],
+    }, 'result-1')
+    await engine.resume([input])
+    input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-2', ok: true, result: { title: 'P1' } }],
+    }, 'result-2')
+    const outcome = await engine.resume([input])
+    const secondReadRequest = JSON.stringify(llm.requests[1])
+    const thirdRequest = JSON.stringify(llm.requests[2])
+
+    check('a single read is not flagged as a loop',
+        !secondReadRequest.includes('重复调用提醒'))
+    check('the second identical read gets a loop reminder in the request tail',
+        thirdRequest.includes('重复调用提醒') && thirdRequest.includes('readPage') &&
+        thirdRequest.includes('相同参数'))
+    check('the loop reminder never enters the durable transcript',
+        !engine.state!.messages.some(message => (message.content ?? '').includes('重复调用提醒')))
+    check('the reminder is bounded and keyed to the signature',
+        engine.state!.loopNudges === 1 && engine.state!.loopNudgedKeys.length === 1)
+    check('the run still completes after the reminder', outcome.status === 'COMPLETED', outcome)
+}
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([readScript('call-1'), readScript('call-2'), textScript('done')])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    let input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { title: 'P1' } }],
+    }, 'result-1')
+    await engine.resume([input])
+    input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-2', ok: true, result: { title: 'P2' } }],
+    }, 'result-2')
+    const outcome = await engine.resume([input])
+
+    check('a re-read whose content changed is not treated as a loop',
+        !JSON.stringify(llm.requests[2]).includes('重复调用提醒') &&
+        engine.state!.loopNudges === 0, outcome)
+}
+
+// A new run must not count identical reads from older turns in the envelope as
+// a loop in the current run. Otherwise every long conversation starts with a
+// spurious "you already called this" nudge and spends its nudge budget.
+{
+    const oldMessages: any[] = [
+        { role: 'user', content: 'old turn' },
+        {
+            role: 'assistant', content: '',
+            tool_calls: [{ id: 'old-1', type: 'function',
+                function: { name: 'readPage', arguments: '{"pageId":"p1"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'old-1', content: '{"title":"P1"}' },
+        {
+            role: 'assistant', content: '',
+            tool_calls: [{ id: 'old-2', type: 'function',
+                function: { name: 'readPage', arguments: '{"pageId":"p1"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'old-2', content: '{"title":"P1"}' },
+        { role: 'user', content: 'new turn' },
+    ]
+    const state = new InMemoryAgentState({ envelope: envelope({ messages: oldMessages }) })
+    const llm = new ScriptedLlm([textScript('fresh answer')])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+
+    check('history from earlier turns does not trigger the duplicate-read guard',
+        outcome.status === 'COMPLETED' && engine.state!.loopNudges === 0
+        && !JSON.stringify(llm.requests[0]).includes('重复调用提醒'),
+        { outcome, nudges: engine.state!.loopNudges })
 }
 
 // ============================================================================
@@ -794,6 +892,34 @@ console.log('\nstep budget is not enforced')
 }
 
 // ============================================================================
+console.log('\nsafety step ceiling')
+// ============================================================================
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope({ safetyMaxSteps: 1 }) })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            { type: 'tool_call.delta', index: 0, id: 'call-1', name: 'readPage', argumentsDelta: '{}' },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('should not be requested'),
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const input = await state.appendInput('run-1', {
+        kind: 'tool_results',
+        results: [{ callId: 'call-1', ok: true, result: { ok: true } }],
+    }, 'result-1')
+    const outcome = await engine.resume([input])
+    const failure = eventsOf(state).find(event => event.type === 'run.failed') as any
+
+    check('the absolute safety ceiling stops a looping run', outcome.status === 'FAILED', outcome)
+    check('the failure names the safety limit instead of a generic loop error',
+        failure?.code === 'run_step_limit' && /安全上限/.test(failure?.error ?? ''), failure)
+}
+
+// ============================================================================
 console.log('\ncheckpoint validity')
 // ============================================================================
 
@@ -812,6 +938,65 @@ console.log('\ncheckpoint validity')
         await state.heartbeat('run-1', { runId: 'run-1', hostId: 'other', fencingToken: 1 })
             .then(() => false)
             .catch(() => true))
+}
+
+// ============================================================================
+console.log('\noversized checkpoint: degrade only the durable copy')
+// ============================================================================
+
+{
+    const probe = new AgentRunEngine({
+        state: new InMemoryAgentState(),
+        llm: new ScriptedLlm([]),
+        prompts: () => [],
+    })
+    const state = createRunState(envelope(), 10)
+    state.scratchpad = 'keep me'
+    state.messages = [
+        {
+            role: 'user',
+            content: 'x'.repeat(5_000),
+            contentParts: [{ type: 'text', text: 'keep me' }],
+        },
+        {
+            role: 'assistant',
+            content: 'y'.repeat(5_000),
+            tool_calls: [{
+                id: 'call-1',
+                type: 'function',
+                function: { name: 'read', arguments: JSON.stringify({ blob: 'z'.repeat(2_000) }) },
+            }],
+        },
+    ]
+    const compacted = (probe as any).compactStateForCheckpoint(state, 500)
+
+    check('checkpoint compaction leaves the live transcript and working memory untouched',
+        state.messages[0].content === 'x'.repeat(5_000) &&
+        state.messages[0].contentParts?.length === 1 &&
+        state.messages[1].content === 'y'.repeat(5_000) &&
+        state.scratchpad === 'keep me')
+    check('the checkpoint copy drops images and truncates long bodies',
+        compacted.scratchpad === 'keep me' &&
+        compacted.messages[0].contentParts === undefined &&
+        compacted.messages[0].content.endsWith('…[已截断以保存检查点]') &&
+        compacted.messages[1].tool_calls[0].function.arguments.length < 2_000 &&
+        !!JSON.parse(compacted.messages[1].tool_calls[0].function.arguments))
+}
+
+{
+    const probe = new AgentRunEngine({
+        state: new InMemoryAgentState(),
+        llm: new ScriptedLlm([]),
+        prompts: () => [],
+    })
+    const state = createRunState(envelope(), 10)
+    state.messages = [{ role: 'user', content: '中'.repeat(1_500) }]
+    const compacted = (probe as any).compactStateForCheckpoint(state, 4_000)
+
+    check('the checkpoint budget is measured in UTF-8 bytes, not JS characters',
+        state.messages[0].content === '中'.repeat(1_500) &&
+        compacted.messages[0].content !== state.messages[0].content &&
+        compacted.messages[0].content.endsWith('…[已截断以保存检查点]'))
 }
 
 // ============================================================================
@@ -900,6 +1085,37 @@ console.log('\nnative run-state tools')
     await start(state, engine)
     check('the scratchpad is writable and persisted in state',
         engine.state!.scratchpad === 'note-1')
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-1', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'call-pad', name: 'update_scratchpad',
+                argumentsDelta: JSON.stringify({
+                    mode: 'replace',
+                    content: '契约：readFile → { path, text }',
+                }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    await start(state, engine)
+    const injected = llm.requests[1].messages.find(
+        message => message.name === '__context_scratchpad__'
+    )
+    check('working memory is injected into the next request as its own context block',
+        !!injected && (injected.content ?? '').includes('契约：readFile'))
+    check('working memory is rebuilt from state, not persisted into the transcript',
+        !engine.state!.messages.some(message => message.name === '__context_scratchpad__'))
+    check('the injected block tells the model not to re-derive after compaction',
+        !!injected && (injected.content ?? '').includes('不要因为对话被压缩就重新调研'))
 }
 
 {
@@ -1256,6 +1472,41 @@ console.log('\nevent journal chunking')
         { batches: batches.length, bytes: JSON.stringify(sent).length })
 }
 
+// A 1M-character user turn has no `result` to degrade; it must still not kill
+// the run at the event batch cap.
+{
+    const batches: any[] = []
+    const fakeState = {
+        appendEvents: async (_runId: string, request: any) => {
+            batches.push(request.events)
+            return {
+                firstSeq: request.baseSeq + 1,
+                lastSeq: request.baseSeq + request.events.length,
+                accepted: request.events.length,
+            }
+        },
+    } as any
+    const journal = new AgentEventJournal({
+        runId: 'run-big-user',
+        fence: { runId: 'run-big-user', hostId: 'host-a', fencingToken: 1 },
+        state: fakeState,
+        startSeq: 0,
+        newId: () => 'big-user-1',
+    })
+    journal.append({
+        type: 'user.message',
+        content: 'x'.repeat(AGENT_HOST_MAX_BATCH_BYTES * 2),
+    })
+    await journal.flush()
+    const sent = batches[0]?.[0]
+    check('an oversized event without a result payload is degraded too',
+        batches.length === 1 && sent?.type === 'user.message'
+        && (sent?.content?.length ?? Infinity) <= 100_000
+        && JSON.stringify(sent).length <= AGENT_HOST_MAX_BATCH_BYTES,
+        { batches: batches.length, length: sent?.content?.length,
+          bytes: JSON.stringify(sent).length })
+}
+
 // A transient transport failure must replay the SAME batch id: creating a new
 // one would append the events twice when the first request actually landed.
 {
@@ -1353,6 +1604,8 @@ console.log('\nprompt assembly')
         delegations: [],
         truncationContinues: 0,
         todoNudges: 0,
+        loopNudges: 0,
+        loopNudgedKeys: [],
         appliedInputIds: [],
         observations: [],
         groundingRepairs: 0,

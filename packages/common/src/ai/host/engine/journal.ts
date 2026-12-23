@@ -33,6 +33,8 @@ export interface AgentEventJournalOptions {
     newId: () => string
     /** Called synchronously with every local event, before it is durable. */
     onEvent?: (event: AgentEvent) => void
+    /** Called after a batch is durably committed; `seq` is the server cursor. */
+    onCommit?: (seq: number) => void
 }
 
 export class AgentEventJournal {
@@ -129,6 +131,7 @@ export class AgentEventJournal {
                     // the request was in flight stays queued for the next chunk.
                     this.queue.splice(0, events.length)
                     this.committed = result.lastSeq
+                    this.options.onCommit?.(this.committed)
                     break
                 } catch (error) {
                     // A lost connection is not a lost batch: `batchId` is the
@@ -148,6 +151,7 @@ export class AgentEventJournal {
                         // Accept it instead of renumbering (which would duplicate).
                         this.queue.splice(0, events.length)
                         this.committed = error.lastSeq
+                        this.options.onCommit?.(this.committed)
                         break
                     }
                     // Lease lost / terminal / real conflict: keep the queue so a
@@ -181,11 +185,31 @@ function utf8Length(text: string): number {
 
 
 /**
- * Shrink one event until it fits the batch cap. Only tool results/excerpts are
- * candidates: text deltas are tiny and control events are load-bearing.
+ * Shrink one event until it fits the batch cap. Tool results/excerpts are the
+ * usual culprit, but a huge user message, plan or tool argument must not 400
+ * the whole run either; those are bounded too, with a final generic compaction
+ * as a safety net. The engine state still holds the full value — this copy is
+ * only the durable event log.
  */
 function fitOversizedEvent(event: AgentEventDraft, maxBytes: number): AgentEventDraft | null {
     const candidate: any = { ...event }
+    const fieldLimit = 100_000
+    const truncation = '…[truncated]'
+    if (typeof candidate.content === 'string' && candidate.content.length > fieldLimit) {
+        candidate.content = candidate.content.slice(0, fieldLimit - truncation.length) + truncation
+    }
+    if (typeof candidate.plan === 'string' && candidate.plan.length > fieldLimit) {
+        candidate.plan = candidate.plan.slice(0, fieldLimit - truncation.length) + truncation
+    }
+    if (typeof candidate.args === 'string' && candidate.args.length > fieldLimit) {
+        // Keep args parseable for the UI; the original call arguments remain in
+        // the model/tool result state.
+        candidate.args = JSON.stringify({
+            truncated: true,
+            reason: 'event payload exceeded the host batch limit',
+            originalLength: candidate.args.length,
+        })
+    }
     if ('result' in candidate) candidate.result = compactValue(candidate.result, 0)
     if (typeof candidate.error === 'string' && candidate.error.length > 4_000) {
         candidate.error = candidate.error.slice(0, 4_000) + '…[truncated]'
@@ -206,6 +230,14 @@ function fitOversizedEvent(event: AgentEventDraft, maxBytes: number): AgentEvent
         if (utf8Length(JSON.stringify(candidate)) <= maxBytes) {
             return candidate as AgentEventDraft
         }
+    }
+    // Other events can carry large arrays/objects (e.g. a huge todo list).
+    // Preserve the envelope fields (type/seq/ids) but cap the rest. This is
+    // only the durable UI log; the in-memory state used by the next step is
+    // untouched.
+    const compacted = compactValue(candidate, 0) as AgentEventDraft
+    if (utf8Length(JSON.stringify(compacted)) <= maxBytes) {
+        return compacted
     }
     return null
 }

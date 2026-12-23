@@ -8,6 +8,7 @@ import com.knowledge.agent.core.entity.AgentRunEventBatchEntity;
 import com.knowledge.agent.core.entity.AgentRunEventEntity;
 import com.knowledge.agent.core.event.RunEvents;
 import com.knowledge.agent.core.mapper.AgentRunEventBatchMapper;
+import com.knowledge.agent.core.mapper.AgentRunEventMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -74,6 +75,7 @@ public class HostRunEventStore {
 
     private final RunEventAppendTx appendTx;
     private final AgentRunEventBatchMapper batchMapper;
+    private final AgentRunEventMapper eventMapper;
     private final AgentRunMapper runMapper;
     private final HostLeaseStore leaseStore;
     private final AgentCoreProperties properties;
@@ -81,12 +83,14 @@ public class HostRunEventStore {
 
     public HostRunEventStore(RunEventAppendTx appendTx,
                              AgentRunEventBatchMapper batchMapper,
+                             AgentRunEventMapper eventMapper,
                              AgentRunMapper runMapper,
                              HostLeaseStore leaseStore,
                              AgentCoreProperties properties,
                              ObjectMapper objectMapper) {
         this.appendTx = appendTx;
         this.batchMapper = batchMapper;
+        this.eventMapper = eventMapper;
         this.runMapper = runMapper;
         this.leaseStore = leaseStore;
         this.properties = properties != null ? properties : new AgentCoreProperties();
@@ -226,6 +230,44 @@ public class HostRunEventStore {
     }
 
     // ==================== internals ====================
+
+    /** Read a page of durable events for reattach/replay (client protocol read route). */
+    public List<Map<String, Object>> readEvents(String runId, long afterSeq, int limit) {
+        int bounded = Math.max(1, Math.min(limit, 1000));
+        List<AgentRunEventEntity> rows = eventMapper.selectAfterSeq(runId,
+                Math.max(0L, afterSeq), bounded);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> events = new ArrayList<Map<String, Object>>(rows.size());
+        for (AgentRunEventEntity row : rows) {
+            if (row == null) {
+                continue;
+            }
+            Map<String, Object> event = new LinkedHashMap<String, Object>();
+            if (row.getPayload() != null && !row.getPayload().trim().isEmpty()) {
+                try {
+                    Object parsed = objectMapper.readValue(row.getPayload(), Object.class);
+                    if (parsed instanceof Map) {
+                        for (Map.Entry<?, ?> entry : ((Map<?, ?>) parsed).entrySet()) {
+                            if (entry.getKey() != null) {
+                                event.put(String.valueOf(entry.getKey()), entry.getValue());
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    // A malformed row must not hide the rest of the replay; keep
+                    // the type/seq header so the client can see the gap explicitly.
+                    log.warn("Run {} event seq {} payload unreadable: {}",
+                            runId, row.getSeq(), e.getMessage());
+                }
+            }
+            event.put("type", row.getEventType());
+            event.put("seq", row.getSeq());
+            events.add(event);
+        }
+        return events;
+    }
 
     private AppendOutcome replayOf(String runId, String batchId) {
         AgentRunEventBatchEntity batch = batchMapper.selectByBatch(runId, batchId);

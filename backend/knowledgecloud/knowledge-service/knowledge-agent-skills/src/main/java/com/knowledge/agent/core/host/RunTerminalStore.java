@@ -18,6 +18,8 @@ import com.knowledge.agent.core.supervisor.ThreadStore;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Terminal hand-off: {@code append terminal} → {@code put checkpoint} →
@@ -72,6 +74,7 @@ public class RunTerminalStore {
      * every later caller (a retry, another device) gets
      * {@code finalized=true, projected=false, reason=already_finalized}.
      */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FinalizeOutcome finalizeRun(AgentRunEntity run, Long baseSeq) {
         return finalizeRun(run, baseSeq, null);
     }
@@ -81,6 +84,7 @@ public class RunTerminalStore {
      * over the stored checkpoint: the answer must project even if the last
      * checkpoint write was refused.
      */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FinalizeOutcome finalizeRun(AgentRunEntity run, Long baseSeq, Checkpoint projection) {
         if (!properties.getHost().isEnabled()) {
             throw new HostException(HostException.HOST_DISABLED, 503,
@@ -168,10 +172,13 @@ public class RunTerminalStore {
             try {
                 checkpoint = checkpointStore.load(fresh.getRunId());
             } catch (Exception e) {
-            log.warn("Finalize: checkpoint read failed for {}: {}", fresh.getRunId(), e.toString());
-            outcome.setProjected(false);
-                outcome.setReason("checkpoint_unreadable");
-                return;
+                log.warn("Finalize: checkpoint read failed for {}: {}", fresh.getRunId(), e.toString());
+                // Reading the checkpoint is required to project, and a read
+                // failure is usually transient. Fail so the terminal row is
+                // removed and this run can be retried by the finalize client or
+                // the repair sweep instead of silently losing the answer.
+                throw new HostException(HostException.PROJECTION_FAILED, 500,
+                        "checkpoint unreadable for " + fresh.getRunId());
             }
         }
         if (checkpoint == null || checkpoint.getMessages() == null
@@ -180,14 +187,31 @@ public class RunTerminalStore {
             outcome.setReason("no_java_checkpoint");
             return;
         }
+        EnvelopeMeta meta = null;
+        Integer insertIndex = fresh.getHistoryInsertIndex();
+        if (insertIndex == null) {
+            // Old runs (pre-V60) only carried the index in the envelope.
+            meta = envelopeMeta(fresh.getRunId());
+            insertIndex = meta.historyInsertIndex;
+        }
+        if (insertIndex != null) {
+            if (insertIndex.intValue() < 0) {
+                throw new HostException(HostException.PROJECTION_FAILED, 500,
+                        "invalid history insert index for " + fresh.getRunId());
+            }
+            checkpoint.setHistoryInsertIndex(insertIndex);
+        }
         if (checkpoint.getInputMessageCount() <= 0) {
+            if (meta == null) {
+                meta = envelopeMeta(fresh.getRunId());
+            }
             // A client that predates the projection contract (or one that sent only
             // the produced turns) omits the boundary. The envelope is frozen at
             // creation and contains exactly the history prefix the run started
             // with, so its message count is the boundary — never guess from the
             // produced turns. Without an envelope we refuse to write rather than
             // duplicate the whole conversation into the transcript.
-            int prefix = envelopeInputMessageCount(fresh.getRunId());
+            int prefix = meta.messageCount;
             if (prefix <= 0 || checkpoint.getMessages().size() < prefix) {
                 // 0 would mean "every message in the snapshot belongs to this run",
                 // including the history prefix — the one case that corrupts a session.
@@ -213,22 +237,54 @@ public class RunTerminalStore {
     }
 
     /**
-     * Message count of the history prefix frozen into {@code agent_run_envelope}.
-     * Returns -1 when the envelope is absent or malformed; callers must treat
-     * that as "boundary unknown" rather than as zero.
+     * What the frozen envelope says about this run's history view. A bounded
+     * window changes the message count, so the full-log insertion point is
+     * carried separately as {@code historyInsertIndex}. Missing values are
+     * {@code null}/-1 so callers can treat them as "unknown".
      */
-    private int envelopeInputMessageCount(String runId) {
-        AgentRunEnvelopeEntity envelope = envelopeMapper.selectByRunId(runId);
+    private EnvelopeMeta envelopeMeta(String runId) {
+        AgentRunEnvelopeEntity envelope;
+        try {
+            envelope = envelopeMapper.selectByRunId(runId);
+        } catch (Exception e) {
+            log.warn("Finalize: envelope read failed for {}: {}", runId, e.toString());
+            throw new HostException(HostException.PROJECTION_FAILED, 500,
+                    "envelope unreadable for " + runId);
+        }
         if (envelope == null || envelope.getEnvelopeJson() == null
                 || envelope.getEnvelopeJson().isEmpty()) {
-            return -1;
+            return new EnvelopeMeta(-1, null);
         }
         try {
-            JsonNode messages = objectMapper.readTree(envelope.getEnvelopeJson()).path("messages");
-            return messages.isArray() ? messages.size() : -1;
+            JsonNode root = objectMapper.readTree(envelope.getEnvelopeJson());
+            JsonNode messages = root.path("messages");
+            int messageCount = messages.isArray() ? messages.size() : -1;
+            Integer insertIndex = null;
+            JsonNode index = root.path("historyInsertIndex");
+            if (index.isNumber()) {
+                insertIndex = Integer.valueOf(index.intValue());
+            } else if (index.isTextual()) {
+                try {
+                    insertIndex = Integer.valueOf(index.asText().trim());
+                } catch (NumberFormatException ignored) {
+                    // treat a malformed index as absent; fall back to the old boundary
+                }
+            }
+            return new EnvelopeMeta(messageCount, insertIndex);
         } catch (Exception e) {
             log.warn("Finalize: envelope unreadable for {}: {}", runId, e.toString());
-            return -1;
+            throw new HostException(HostException.PROJECTION_FAILED, 500,
+                    "envelope unreadable for " + runId);
+        }
+    }
+
+    private static final class EnvelopeMeta {
+        private final int messageCount;
+        private final Integer historyInsertIndex;
+
+        private EnvelopeMeta(int messageCount, Integer historyInsertIndex) {
+            this.messageCount = messageCount;
+            this.historyInsertIndex = historyInsertIndex;
         }
     }
 

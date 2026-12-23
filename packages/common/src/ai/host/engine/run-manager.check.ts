@@ -136,6 +136,214 @@ async function main(): Promise<void> {
     }
 
     // ========================================================================
+    console.log('\nterminal run retention is bounded')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const llm = new ScriptedLlm([
+            textScript('first'), textScript('second'), textScript('third'),
+        ])
+        const manager = new AgentRunManager({
+            state,
+            llm,
+            prompts: context => context.state.messages,
+            hostId: 'host-a',
+            deviceId: 'tab-1',
+            enableHeartbeatTimer: false,
+            maxRetainedTerminalRuns: 2,
+        })
+        const ids: string[] = []
+        for (let index = 0; index < 3; index++) {
+            const view = await manager.createRun({
+                conversationId: 'conv-retain',
+                messages: [{ role: 'user', content: 'turn-' + index }],
+                tools: [],
+            })
+            ids.push(view.runId)
+            await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        }
+        const retained = manager.activeRuns()
+        check('old terminal runs are evicted once the cap is exceeded',
+            retained.length === 2 && !retained.includes(ids[0]),
+            { retained, ids })
+    }
+
+    // ========================================================================
+    console.log('\nevent replay bridges a trimmed local buffer')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const llm = new ScriptedLlm([textScript('replayed answer')])
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const managed = (manager as any).runs.get(view.runId)
+        const channel = managed.channel
+        const before = channel.buffer as AgentEvent[]
+        // Simulate the bounded channel having evicted its oldest events.
+        channel.buffer = before.slice(2)
+        const replayed: AgentEvent[] = []
+        for await (const event of manager.streamEvents(view.runId, 0)) {
+            replayed.push(event)
+        }
+        const expected = state.runs.get(view.runId)!.events.map(event => event.seq)
+        check('a late subscriber gets a contiguous replay across the trimmed buffer',
+            JSON.stringify(replayed.map(event => event.seq)) === JSON.stringify(expected),
+            { replayed: replayed.map(event => event.seq), expected })
+        check('the durable prefix is read instead of silently skipping it',
+            replayed[0]?.seq === 1 && replayed.length === expected.length)
+    }
+
+    // ========================================================================
+    console.log('\nan empty local buffer still has a durable tail to replay')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const llm = new ScriptedLlm([textScript('empty-buffer answer')])
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const managed = (manager as any).runs.get(view.runId)
+        managed.channel.buffer = []
+        const replayed: AgentEvent[] = []
+        for await (const event of manager.streamEvents(view.runId, 0)) {
+            replayed.push(event)
+        }
+        const expected = state.runs.get(view.runId)!.events.map(event => event.seq)
+        check('a reattached run with no local events still replays the committed log',
+            JSON.stringify(replayed.map(event => event.seq)) === JSON.stringify(expected),
+            { replayed: replayed.map(event => event.seq), expected,
+              committed: managed.committedSeq })
+    }
+
+    // ========================================================================
+    console.log('\nmid-run steer at the final answer boundary')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        let release!: () => void
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        const llm = new GatedLlm([textScript('first answer'), textScript('after steer')], gate)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await llm.entered
+        const accepted = await manager.sendMessage(view.runId, { content: 'steer turn' })
+        release()
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const projection = state.runs.get(view.runId)!.finalProjection
+        const messages = projection?.messages ?? []
+
+        check('a steer accepted during the final text is acknowledged', accepted)
+        check('the accepted steer reaches the transcript before the run closes',
+            messages.some(message => message.role === 'user' && message.content === 'steer turn'),
+            messages)
+        check('the model gets a turn for the steer after the first answer',
+            messages.some(message => message.role === 'assistant' && message.content === 'first answer') &&
+            messages.some(message => message.role === 'assistant' && message.content === 'after steer'),
+            messages)
+    }
+
+    {
+        const state = new InMemoryAgentState()
+        let release!: () => void
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        const llm = new GatedLlm([textScript('first answer'), textScript('after two steers')], gate)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await llm.entered
+        const first = await manager.sendMessage(view.runId, { content: 'same text' })
+        const second = await manager.sendMessage(view.runId, { content: 'same text' })
+        release()
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const projection = state.runs.get(view.runId)!.finalProjection
+        const sameTurns = (projection?.messages ?? [])
+            .filter(message => message.role === 'user' && message.content === 'same text').length
+
+        check('two identical messages in one run stay two durable inputs',
+            first && second &&
+            state.runs.get(view.runId)!.inputs
+                .filter(record => record.input.kind === 'user_message').length === 2)
+        check('both identical turns reach the transcript', sameTurns === 2, sameTurns)
+    }
+
+    {
+        const state = new InMemoryAgentState()
+        let release!: () => void
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        const llm = new GatedLlm([textScript('first answer'), textScript('after image')], gate)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await llm.entered
+        const accepted = await manager.sendMessage(view.runId, {
+            content: '',
+            contentParts: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }],
+        })
+        release()
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const projection = state.runs.get(view.runId)!.finalProjection
+
+        check('an image-only steer is accepted and reaches the transcript',
+            accepted && (projection?.messages ?? []).some(message =>
+                message.role === 'user' && (message.contentParts?.length ?? 0) > 0),
+            projection?.messages)
+    }
+
+    {
+        const state = new InMemoryAgentState()
+        let release!: () => void
+        const gate = new Promise<void>(resolve => {
+            release = resolve
+        })
+        const llm = new GatedLlm([textScript('first answer'), textScript('after remote input')], gate)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await llm.entered
+        await state.appendInput(view.runId, {
+            kind: 'user_message',
+            content: 'from another device',
+        }, 'remote-input-1')
+        await manager.heartbeatAll()
+        release()
+        await waitFor(() => manager.getView(view.runId)?.status === 'COMPLETED')
+        const projection = state.runs.get(view.runId)!.finalProjection
+
+        check('an input picked up by heartbeat reaches the terminal transcript',
+            (projection?.messages ?? []).some(message =>
+                message.role === 'user' && message.content === 'from another device'),
+            projection?.messages)
+    }
+
+    // ========================================================================
     console.log('\ntool call → resume')
     // ========================================================================
     {

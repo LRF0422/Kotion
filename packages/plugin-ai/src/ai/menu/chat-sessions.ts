@@ -55,14 +55,18 @@ export function takeSessionPrompt(sessionId: string): string | null {
 // ─── Limits ────────────────────────────────────────────────────────
 /** Cap applied only when seeding the pre-migration import copy. */
 export const MAX_MESSAGES_PER_SESSION = 100
-/** Cap on ACTIVE conversations kept in the boot cache. */
-export const MAX_SESSIONS = 50
+/**
+ * Cap on ACTIVE conversations kept in the boot cache. The remote index is now
+ * paginated, so this only bounds the synchronous boot snapshot; it must not
+ * become the visible-history ceiling of a long-lived account.
+ */
+export const MAX_SESSIONS = 200
 /**
  * Cap on ARCHIVED conversations kept in the boot cache. Archived rows are out
  * of the way but must survive an offline reload (and a restore), so they get
  * their own budget instead of competing with the active list.
  */
-export const MAX_ARCHIVED_SESSIONS = 100
+export const MAX_ARCHIVED_SESSIONS = 200
 /**
  * Ceiling on OPEN tabs. Every open tab keeps its own live agent run, so this is
  * also a ceiling on concurrent streams the panel will drive. Kept at the

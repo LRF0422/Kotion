@@ -26,6 +26,11 @@ export class AgentEventChannel {
         return this.closed
     }
 
+    /** Lowest seq still buffered, or null when there is nothing to replay. */
+    get oldestSeq(): number | null {
+        return this.buffer.length > 0 ? this.buffer[0].seq : null
+    }
+
     push(event: AgentEvent): void {
         this.buffer.push(event)
         if (this.buffer.length > this.maxBuffered) {

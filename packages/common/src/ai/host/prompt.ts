@@ -42,7 +42,8 @@ const TODO_RULE =
     '每开始一项标 in_progress，每完成一项立刻改成 completed 并重发整份清单。' +
     '清单里还有未完成项就不要结束回合：能继续就继续；确实做不下去（缺工具/缺权限/' +
     '必须等用户操作）就说明卡在哪、需要用户做什么，而不是沉默停下。' +
-    '长任务的细节笔记用工作记忆（scratchpad），清单只放对用户有意义的任务。'
+    '长任务的细节笔记用工作记忆（scratchpad）：它每轮会自动附在上下文里，用 update_scratchpad(mode=replace) ' +
+    '收敛更新，不要反复写同样的总结；清单只放对用户有意义的任务。'
 
 const FINISH_RULES = [
     '5. 不要用“我先…/接下来…”这类只描述计划的句子结束回复：要么立刻调用工具把事情做完，' +
@@ -79,7 +80,7 @@ export function buildAgentSystemPrompt(toolNames: Iterable<string>): string {
         lines.push('- 长期记忆：remember / recall_memory / forget_memory')
     }
     if (has('get_scratchpad') || has('update_scratchpad')) {
-        lines.push('- 工作记忆：get_scratchpad / update_scratchpad')
+        lines.push('- 工作记忆：每轮自动附在上下文里；用 update_scratchpad 更新（get_scratchpad 一般不需要）')
     }
     if (has('update_todos')) {
         lines.push('- 任务清单：update_todos（把计划写成清单，逐项更新状态，用户可见）')

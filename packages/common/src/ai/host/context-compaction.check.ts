@@ -130,6 +130,9 @@ check('the system prefix is never dropped',
 check('the compacted request fits the message budget',
     estimateAgentMessagesTokens(compacted) <= Math.floor(8_000 * 0.75))
 check('the input array is not mutated', fullHistory.length === 43)
+const foldedDigest = compacted.find(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+check('the folded header points at working memory instead of demanding a re-read',
+    !!foldedDigest?.content?.includes('不要重新调研或反复总结'), foldedDigest)
 
 // The latest injected context blocks are the live capability contract.
 const stableContext = user('<context>skills and tool directory</context>', '__context_stable__')
@@ -148,6 +151,23 @@ const compactedContexts = compactAgentPromptMessages(withContexts, {
 })
 check('the latest stable and per-turn context blocks survive folding',
     compactedContexts.includes(stableContext) && compactedContexts.includes(perTurnContext))
+
+// The run injects its working memory every request; folding the transcript
+// must never remove that block (it is the only copy of the confirmed contract).
+const workingMemory = user('API contract: readFile returns { path, text }', '__context_scratchpad__')
+const withWorkingMemory: AgentChatMessage[] = [
+    system('rules'),
+    ...oldHistory,
+    workingMemory,
+    currentUser,
+]
+const compactedWorkingMemory = compactAgentPromptMessages(withWorkingMemory, {
+    maxContextTokens: 2_000,
+    compactionThreshold: 0.75,
+    anchorFromIndex: withWorkingMemory.indexOf(currentUser),
+})
+check('the injected working-memory block survives folding',
+    compactedWorkingMemory.includes(workingMemory))
 
 // A skill discovery group before the retained tail must keep both halves.
 const earlyDiscovery = tool('call-3', JSON.stringify({ skillFragment: 'the skill body', padding: huge }))

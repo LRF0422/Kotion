@@ -60,6 +60,12 @@ public class AgentRun {
     /** Highest durably-logged event seq. */
     private long lastSeq;
 
+    /**
+     * Canonical session index where this root run's history ended (windowed
+     * envelope support). Server-only; not sent to clients.
+     */
+    private Integer historyInsertIndex;
+
     private long promptTokens;
 
     private long completionTokens;

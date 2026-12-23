@@ -21,10 +21,10 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     @Insert("INSERT INTO agent_run " +
             "(run_id, conversation_id, parent_run_id, client_request_id, user_id, tenant_id, model, mode, space_id, page_id, status, " +
             "finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, " +
-            "completion_tokens, cached_prompt_tokens, create_time, update_time) " +
+            "completion_tokens, cached_prompt_tokens, create_time, update_time, history_insert_index) " +
             "VALUES (#{runId}, #{conversationId}, #{parentRunId}, #{clientRequestId,jdbcType=VARCHAR}, #{userId}, #{tenantId}, #{model}, #{mode}, #{spaceId}, #{pageId}, #{status}, " +
             "#{finishReason}, #{suspendReason}, #{errorCode}, #{errorMessage}, #{lastSeq}, #{promptTokens}, " +
-            "#{completionTokens}, #{cachedPromptTokens}, #{createTime}, #{updateTime}) " +
+            "#{completionTokens}, #{cachedPromptTokens}, #{createTime}, #{updateTime}, #{historyInsertIndex}) " +
             "ON DUPLICATE KEY UPDATE " +
             "conversation_id = VALUES(conversation_id), " +
             "parent_run_id = VALUES(parent_run_id), " +
@@ -39,6 +39,7 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             "prompt_tokens = GREATEST(COALESCE(prompt_tokens, 0), VALUES(prompt_tokens)), " +
             "completion_tokens = GREATEST(COALESCE(completion_tokens, 0), VALUES(completion_tokens)), " +
             "cached_prompt_tokens = GREATEST(COALESCE(cached_prompt_tokens, 0), VALUES(cached_prompt_tokens)), " +
+            "history_insert_index = COALESCE(history_insert_index, VALUES(history_insert_index)), " +
             "update_time = GREATEST(COALESCE(update_time, 0), VALUES(update_time))")
     void upsertByRunId(AgentRunEntity entity);
 
@@ -112,6 +113,11 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     /** Child runs of a parent run (sub-agent delegation tree). */
     @Select("SELECT * FROM agent_run WHERE parent_run_id = #{parentRunId} ORDER BY create_time ASC")
     List<AgentRunEntity> selectByParentRunId(@Param("parentRunId") String parentRunId);
+
+    /** Direct children still occupying slots under a parent. */
+    @Select("SELECT COUNT(*) FROM agent_run WHERE parent_run_id = #{parentRunId} " +
+            "AND status IN ('QUEUED','RUNNING','SUSPENDED','WAITING_TOOLS')")
+    long countActiveByParentRunId(@Param("parentRunId") String parentRunId);
 
     // ---- admin usage analytics (replaces agent_usage_record) ----
 
@@ -249,9 +255,53 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
      * is not stale, it is intentionally pending. The reaper checks the lease
      * before acting, so a live-but-slow host is never failed by age alone.
      */
-    @Select("SELECT * FROM agent_run WHERE host = 'client' " +
-            "AND status IN ('RUNNING','WAITING_TOOLS','SUSPENDED') " +
-            "AND update_time < #{cutoffMs} ORDER BY update_time ASC LIMIT #{limit}")
+    @Select("SELECT r.* FROM agent_run r WHERE r.host = 'client' " +
+            "AND r.status IN ('RUNNING','WAITING_TOOLS','SUSPENDED') " +
+            "AND r.update_time < #{cutoffMs} " +
+            // A live lease outranks age. Filtering it in SQL keeps
+            // long-suspended / slow-tool runs that still heartbeat from
+            // consuming the whole LIMIT batch and starving really-dead runs.
+            "AND NOT EXISTS (SELECT 1 FROM agent_host_lease l " +
+            "  WHERE l.resource_kind = 'run' AND l.resource_id = r.run_id " +
+            "  AND l.expires_at > #{nowMs}) " +
+            "ORDER BY r.update_time ASC LIMIT #{limit}")
     List<AgentRunEntity> selectStaleClientActive(@Param("cutoffMs") long cutoffMs,
+                                                 @Param("nowMs") long nowMs,
                                                  @Param("limit") int limit);
+
+    /**
+     * Terminal client runs whose projection never completed (no
+     * {@code agent_run_terminal} row). The finalize transaction inserts that row
+     * before projecting, so its absence is the durable "still needs projection"
+     * marker — including after a projector failure deleted the row for retry.
+     */
+    @Select("SELECT r.* FROM agent_run r "
+            + "LEFT JOIN agent_run_terminal t ON t.run_id = r.run_id "
+            + "WHERE r.host = 'client' "
+            + "AND r.status IN ('COMPLETED','FAILED','CANCELLED') "
+            + "AND t.run_id IS NULL "
+            + "AND r.update_time >= #{sinceMs} "
+            + "AND r.update_time <= #{beforeMs} "
+            + "AND (r.projection_next_attempt_at IS NULL OR r.projection_next_attempt_at <= #{nowMs}) "
+            + "AND NOT EXISTS (SELECT 1 FROM agent_host_lease l "
+            + "  WHERE l.resource_kind = 'run' AND l.resource_id = r.run_id "
+            + "  AND l.expires_at > #{nowMs}) "
+            + "ORDER BY r.update_time ASC LIMIT #{limit}")
+    List<AgentRunEntity> selectTerminalUnprojected(@Param("sinceMs") long sinceMs,
+                                                   @Param("beforeMs") long beforeMs,
+                                                   @Param("nowMs") long nowMs,
+                                                   @Param("limit") int limit);
+
+    @Update("UPDATE agent_run SET projection_attempts = #{attempts}, " +
+            "projection_next_attempt_at = #{nextAttemptAt}, " +
+            "projection_last_error = #{lastError} WHERE run_id = #{runId}")
+    int recordProjectionFailure(@Param("runId") String runId,
+                                @Param("attempts") int attempts,
+                                @Param("nextAttemptAt") long nextAttemptAt,
+                                @Param("lastError") String lastError);
+
+    @Update("UPDATE agent_run SET projection_attempts = 0, " +
+            "projection_next_attempt_at = NULL, projection_last_error = NULL " +
+            "WHERE run_id = #{runId}")
+    int clearProjectionFailure(@Param("runId") String runId);
 }

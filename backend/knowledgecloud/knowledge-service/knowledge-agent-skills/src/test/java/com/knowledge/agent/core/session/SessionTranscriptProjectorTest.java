@@ -23,6 +23,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -730,18 +731,14 @@ class SessionTranscriptProjectorTest {
     }
 
     /**
-     * History falling out of the model window used to be deleted without a trace,
-     * so a long conversation looked to the model like it had started mid-task. The
-     * fold replaces it with one engine-side digest that survives the next fold.
+     * The persisted model log is the session record. Window management belongs to
+     * the request-side context compactor, which never writes its folded view back;
+     * folding the stored log made the UI lose every turn older than the window
+     * because toUi skips the system digest that replaced them.
      */
     @Test
-    void overflowingModelLogIsFoldedIntoOneDigestInsteadOfDeleted() throws Exception {
+    void longModelLogIsRetainedForTheTranscriptInsteadOfBeingFoldedAway() throws Exception {
         ArrayNode seeded = mapper.createArrayNode();
-        ObjectNode oldFold = mapper.createObjectNode();
-        oldFold.put("role", "system");
-        oldFold.put("name", "__folded_history__");
-        oldFold.put("content", "[较早对话已折叠] 之前的折叠\n用户早前的诉求（较早在前，已截断）：\n- 上一次的诉求");
-        seeded.add(oldFold);
         for (int i = 0; i < 404; i++) {
             ObjectNode node = mapper.createObjectNode();
             node.put("role", i % 2 == 0 ? "user" : "assistant");
@@ -761,23 +758,142 @@ class SessionTranscriptProjectorTest {
 
         AgentChatSessionEntity saved = captureSaved();
         JsonNode model = mapper.readTree(saved.getModelMessagesJson());
-        assertEquals(400, model.size(), "the window still has to hold");
-
-        JsonNode head = model.get(0).path("m");
-        assertEquals("system", head.path("role").asText());
-        assertEquals("__folded_history__", head.path("name").asText());
-        String digest = head.path("content").asText();
-        assertTrue(digest.startsWith("[较早对话已折叠]"), digest);
-        assertTrue(digest.contains("上一次的诉求"),
-                "a re-fold must keep what the previous fold rescued: " + digest);
-        assertTrue(digest.contains("- msg-0"),
-                "the dropped user turns must survive as asks: " + digest);
+        assertEquals(405, model.size(), "the complete conversation must be kept");
+        assertEquals("msg-0", model.get(0).path("m").path("content").asText());
+        assertEquals("新问题", model.get(404).path("m").path("content").asText());
 
         JsonNode ui = mapper.readTree(saved.getMessagesJson());
-        for (JsonNode node : ui) {
-            assertFalse("system".equals(node.path("sender").asText()),
-                    "the digest is engine bookkeeping, never a visible turn");
+        assertEquals("user", ui.get(0).path("sender").asText());
+        assertEquals("msg-0", ui.get(0).path("content").asText());
+        assertEquals("ai", ui.get(1).path("sender").asText());
+        assertEquals("msg-1", ui.get(1).path("content").asText());
+        assertEquals("新问题", ui.get(ui.size() - 1).path("content").asText());
+    }
+
+    @Test
+    void identicalTrailingUserTurnIsAppendedAsANewTurn() throws Exception {
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setModelMessagesJson("[{\"m\":{\"role\":\"user\",\"content\":\"继续\"},\"t\":1}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        List<ChatMessage> history = projector.prepareHistory(run("run-2"),
+                Collections.singletonList(user("继续")));
+
+        assertEquals(2, history.size(), "a retried same-text turn is still a new turn");
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(2, model.size());
+    }
+
+    @Test
+    void prepareHistoryFailsWhenTheUserTurnCannotBePersisted() {
+        when(store.get(1L, 2L, "conv-1")).thenReturn(null);
+        when(store.saveTranscriptCas(any(AgentChatSessionEntity.class))).thenReturn(false);
+
+        assertThrows(IllegalStateException.class, () -> projector.prepareHistory(
+                run("run-1"), Collections.singletonList(user("hi"))));
+        verify(store, times(5)).saveTranscriptCas(any(AgentChatSessionEntity.class));
+    }
+
+    @Test
+    void longUserTextIsKeptBeyondTheToolOutputCap() throws Exception {
+        when(store.get(1L, 2L, "conv-1")).thenReturn(null);
+        String pasted = new String(new char[30_000]).replace('\0', 'x');
+
+        projector.prepareHistory(run("run-1"), Collections.singletonList(user(pasted)));
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(30_000, model.get(0).path("m").path("content").asText().length());
+    }
+
+    @Test
+    void envelopeHistoryFoldsOldTurnsWithoutTouchingTheCanonicalLog() {
+        List<ChatMessage> full = new ArrayList<>();
+        for (int i = 0; i < 450; i++) {
+            full.add(ChatMessage.builder()
+                    .role(i % 2 == 0 ? "user" : "assistant")
+                    .content("msg-" + i)
+                    .build());
         }
+
+        List<ChatMessage> view = projector.envelopeHistory(full);
+
+        assertEquals(450, full.size(), "the canonical log must not be mutated");
+        assertTrue(view.size() <= 400, "the envelope window is bounded: " + view.size());
+        assertEquals("system", view.get(0).getRole());
+        assertEquals("__folded_history__", view.get(0).getName());
+        assertEquals("msg-449", view.get(view.size() - 1).getContent());
+    }
+
+    @Test
+    void envelopeHistoryHonoursTheByteBudgetForFewLargeMessages() {
+        List<ChatMessage> full = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            full.add(ChatMessage.builder()
+                    .role("user")
+                    .content("x".repeat(100_000))
+                    .build());
+        }
+
+        List<ChatMessage> view = projector.envelopeHistory(full);
+
+        assertEquals(50, full.size(), "the canonical log must not be mutated");
+        assertTrue(view.size() < 50,
+                "a handful of huge messages must still hit the envelope byte cap");
+        assertEquals("system", view.get(0).getRole());
+        assertTrue(view.get(0).getContent().contains("较早消息"));
+    }
+
+    @Test
+    void explicitHistoryInsertIndexOverridesTheWindowBoundary() throws Exception {
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setModelMessagesJson(
+                "[{\"m\":{\"role\":\"user\",\"content\":\"old-0\"},\"t\":1},"
+                + "{\"m\":{\"role\":\"assistant\",\"content\":\"old-1\"},\"t\":2}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-2");
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setInputMessageCount(1);
+        checkpoint.setHistoryInsertIndex(2);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("user").content("window").build(),
+                ChatMessage.builder().role("assistant").content("new-answer").build()
+        )));
+
+        projector.onRunTerminal(run("run-2"), checkpoint);
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(3, model.size());
+        assertEquals("old-1", model.get(1).path("m").path("content").asText());
+        assertEquals("new-answer", model.get(2).path("m").path("content").asText(),
+                "the produced turn lands at the full-log index, not the window boundary");
+    }
+
+    @Test
+    void terminalProjectionFailurePropagatesInsteadOfReportingSuccess() {
+        when(store.get(1L, 2L, "conv-1")).thenReturn(null);
+        when(store.saveTranscriptCas(any(AgentChatSessionEntity.class))).thenReturn(false);
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-1");
+        checkpoint.setInputMessageCount(2);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("system").content("sys").build(),
+                ChatMessage.builder().role("user").content("hi").build(),
+                ChatMessage.builder().role("assistant").content("done").build()
+        )));
+        when(checkpointStore.load("run-1")).thenReturn(checkpoint);
+
+        assertThrows(IllegalStateException.class, () -> projector.onRunTerminal(run("run-1")));
+        verify(store, times(5)).saveTranscriptCas(any(AgentChatSessionEntity.class));
     }
 
     private AgentChatSessionEntity captureSaved() {

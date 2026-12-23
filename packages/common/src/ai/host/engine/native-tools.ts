@@ -64,7 +64,7 @@ export const NATIVE_TOOL_SPECS: AgentToolSpec[] = [
     },
     {
         name: 'get_scratchpad',
-        description: '读取工作记忆草稿（长任务的细节笔记，不面向用户）。',
+        description: '读取工作记忆草稿（长任务的细节笔记，不面向用户）。草稿每轮已自动附在上下文中，通常不需要调用本工具。',
         inputSchema: { type: 'object', properties: {} },
         kind: 'backend',
         readOnly: true,
@@ -72,7 +72,9 @@ export const NATIVE_TOOL_SPECS: AgentToolSpec[] = [
     },
     {
         name: 'update_scratchpad',
-        description: '写工作记忆草稿：mode=replace 覆盖，mode=append 追加。用于长任务的中间结论。',
+        description: '写工作记忆草稿：mode=replace 覆盖（推荐，把整份笔记收敛成当前有效的内容），mode=append 追加。' +
+            '每轮会自动附在上下文中；只记当前有效的事实/约定/进度，不要把重复的阶段总结追加进去。' +
+            '超过 20000 字符时最早的笔记会被丢弃，结果里的 truncated 会标明。',
         inputSchema: {
             type: 'object',
             properties: {
@@ -533,7 +535,15 @@ function updateScratchpad(args: Record<string, any>, state: AgentRunState): Nati
         ? (state.scratchpad ? state.scratchpad + '\n' : '') + content
         : content
     state.scratchpad = next.length > MAX_SCRATCHPAD ? next.slice(next.length - MAX_SCRATCHPAD) : next
-    return { ok: true, result: { mode, length: state.scratchpad.length } }
+    return {
+        ok: true,
+        result: {
+            mode,
+            length: state.scratchpad.length,
+            maxLength: MAX_SCRATCHPAD,
+            truncated: next.length > MAX_SCRATCHPAD,
+        },
+    }
 }
 
 function normalizeTodoStatus(value: unknown): AgentTodoItem['status'] {

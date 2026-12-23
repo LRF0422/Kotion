@@ -87,6 +87,8 @@ export interface AgentRunEngineOptions {
     now?: () => number
     /** Local live events for the UI (arrive before durability). */
     onEvent?: (event: AgentEvent) => void
+    /** Durable server cursor after a batch commits. */
+    onCommit?: (seq: number) => void
     onWarning?: (message: string, meta?: unknown) => void
     /** Server-backed long-term memory, injected by the host. */
     memory?: AgentMemoryPort
@@ -113,7 +115,17 @@ const TRUNCATION_NUDGE =
 
 const MAX_TRUNCATION_CONTINUES = 3
 const DEFAULT_MAX_STEPS = 100
+const DEFAULT_SAFETY_MAX_STEPS = 5000
 const DEFAULT_WAIT_FOR_CHILDREN_SEC = 120
+
+class AgentStepLimitError extends Error {
+    readonly code = 'run_step_limit'
+
+    constructor(limit: number) {
+        super('运行步数超过安全上限（' + limit + ' 步），已停止以避免无限循环。')
+        this.name = 'AgentStepLimitError'
+    }
+}
 
 /**
  * One-shot grounding repair. The answer stays in the transcript (the user has
@@ -135,6 +147,35 @@ const MAX_TODO_CONTINUES = 2
 /** How many open titles the nudge spells out (a long list is not a reminder). */
 const TODO_NUDGE_MAX_TITLES = 10
 
+/**
+ * The run's working notes are injected into every request from state, so a
+ * compaction that folds the original tool results cannot delete them. The
+ * message is never written to `state.messages`.
+ */
+const WORKING_MEMORY_MESSAGE_NAME = '__context_scratchpad__'
+
+/**
+ * A model that repeats a read-only call with identical arguments and gets the
+ * identical result is re-deriving something compaction already folded away.
+ * One soft reminder per signature (bounded per run) points it at its working
+ * memory. A legitimate re-read after an edit returns a different result and
+ * therefore a different signature, so it is not flagged.
+ */
+const MAX_LOOP_NUDGES = 2
+
+/**
+ * Tools whose repeated identical result is how they work (waiting for a task
+ * or reading messages). Reminding the model that it "already read" them would
+ * push it to stop waiting.
+ */
+const LOOP_GUARD_SKIP_TOOLS = new Set([
+    'wait_for_children',
+    'team_inbox',
+    'getBackgroundTask',
+    'getLongTask',
+    'getLongTaskLogs',
+])
+
 export class AgentRunEngine {
     private readonly options: AgentRunEngineOptions
     private journal: AgentEventJournal | null = null
@@ -143,6 +184,19 @@ export class AgentRunEngine {
     private runState: AgentRunState | null = null
     private status: RunStatus = 'QUEUED'
     private inbox: AgentRunInputRecord[] = []
+    /**
+     * Input ids that have been applied to the in-memory state but whose ack is
+     * waiting for a checkpoint that contains them. Acking before that write
+     * meant a takeover/refresh after a lost checkpoint saw the input consumed
+     * and dropped it. Flushed after every successful checkpoint write.
+     */
+    private pendingAcks: string[] = []
+    /**
+     * Once a run's checkpoint has exceeded the host cap, stop retrying the
+     * oversized payload first: large state only grows during a run, and each
+     * failed attempt made the host parse and reject the whole thing twice.
+     */
+    private checkpointCompacted = false
     private abort: AbortController | null = null
     private cancelled = false
     /** Waiters parked on a cancellable tool call (see `raceCancel`). */
@@ -209,6 +263,7 @@ export class AgentRunEngine {
             startSeq: claim.lastSeq,
             newId: this.options.newId ?? defaultId,
             onEvent: this.options.onEvent,
+            onCommit: this.options.onCommit,
         })
         this.inbox = claim.pendingInputs.slice()
         if (claim.checkpoint) {
@@ -244,8 +299,25 @@ export class AgentRunEngine {
     /** Apply newly arrived inputs (tool results, plan/budget decision, turn). */
     async resume(inputs: AgentRunInputRecord[]): Promise<AgentRunOutcome> {
         if (!this.journal) throw new Error('AgentRunEngine.resume() before run()')
-        this.inbox.push(...inputs.filter(input => input.status !== 'consumed'))
+        this.offerInputs(inputs)
         return this.drive()
+    }
+
+    /**
+     * Put already-durable inputs in the engine's inbox without starting a
+     * drive. The manager uses this for a mid-run steer: the current drive can
+     * adopt the user turn at its next safe boundary instead of waiting behind
+     * the drive (where a terminal outcome would drop it). A later queued
+     * resume([]) only wakes a parked engine; duplicate ids are ignored here and
+     * again per-record when the inbox is consumed.
+     */
+    offerInputs(inputs: readonly AgentRunInputRecord[]): void {
+        const known = new Set(this.inbox.map(record => record.id))
+        for (const input of inputs) {
+            if (input.status === 'consumed' || known.has(input.id)) continue
+            known.add(input.id)
+            this.inbox.push(input)
+        }
     }
 
     /** Cooperative cancel: stops the model stream and writes a terminal event. */
@@ -322,14 +394,29 @@ export class AgentRunEngine {
                 if (this.cancelled) continue
 
                 if (this.status === 'WAITING_TOOLS') {
-                    if (this.pendingCalls().length > 0) return this.outcome('parked')
+                    if (this.pendingCalls().length > 0) {
+                        await this.checkpointBeforePark()
+                        return this.outcome('parked')
+                    }
                     this.status = 'RUNNING'
                     this.runState!.suspendReason = undefined
                 }
                 if (this.status === 'SUSPENDED') {
                     // Budget/plan/children parks stay parked until an input
                     // changes the status; consumeInbox() already applied any.
+                    await this.checkpointBeforePark()
                     return this.outcome('parked')
+                }
+
+                // Safety ceiling, not an interactive budget: legacy maxSteps is
+                // intentionally left advisory, but a model that keeps calling
+                // tools forever must still have an absolute stop. Headless
+                // plugin/goal/team runs fail here rather than park forever.
+                const safetyMax = this.envelope?.safetyMaxSteps
+                const absoluteMaxSteps = safetyMax && safetyMax > 0
+                    ? safetyMax : DEFAULT_SAFETY_MAX_STEPS
+                if (this.runState!.nextStep > absoluteMaxSteps) {
+                    throw new AgentStepLimitError(absoluteMaxSteps)
                 }
 
                 // No step-budget suspension: a run keeps stepping until it
@@ -412,14 +499,13 @@ export class AgentRunEngine {
             .filter(record => !deferred.some(item => item.id === record.id))
             .map(record => record.id)
         if (ackable.length === 0) return
-        // Ack strictly after the resulting events are durable; a lost ack only
-        // replays inputs, and `appliedInputIds` makes that replay a no-op.
+        // Keep the ids unacked until a checkpoint carries the resulting state.
+        // A crash before that write then replays the input (appliedInputIds
+        // makes an already-applied replay a no-op) instead of losing it.
         await this.journal!.flush()
-        try {
-            await this.options.state.ackInputs(this.envelope!.runId, this.fence!, ackable)
-        } catch (error) {
-            this.options.onWarning?.('Agent input ack failed; inputs will replay safely', error)
-        }
+        const pending = new Set(this.pendingAcks)
+        for (const id of ackable) pending.add(id)
+        this.pendingAcks = Array.from(pending)
     }
 
     /**
@@ -437,7 +523,7 @@ export class AgentRunEngine {
                 this.applyToolResults(record.input.results)
                 break
             case 'user_message':
-                this.applyUserMessage(record.input.content)
+                this.applyUserMessage(record.input.content, record.input.contentParts)
                 break
             case 'plan_decision': {
                 const callId = this.runState!.pendingPlanCallId
@@ -545,14 +631,17 @@ export class AgentRunEngine {
         }
     }
 
-    private applyUserMessage(content: string): void {
+    private applyUserMessage(content: string, contentParts?: unknown): void {
         // A turn that arrives mid-run is an interjection, not a new task. Say so
         // before the words themselves and let the model judge urgency: forcing
         // the pivot lost in-flight work, while ignoring it would swallow the
         // user's correction. Engine-authored (`__nudge__`), so the transcript
         // projector drops this block and keeps the user's own message verbatim.
         this.runState!.messages.push({ role: 'user', name: '__nudge__', content: USER_STEER_NOTE })
-        this.runState!.messages.push({ role: 'user', content })
+        const attachment = Array.isArray(contentParts)
+            ? { contentParts: contentParts as AgentChatMessage['contentParts'] }
+            : {}
+        this.runState!.messages.push({ role: 'user', content, ...attachment })
         this.journal!.append({ type: 'user.message', content, pending: 0 })
     }
 
@@ -566,6 +655,7 @@ export class AgentRunEngine {
         // before the conversation would invalidate the provider's prefix cache
         // and it must never be written back into `state.messages`/checkpoints.
         const promptMessages = [...this.options.prompts({ envelope: this.envelope!, state: this.runState! })]
+        this.injectWorkingMemoryContext(promptMessages)
         this.injectGroundingContext(promptMessages)
         // Preserve the current run's input turn and any later user steering
         // turns as anchors; older run output may still be folded so a long
@@ -654,6 +744,11 @@ export class AgentRunEngine {
             return 'continue'
         }
 
+        // The user typed while the answer was streaming. Do not close the run
+        // out from under an input the manager already delivered: loop once more
+        // so consumeInbox folds the turn in and the model can answer it.
+        if (this.hasUnappliedUserInput()) return 'continue'
+
         // A turn that ends with rows still open on the task list is not a
         // finished turn: either the model has work left, or it hit a blocker
         // and never told the user. Before the completion guard so an unverified
@@ -670,8 +765,19 @@ export class AgentRunEngine {
             this.runState!.groundingNudge = GROUNDING_NUDGE
             return 'continue'
         }
-        await this.complete(finishReason ?? 'stop')
+        if (!(await this.complete(finishReason ?? 'stop'))) return 'continue'
         return 'terminal'
+    }
+
+    /**
+     * Is there a durable user message in the inbox that has not been applied
+     * yet? Such a turn must not be dropped just because the model happened to
+     * finish its last text response at the same moment.
+     */
+    private hasUnappliedUserInput(): boolean {
+        return this.inbox.some(record => record.status !== 'consumed'
+            && record.input.kind === 'user_message'
+            && !this.runState!.appliedInputIds.includes(record.id))
     }
 
     /**
@@ -1058,8 +1164,8 @@ export class AgentRunEngine {
         await this.journal!.flush()
     }
 
-    private async complete(finishReason: string): Promise<void> {
-        this.transition({ type: 'run.completed' })
+    private async complete(finishReason: string): Promise<boolean> {
+        if (this.hasUnappliedUserInput()) return false
         this.runState!.suspendReason = undefined
         // Checkpoint BEFORE the terminal event: the server rejects every write
         // once the run row is terminal (the append transaction marks it), and
@@ -1072,6 +1178,11 @@ export class AgentRunEngine {
             // still ends the run, and finalize carries the projection payload.
             this.options.onWarning?.('final checkpoint failed; projecting from finalize payload', error)
         }
+        // A steer can land while the checkpoint is in flight. Nothing terminal
+        // has been written yet, so hand control back to the loop instead of
+        // closing a run that owes the user a turn.
+        if (this.hasUnappliedUserInput()) return false
+        this.transition({ type: 'run.completed' })
         this.journal!.append({
             type: 'run.completed',
             finishReason,
@@ -1084,11 +1195,14 @@ export class AgentRunEngine {
         })
         await this.journal!.flush()
         await this.finalize()
+        return true
     }
 
     private async fail(error: unknown): Promise<void> {
         if (this.leaseLost || isTerminalStatus(this.status)) return
-        const code = error instanceof LlmProxyError ? error.code : 'loop_error'
+        const code = error instanceof LlmProxyError
+            ? error.code
+            : error instanceof AgentStepLimitError ? error.code : 'loop_error'
         const message = error instanceof Error ? error.message : String(error)
         this.failureState = { code, message }
         this.preserveUnappliedSteers()
@@ -1151,45 +1265,97 @@ export class AgentRunEngine {
         if (stranded.length === 0) return
         for (const record of stranded) {
             if (record.input.kind === 'user_message') {
-                this.runState!.messages.push({ role: 'user', content: record.input.content })
+                const attachment = Array.isArray(record.input.contentParts)
+                    ? { contentParts: record.input.contentParts as AgentChatMessage['contentParts'] }
+                    : {}
+                this.runState!.messages.push({ role: 'user', content: record.input.content, ...attachment })
             }
             rememberAppliedInput(this.runState!, record.id)
         }
         this.inbox = this.inbox.filter(record => !stranded.includes(record))
-        void this.options.state
-            .ackInputs(this.envelope!.runId, this.fence!, stranded.map(record => record.id))
-            .catch(error => this.options.onWarning?.('Agent steer ack failed; input will replay safely', error))
+        const pending = new Set(this.pendingAcks)
+        for (const record of stranded) pending.add(record.id)
+        this.pendingAcks = Array.from(pending)
+    }
+
+    /**
+     * `consumeInbox` can apply an input while the run is already parked on a
+     * pending tool/plan. Without a checkpoint, the input stays unacked and the
+     * heartbeat re-plays it every tick. Persist the applied state before
+     * returning parked (a failed write safely leaves the input pending).
+     */
+    private async checkpointBeforePark(): Promise<void> {
+        if (this.pendingAcks.length === 0) return
+        try {
+            await this.saveCheckpoint()
+        } catch (error) {
+            this.options.onWarning?.('checkpoint before park failed; pending inputs will replay', error)
+        }
     }
 
     private async saveCheckpoint(): Promise<void> {
         await this.journal!.flush()
         const state = this.runState!
-        const snapshot = () => ({
+        const snapshotOf = (current: AgentRunState) => ({
             seq: this.journal!.committedSeq,
             schemaVersion: AGENT_RUN_STATE_VERSION,
             state: {
-                ...state,
-                messages: state.messages.slice(),
-                pendingToolCalls: state.pendingToolCalls.slice(),
-                todos: state.todos.slice(),
-                appliedInputIds: state.appliedInputIds.slice(),
+                ...current,
+                messages: current.messages.slice(),
+                pendingToolCalls: current.pendingToolCalls.slice(),
+                todos: current.todos.slice(),
+                appliedInputIds: current.appliedInputIds.slice(),
                 // The ledger must survive a park/resume, otherwise a resumed run
                 // could not verify claims about tools it already ran.
-                observations: state.observations.slice(),
-                activatedTools: state.activatedTools.slice(),
+                observations: current.observations.slice(),
+                activatedTools: current.activatedTools.slice(),
             },
         })
+        if (this.checkpointCompacted) {
+            await this.options.state.putCheckpoint(
+                this.envelope!.runId,
+                this.fence!,
+                snapshotOf(this.compactStateForCheckpoint(state)),
+            )
+        } else {
+            try {
+                await this.options.state.putCheckpoint(
+                    this.envelope!.runId,
+                    this.fence!,
+                    snapshotOf(state),
+                )
+            } catch (error) {
+                if (!isCheckpointTooLarge(error)) throw error
+                // The server has a hard byte cap (8MB by default). Failing the
+                // whole run because one screenshot/tool dump is oversized is
+                // worse than degrading the durable copy. Compact ONLY that copy:
+                // the live state and the finalize projection keep everything.
+                this.checkpointCompacted = true
+                console.warn('[agent] checkpoint exceeded the host limit; retrying compacted')
+                await this.options.state.putCheckpoint(
+                    this.envelope!.runId,
+                    this.fence!,
+                    snapshotOf(this.compactStateForCheckpoint(state)),
+                )
+            }
+        }
+        await this.flushInputAcks()
+    }
+
+    /**
+     * Acknowledge inputs only after a checkpoint contains their effects. A
+     * failed ack leaves them pending in memory, so the next checkpoint retries;
+     * the server's pending-input list then remains the fallback if the host dies.
+     */
+    private async flushInputAcks(): Promise<void> {
+        if (this.pendingAcks.length === 0) return
+        const ids = this.pendingAcks.slice()
         try {
-            await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, snapshot())
+            await this.options.state.ackInputs(this.envelope!.runId, this.fence!, ids)
+            const acked = new Set(ids)
+            this.pendingAcks = this.pendingAcks.filter(id => !acked.has(id))
         } catch (error) {
-            if (!isCheckpointTooLarge(error)) throw error
-            // The server has a hard byte cap (8MB by default). Failing the whole
-            // run because one screenshot/tool dump is oversized is worse than
-            // degrading the durable state; the in-memory state is compacted too
-            // so the next prompt and checkpoint stay consistent.
-            this.shrinkCheckpointState()
-            console.warn('[agent] checkpoint exceeded the host limit; retrying compacted')
-            await this.options.state.putCheckpoint(this.envelope!.runId, this.fence!, snapshot())
+            this.options.onWarning?.('Agent input ack failed; inputs will replay safely', error)
         }
     }
 
@@ -1199,16 +1365,36 @@ export class AgentRunEngine {
      * truncate long message bodies in two passes. Message count is preserved so
      * `inputMessageCount` (the projection boundary) stays valid.
      */
-    private shrinkCheckpointState(): void {
-        const state = this.runState!
-        for (const message of state.messages) {
-            if (message.contentParts) delete message.contentParts
+    private compactStateForCheckpoint(
+        state: AgentRunState,
+        targetBytes = CHECKPOINT_COMPACT_TARGET_BYTES,
+    ): AgentRunState {
+        const copy: AgentRunState = {
+            ...state,
+            // Keeping the 20k working notes costs little compared with the
+            // messages and keeps the restored run's contract intact.
+            scratchpad: state.scratchpad,
+            messages: state.messages.map(message => {
+                const next: AgentChatMessage = { ...message }
+                delete next.contentParts
+                if (message.tool_calls) {
+                    next.tool_calls = message.tool_calls.map(call => ({
+                        ...call,
+                        function: call.function ? { ...call.function } : call.function,
+                    }))
+                }
+                return next
+            }),
+            pendingToolCalls: state.pendingToolCalls.slice(),
+            todos: state.todos.slice(),
+            appliedInputIds: state.appliedInputIds.slice(),
+            observations: state.observations.slice(),
+            activatedTools: state.activatedTools.slice(),
         }
-        state.scratchpad = ''
-        const bytes = () => JSON.stringify(state).length
-        if (bytes() <= CHECKPOINT_COMPACT_TARGET_BYTES) return
+        const bytes = () => utf8ByteLength(JSON.stringify(copy))
+        if (bytes() <= targetBytes) return copy
         for (const limit of [8_000, 1_000]) {
-            for (const message of state.messages) {
+            for (const message of copy.messages) {
                 if (typeof message.content === 'string' && message.content.length > limit) {
                     message.content = message.content.slice(0, limit) + '\n…[已截断以保存检查点]'
                 }
@@ -1216,13 +1402,21 @@ export class AgentRunEngine {
                     for (const call of message.tool_calls) {
                         const args = call.function?.arguments
                         if (typeof args === 'string' && args.length > limit) {
-                            call.function!.arguments = args.slice(0, limit)
+                            // A sliced JSON string is not JSON: a restored run
+                            // would send an invalid tool call. Keep a valid
+                            // marker instead; the original call stays in the
+                            // live state and finalize payload.
+                            call.function!.arguments = JSON.stringify({
+                                __truncated: true,
+                                originalLength: args.length,
+                            })
                         }
                     }
                 }
             }
-            if (bytes() <= CHECKPOINT_COMPACT_TARGET_BYTES) return
+            if (bytes() <= targetBytes) return copy
         }
+        return copy
     }
 
     private async finalize(): Promise<void> {
@@ -1290,12 +1484,90 @@ export class AgentRunEngine {
     }
 
     /**
+     * Put the run's working notes in front of the model every step. The notes
+     * belong to run state, not to the foldable transcript: compaction can
+     * replace the original tool result with a 160-character snippet, but it
+     * cannot remove what the model recorded here. This is also why the model
+     * no longer needs to re-read a source just to rebuild its notes.
+     */
+    private injectWorkingMemoryContext(messages: AgentChatMessage[]): void {
+        const notes = this.runState!.scratchpad.trim()
+        if (!notes) return
+        messages.push({
+            role: 'user',
+            name: WORKING_MEMORY_MESSAGE_NAME,
+            content:
+                '【工作记忆（scratchpad）】这是你此前写给自己的笔记，每轮都会原样附在这里，摘要压缩不会改动它。\n' +
+                '<<<\n' + notes + '\n>>>\n' +
+                '直接以它为依据继续，不要因为对话被压缩就重新调研或重写同样的总结。' +
+                '需要更新时用 update_scratchpad(mode=replace) 覆盖为收敛后的整份笔记；' +
+                '只有确实缺少某个具体事实时才重读一次对应来源。',
+        })
+    }
+
+    /**
+     * Tell the model, once per duplicate signature, that the read it just
+     * repeated returned the same bytes as before. The reminder is a volatile
+     * tail block like the grounding nudge; only the bookkeeping is persisted.
+     */
+    private consumeLoopNudge(): string | null {
+        const state = this.runState!
+        if (state.loopNudges >= MAX_LOOP_NUDGES) return null
+        const specs = this.routableSpecs()
+        // Only the current run can be "looping". The envelope may contain
+        // thousands of older turns; finding the same read there would fire a
+        // spurious reminder on the new run's first request.
+        const messages = state.messages.slice(Math.max(0, state.inputMessageCount))
+        const results = new Map<string, string>()
+        for (const message of messages) {
+            if (message.role !== 'tool' || !message.tool_call_id) continue
+            results.set(message.tool_call_id, message.content ?? '')
+        }
+        const counts = new Map<string, { count: number; tool: string }>()
+        const nudged = new Set(state.loopNudgedKeys)
+        let candidate: { key: string; tool: string; count: number } | null = null
+        for (const message of messages) {
+            if (message.role !== 'assistant' || !message.tool_calls) continue
+            for (const call of message.tool_calls) {
+                const name = call.function?.name
+                if (!name || LOOP_GUARD_SKIP_TOOLS.has(name)) continue
+                // Only reads: repeating a write is a different (and possibly
+                // intentional) story, while a read-only duplicate is exactly
+                // the re-derivation loop this guard is for.
+                if (!specs.get(name)?.readOnly) continue
+                const result = results.get(call.id)
+                if (result === undefined) continue
+                const key = loopCallSignature(name, call.function?.arguments ?? '', result)
+                const seen = counts.get(key)
+                if (!seen) {
+                    counts.set(key, { count: 1, tool: name })
+                    continue
+                }
+                seen.count++
+                if (seen.count >= 2 && !nudged.has(key)) {
+                    candidate = { key, tool: name, count: seen.count }
+                }
+            }
+        }
+        if (!candidate) return null
+        state.loopNudges++
+        state.loopNudgedKeys = [...state.loopNudgedKeys, candidate.key].slice(-MAX_LOOP_NUDGES)
+        return `你已经用相同参数调用 ${candidate.tool} ${candidate.count} 次，并拿到了完全相同的结果。` +
+            '这说明来源没有变化，缺少的只是被压缩掉的细节。' +
+            '先把需要的结论用 update_scratchpad(mode=replace) 收进工作记忆，然后直接推进下一步；' +
+            '不要再次重复同样的读取，也不要重新总结已经确认的结论。' +
+            '确实缺某个具体字段时，只针对它调用一次。'
+    }
+
+    /**
      * Append the volatile grounding tail to a freshly built request. It is
      * added to a copy of the prompt messages, never to `state.messages`, so it
      * neither enters a checkpoint nor shifts the provider prefix cache.
      */
     private injectGroundingContext(messages: AgentChatMessage[]): void {
         const blocks: string[] = []
+        const loopNudge = this.consumeLoopNudge()
+        if (loopNudge) blocks.push('【重复调用提醒】\n' + loopNudge)
         const index = buildObservationIndex(this.runState!.observations)
         if (index) blocks.push(index)
         if (this.runState!.groundingNudge) {
@@ -1429,6 +1701,30 @@ function stringifyToolResult(result: unknown): string {
     } catch {
         return String(result)
     }
+}
+
+/**
+ * Identity of one duplicate-read occurrence: tool + arguments + result. Hashed
+ * so remembering it in the checkpoint never re-stores file contents.
+ */
+function loopCallSignature(name: string, args: string, result: string): string {
+    return name + '|' + textFingerprint(args) + '|' + textFingerprint(result)
+}
+
+/** Length + FNV-1a so trivial collisions (same prefix) are not treated as equal. */
+function textFingerprint(text: string): string {
+    let hash = 2166136261
+    for (let index = 0; index < text.length; index++) {
+        hash ^= text.charCodeAt(index)
+        hash = Math.imul(hash, 16777619)
+    }
+    return text.length.toString(36) + ':' + (hash >>> 0).toString(36)
+}
+
+/** Server caps are UTF-8 bytes; JS `.length` counts UTF-16 code units. */
+function utf8ByteLength(text: string): number {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+    return text.length * 3
 }
 
 function isLeaseLost(error: unknown): boolean {

@@ -35,8 +35,8 @@ import {
     deleteRemoteSessionGroup,
     isSessionApiAvailable,
     isSessionGroupApiAvailable,
+    listAllRemoteSessions,
     listRemoteSessionGroups,
-    listRemoteSessions,
     markSessionApiUnavailable,
     markSessionGroupApiUnavailable,
     upsertRemoteSession,
@@ -111,9 +111,6 @@ export interface UseChatSessionsResult {
     /** Move one conversation into a group, or `null` to ungroup it. */
     moveSessionToGroup: (sessionId: string, groupId: string | null) => void
 }
-
-/** Upper bound on sessions fetched from the backend. */
-const SESSION_LIST_LIMIT = 200
 
 /** One session's metadata with its group membership removed. */
 function withoutGroup<T extends { groupId?: string }>(session: T): T {
@@ -278,7 +275,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         const hydrate = async () => {
             let remote: ChatSessionMeta[] = []
             try {
-                remote = await listRemoteSessions(SESSION_LIST_LIMIT)
+                remote = await listAllRemoteSessions()
             } catch {
                 // Keep the local index: the transcript read is a different
                 // endpoint and may succeed even when the list call failed.
@@ -358,7 +355,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     useEffect(() => {
         if (typeof window === 'undefined') return
         const reloadSessions = () => {
-            void listRemoteSessions(SESSION_LIST_LIMIT)
+            void listAllRemoteSessions()
                 .then(remote => {
                     const merged = mergeSessions(remote, loadIndex())
                     sessionsRef.current = merged

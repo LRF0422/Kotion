@@ -74,11 +74,13 @@ public class ChatSessionController {
     @ApiOperation("List the caller's chat sessions (metadata only)")
     @GetMapping
     public R<Map<String, Object>> list(
-            @RequestParam(name = "limit", defaultValue = "100") int limit) {
+            @RequestParam(name = "limit", defaultValue = "100") int limit,
+            @RequestParam(name = "offset", defaultValue = "0") int offset) {
         try {
             Identity identity = identity();
             List<ChatSessionView> items = new ArrayList<>();
-            for (AgentChatSessionEntity entity : store.list(identity.tenantId, identity.userId, limit)) {
+            for (AgentChatSessionEntity entity : store.list(
+                    identity.tenantId, identity.userId, limit, offset)) {
                 items.add(ChatSessionView.of(entity, objectMapper, false));
             }
             Map<String, Object> result = new LinkedHashMap<>();

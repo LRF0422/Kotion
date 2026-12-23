@@ -17,6 +17,7 @@ import {
     configureAgentPersistence,
     configureAgentStreamBudget,
     configureAgentTransport,
+    createConfiguredAgentClient,
     type AgentPersistence,
 } from '@kn/common'
 import { RunLock, RunStore } from './browser-persistence'
@@ -71,17 +72,34 @@ export function registerAgentRuntime(): void {
 }
 
 async function runHostTick(): Promise<void> {
-    const client = hosted
+    // Background goals/teams/orphan recovery must run even if no chat surface
+    // has needed the lazy client yet; otherwise a restart leaves every queued
+    // run idle until someone opens a chat. The factory is a singleton and the
+    // transport is registered before the interval starts.
+    const client = hosted ?? (createConfiguredAgentClient() as HostedAgentClient | null)
     if (!client || hostTickRunning) return
+    if (!hosted) hosted = client
     hostTickRunning = true
     try {
         // Goals first: it may create runs, which the orphan sweep would
         // otherwise only pick up on the next tick.
-        await client.tickGoals()
-        await client.tickTeam()
-        await client.recoverOrphanedRuns()
-    } catch (error) {
-        console.warn('[agent-host] tick failed', error)
+        // Each subsystem is isolated: a failing goal endpoint must not skip
+        // team settlement or orphan recovery for the entire process lifetime.
+        try {
+            await client.tickGoals()
+        } catch (error) {
+            console.warn('[agent-host] goal tick failed', error)
+        }
+        try {
+            await client.tickTeam()
+        } catch (error) {
+            console.warn('[agent-host] team tick failed', error)
+        }
+        try {
+            await client.recoverOrphanedRuns()
+        } catch (error) {
+            console.warn('[agent-host] orphan recovery failed', error)
+        }
     } finally {
         hostTickRunning = false
     }

@@ -32,9 +32,21 @@ public class ChatSessionStore {
 
     /** Metadata-only index, most recently updated first. Never carries messages. */
     public List<AgentChatSessionEntity> list(Long tenantId, Long userId, int limit) {
+        return list(tenantId, userId, limit, 0);
+    }
+
+    /**
+     * Metadata-only index page. Active sessions still sort before archived
+     * ones, but the caller can now page past the first 200 rows instead of
+     * losing every older conversation from the sidebar.
+     */
+    public List<AgentChatSessionEntity> list(Long tenantId, Long userId, int limit, int offset) {
         requireOwner(tenantId, userId);
-        List<AgentChatSessionEntity> rows = mapper.selectOwnedIndex(
-                tenantId, userId, Math.max(1, Math.min(limit, 200)));
+        int boundedLimit = Math.max(1, Math.min(limit, 200));
+        int boundedOffset = Math.max(0, offset);
+        List<AgentChatSessionEntity> rows = boundedOffset == 0
+                ? mapper.selectOwnedIndex(tenantId, userId, boundedLimit)
+                : mapper.selectOwnedIndexPage(tenantId, userId, boundedLimit, boundedOffset);
         return rows != null ? rows : Collections.<AgentChatSessionEntity>emptyList();
     }
 

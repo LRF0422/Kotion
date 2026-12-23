@@ -51,6 +51,10 @@ export class HostedAgentClient extends AgentClient {
             deviceId,
             availableTools: options.availableTools,
             heartbeatMs: options.heartbeatMs,
+            // Surface finalize/lease/input-ack failures instead of letting the
+            // engine's bounded retry warn into the void. Without this a lost
+            // assistant turn left no trace on the client at all.
+            onWarning: (message, meta) => console.warn('[agent]', message, meta),
             web: createAgentWebPort(),
             teamCall: async (runId, tool, args) => {
                 const result = await callAgentTeamTool(runId, tool, args)

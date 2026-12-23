@@ -24,7 +24,8 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 4. **UI 投影由规范日志纯推导**。`toUi(modelLog)` 每次写库时重算，二者不可能分叉；
    不再单独 append UI。
 5. **压缩在客户端每次模型请求前执行**（`packages/common/src/ai/host/context-compaction.ts`；
-   原服务端 `ContextManager.assemble` 随服务端 loop 一起移除），引擎日志只做容量上限（400 条）。
+   原服务端 `ContextManager.assemble` 随服务端 loop 一起移除）。规范日志保留完整历史，
+   服务端不再把模型日志折叠成摘要后写回——那会连同 `messages_json` 的 UI 投影一起丢掉旧轮次。
    压缩是确定性的：超长工具结果按「头 + 标记 + 尾」裁剪（与年龄无关，幂等）；超预算时把
    **最旧**的一段消息折叠成一份要点摘要，保留当前 run 的输入/产出、最新的稳定/每轮上下文块
    以及技能/工具发现载荷（它们是当前能力的唯一副本）。同一段历史总是生成同一份请求字节，且
@@ -65,6 +66,12 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
    （规范日志会带上），技能自己的**完整说明**也随同一个结果返回（更早的说明见规范日志），
    所以模型不需要、也不该再加载一次。技能被卸载、或当前场景跑不了它的工具时，
    这些名字匹配不到活目录里的内容，自然不再下发（活目录始终是唯一事实来源）。
+10. **信封只带限定窗口，规范日志仍保留完整历史**。客户端执行一个 run 需要的 `messages` 视图由
+    `SessionTranscriptProjector.envelopeHistory` 生成：最多 400 条且约 2MB UTF-8，更早轮次折叠为
+    一条用户诉求摘要；envelope 同时写 `historyInsertIndex`（完整规范日志中的插入位置）。
+    finalize 仍把本轮产出写到该位置，UI transcript 仍由完整规范日志投影。这样 envelope、checkpoint、
+    finalize 请求不会随整段会话无限复制，同时不会像早期 400 条折叠那样删掉用户可见历史。
+    索引权威地落在 `agent_run.history_insert_index`（V60），envelope 只作兼容/诊断副本。
 
 ## 顺序与并发
 
@@ -72,6 +79,16 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 因此每次投影写入都在**按 conversation 的进程内锁**下进行，并把本轮的产出插入到
 `checkpoint.inputMessageCount - 1`（= 该 run 建 checkpoint 时的会话日志长度），而不是盲目追加到尾部。
 这样即使下一轮的用户消息已先落库，助手回复仍排在它前面。测试 `terminalRunInsertsBeforeANewerTurnsUser` 固定该行为。
+
+## 写入失败与补偿
+
+- `prepareHistory` 在用户 turn 落库失败（异常或 CAS 耗尽）时**抛错**，创建 run 的事务一起回滚，
+  不再带着未落库的用户消息启动运行（否则答案会按错位的边界插入）。
+- 终态投影失败（异常或 CAS 耗尽）会向上抛，`agent_run_terminal` 幂等行被删除，客户端 finalize
+  可重试；`ClientRunReaper` 另有周期补投影扫描，覆盖客户端 3 次重试后放弃或页面已关闭的终态 run。
+- 输入的 ack 延迟到**包含它的 checkpoint 写成功**之后；更早的 ack 在刷新/接管时会看到输入已消费
+  但 state 里没有它，表现为用户插话消失。
+- 会话列表按页读取（`limit`/`offset`），客户端加载全部页；200 条不再成为不可见的历史上限。
 
 ## 迁移
 
@@ -84,7 +101,7 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/agent/v1/sessions` | 会话索引（元数据） |
+| GET | `/api/agent/v1/sessions` | 会话索引（元数据；`limit` + `offset` 分页） |
 | GET | `/api/agent/v1/sessions/{id}` | 含引擎投影 transcript |
 | PUT | `/api/agent/v1/sessions/{id}` | 仅 UI 元数据（title / @-page）；messages 被忽略 |
 | POST | `/api/agent/v1/sessions/{id}/import` | 一次性迁移（仅接受更长） |

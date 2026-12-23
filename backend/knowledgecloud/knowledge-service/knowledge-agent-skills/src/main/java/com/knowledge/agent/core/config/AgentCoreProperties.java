@@ -96,6 +96,12 @@ public class AgentCoreProperties {
     public static class Run {
         /** Maximum steps (LLM turns) per run before budget suspension. */
         private int maxSteps = 100;
+        /**
+         * Absolute safety ceiling, independent of the interactive step budget.
+         * The client engine fails a run with {@code run_step_limit} at this
+         * point so headless goals/teams/plugin tasks cannot loop forever.
+         */
+        private int safetyMaxSteps = 5000;
         /** Maximum sub-agent delegation depth. */
         private int maxDelegateDepth = 2;
         /** Maximum child runs a single parent may create (0 = unlimited). */

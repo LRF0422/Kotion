@@ -15,6 +15,7 @@ import {
     fillAgentHostPath,
     getAgentTransport,
     notifyAgentSessionsChanged,
+    normalizeAgentEvent,
     type AgentActiveRun,
     type AgentEvent,
     type AgentEventAppendRequest,
@@ -292,7 +293,12 @@ export function createAgentStateApi(): AgentHostStateApi {
                     }
                     const payload: any = await response.json()
                     const data = unwrapEnvelope<any>(payload)
-                    return (Array.isArray(data) ? data : data?.events ?? []) as AgentEvent[]
+                    const raw = Array.isArray(data) ? data : data?.events ?? []
+                    // The platform may serialize long seq numbers as strings;
+                    // replay code compares them numerically, so normalize here.
+                    return raw
+                        .map(normalizeAgentEvent)
+                        .filter((event: AgentEvent | null): event is AgentEvent => !!event)
                 })
         },
 

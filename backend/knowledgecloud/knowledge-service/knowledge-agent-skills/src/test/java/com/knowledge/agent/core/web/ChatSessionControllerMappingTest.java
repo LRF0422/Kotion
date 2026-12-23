@@ -22,7 +22,7 @@ class ChatSessionControllerMappingTest {
         assertNotNull(root);
         assertArrayEquals(new String[] { "/api/agent/v1/sessions" }, root.value());
 
-        Method list = ChatSessionController.class.getMethod("list", int.class);
+        Method list = ChatSessionController.class.getMethod("list", int.class, int.class);
         assertNotNull(list.getAnnotation(GetMapping.class));
 
         Method get = ChatSessionController.class.getMethod("get", String.class);

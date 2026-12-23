@@ -63,6 +63,19 @@ export interface AgentRunState {
     /** Last nudged todo signature; a repeated identical list is not re-nudged. */
     lastTodoKey?: string
     /**
+     * How many times the duplicate-read guard has prompted the model. It is
+     * bounded like the todo nudge: a model that ignores the same reminder
+     * twice needs a different intervention, not a third copy.
+     */
+    loopNudges: number
+    /**
+     * Signatures (tool + arguments + result) already covered by a loop nudge.
+     * Kept per run so an unchanged duplicate is not nudged again on the next
+     * turn; a re-read after an edit returns a different result and gets its
+     * own signature.
+     */
+    loopNudgedKeys: string[]
+    /**
      * Input ids already folded into the conversation. Inputs are replayed when
      * an ack was lost, and a replayed user message must not be duplicated.
      */
@@ -122,6 +135,8 @@ export function createRunState(envelope: AgentRunEnvelope, maxSteps: number): Ag
         delegations: [],
         truncationContinues: 0,
         todoNudges: 0,
+        loopNudges: 0,
+        loopNudgedKeys: [],
         appliedInputIds: [],
         observations: [],
         groundingRepairs: 0,
@@ -163,6 +178,10 @@ export function restoreRunState(
         pendingToolCalls: Array.isArray(snapshot.pendingToolCalls) ? snapshot.pendingToolCalls : [],
         todos: Array.isArray(snapshot.todos) ? snapshot.todos : [],
         delegations: Array.isArray(snapshot.delegations) ? snapshot.delegations : [],
+        loopNudges: typeof snapshot.loopNudges === 'number' ? snapshot.loopNudges : 0,
+        loopNudgedKeys: Array.isArray(snapshot.loopNudgedKeys)
+            ? snapshot.loopNudgedKeys.filter((key): key is string => typeof key === 'string')
+            : [],
         usage: snapshot.usage ?? emptyUsage(),
         appliedInputIds: Array.isArray(snapshot.appliedInputIds) ? snapshot.appliedInputIds : [],
         // Added after v1 shipped: an old checkpoint simply has none of these.

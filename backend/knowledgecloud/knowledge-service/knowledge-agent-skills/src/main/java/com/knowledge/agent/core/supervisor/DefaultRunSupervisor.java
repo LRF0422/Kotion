@@ -27,9 +27,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -133,6 +136,14 @@ public class DefaultRunSupervisor {
                 return RunView.of(existing);
             }
         }
+        AgentRun parentRun = null;
+        if (parentRunId != null) {
+            parentRunId = parentRunId.trim();
+            if (parentRunId.isEmpty()) {
+                throw new IllegalArgumentException("parentRunId 无效");
+            }
+            parentRun = enforceDelegateLimits(parentRunId, cmd);
+        }
         quota.checkCreateAllowed(cmd.getUserId(), cmd.getTenantId());
         String runId = UUID.randomUUID().toString();
         String parentSessionId = null;
@@ -140,7 +151,8 @@ public class DefaultRunSupervisor {
             // The run id doubles as the child session id: the client already
             // knows it as "subRunId", so the UI can map a delegation row to the
             // child conversation without an extra lookup.
-            parentSessionId = cmd.getConversationId();
+            parentSessionId = parentRun != null
+                    ? parentRun.getConversationId() : cmd.getConversationId();
             cmd.setConversationId(runId);
         }
         boolean root = !childSession && parentRunId == null && delegateDepth <= 0;
@@ -219,14 +231,27 @@ public class DefaultRunSupervisor {
             }
         }
 
+        // Keep the full canonical history in the session but bound what the
+        // envelope carries. The client-facing window is only for transport;
+        // finalize inserts this run's produced turns at the full-log index.
+        List<ChatMessage> envelopeHistory = history;
+        Integer historyInsertIndex = null;
+        if (root) {
+            historyInsertIndex = Integer.valueOf(history.size());
+            envelopeHistory = transcriptProjector.envelopeHistory(history);
+            run.setHistoryInsertIndex(historyInsertIndex);
+            runStore.persist(run);
+        }
+
         AgentRunEnvelopeEntity entity = new AgentRunEnvelopeEntity();
         entity.setRunId(run.getRunId());
-        entity.setEnvelopeJson(envelopeJson(run, cmd, history));
+        entity.setEnvelopeJson(envelopeJson(run, cmd, envelopeHistory, historyInsertIndex));
         entity.setCreateTime(System.currentTimeMillis());
         envelopeMapper.insertIfAbsent(entity);
 
-        log.info("Run {} created for client host (conversation {}, parent {}, {} messages)",
-                run.getRunId(), run.getConversationId(), parentRunId, history.size());
+        log.info("Run {} created for client host (conversation {}, parent {}, {} messages, envelope {})",
+                run.getRunId(), run.getConversationId(), parentRunId, history.size(),
+                envelopeHistory.size());
         return RunView.of(run);
     }
 
@@ -235,7 +260,8 @@ public class DefaultRunSupervisor {
      * projected history (system + memory + user turn) and the tool catalog
      * (specs only, no implementations). Write-once.
      */
-    private String envelopeJson(AgentRun run, CreateRunCommand cmd, List<ChatMessage> history) {
+    private String envelopeJson(AgentRun run, CreateRunCommand cmd, List<ChatMessage> history,
+                                Integer historyInsertIndex) {
         Map<String, Object> envelope = new LinkedHashMap<String, Object>();
         envelope.put("runId", run.getRunId());
         envelope.put("conversationId", run.getConversationId());
@@ -246,6 +272,9 @@ public class DefaultRunSupervisor {
         envelope.put("spaceId", run.getSpaceId());
         envelope.put("pageId", run.getPageId());
         envelope.put("messages", history);
+        if (historyInsertIndex != null) {
+            envelope.put("historyInsertIndex", historyInsertIndex);
+        }
         envelope.put("toolCatalog", cmd.getTools());
         envelope.put("deferredTools", cmd.getSkillTools());
         envelope.put("contextNote", cmd.getContextNote());
@@ -254,6 +283,7 @@ public class DefaultRunSupervisor {
         envelope.put("maxTokens", cmd.getMaxTokens());
         envelope.put("maxSteps", cmd.getMaxSteps() != null
                 ? cmd.getMaxSteps() : properties.getRun().getMaxSteps());
+        envelope.put("safetyMaxSteps", properties.getRun().getSafetyMaxSteps());
         envelope.put("noTools", cmd.isNoTools());
         envelope.put("teamRun", cmd.isTeamRun());
         envelope.put("createdAt", run.getCreateTime());
@@ -275,6 +305,49 @@ public class DefaultRunSupervisor {
             }
         }
         return false;
+    }
+
+    /**
+     * Delegation is model-initiated, so the server must own the fan-out and
+     * depth limits. `delegateDepth` from the HTTP caller is not trustworthy
+     * (the client loop only passes 1); walk the durable parent chain instead.
+     */
+    private AgentRun enforceDelegateLimits(String parentRunId, CreateRunCommand cmd) {
+        AgentRun parent = runStore.load(parentRunId);
+        if (parent == null
+                || !Objects.equals(parent.getUserId(), cmd.getUserId())
+                || !Objects.equals(parent.getTenantId(), cmd.getTenantId())) {
+            throw new IllegalArgumentException("父 run 不存在或不属于当前用户");
+        }
+        int maxDepth = properties.getRun().getMaxDelegateDepth();
+        int depth = delegateDepthOf(parent);
+        if (depth > maxDepth) {
+            throw new IllegalArgumentException("子 Agent 嵌套超过上限（" + maxDepth + " 层）");
+        }
+        int maxChildren = properties.getRun().getMaxChildrenPerRun();
+        if (maxChildren > 0
+                && runMapper.countActiveByParentRunId(parentRunId) >= maxChildren) {
+            throw new IllegalArgumentException("单个 run 最多创建 " + maxChildren + " 个子 Agent");
+        }
+        return parent;
+    }
+
+    private int delegateDepthOf(AgentRun parent) {
+        int depth = 1;
+        String cursor = parent.getParentRunId();
+        Set<String> seen = new HashSet<String>();
+        while (cursor != null && seen.add(cursor)) {
+            depth++;
+            if (depth > properties.getRun().getMaxDelegateDepth()) {
+                break;
+            }
+            AgentRun ancestor = runStore.load(cursor);
+            if (ancestor == null) {
+                break;
+            }
+            cursor = ancestor.getParentRunId();
+        }
+        return depth;
     }
 
     // ==================== query ====================

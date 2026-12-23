@@ -195,6 +195,10 @@ POST /runs/{runId}/claim  { hostId, deviceId, ttlMs, availableTools, protocolVer
 
 - **创建只建档，不启动 loop。** 服务端做三件事：配额裁决、从会话投影历史、
   冻结 `AgentRunEnvelope`（工具 spec + 技能 + contextNote）。
+- 根 run 的 envelope 只带受限历史窗口（最多 400 条 / 约 2MB），并用 `historyInsertIndex`
+  记录完整规范日志中的插入点（服务端同时持久化到 `agent_run.history_insert_index`，V60）；
+  `safetyMaxSteps` 是客户端绝对步数兜底（默认 5000），
+  与 legacy `maxSteps` 的交互式预算分离。
 - **`clientRequestId` 必填**：创建请求在响应丢失后必然重试；Java 版没有幂等键，
   客户端只能靠"前后比较 `thread.activeRunId`"兜底（`use-editor-agent.ts`），这是个竞态。
   同一个 key 重复创建返回同一个 run。

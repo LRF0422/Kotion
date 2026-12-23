@@ -106,6 +106,17 @@ export async function listRemoteSessions(limit = 100): Promise<ChatSessionMeta[]
 }
 
 /**
+ * Load every page of the session index. The backend caps one page at 200 and
+ * sorts active rows before archived ones, so a single request silently hid
+ * older chats once the active set grew past the cap.
+ */
+export async function listAllRemoteSessions(): Promise<ChatSessionMeta[]> {
+    const rows = await client.listAllChatSessions(200)
+    available = true
+    return rows.map(toMeta)
+}
+
+/**
  * Fetch one session's engine-projected transcript. Returns null when the
  * session does not exist; an empty array means it exists with no transcript yet.
  */

@@ -34,6 +34,24 @@ public interface AgentChatSessionMapper extends BaseMapper<AgentChatSessionEntit
                                                    @Param("userId") Long userId,
                                                    @Param("limit") int limit);
 
+    /**
+     * One page of the session index. The client loads consecutive pages instead
+     * of stopping at the first 200 rows: older active chats and every archived
+     * chat used to be unreachable once the active set filled the cap.
+     */
+    @Select("SELECT id, session_id, parent_session_id, session_kind, agent_name, agent_role, "
+            + "team_id, team_member_id, tenant_id, user_id, title, target_page_json, "
+            + "bound_page_json, group_id, archived_at, message_count, schema_version, "
+            + "source_run_id, as_of_seq, create_time, update_time "
+            + "FROM agent_chat_session "
+            + "WHERE tenant_id = #{tenantId} AND user_id = #{userId} "
+            + "ORDER BY (archived_at IS NOT NULL) ASC, update_time DESC, session_id ASC "
+            + "LIMIT #{limit} OFFSET #{offset}")
+    List<AgentChatSessionEntity> selectOwnedIndexPage(@Param("tenantId") Long tenantId,
+                                                      @Param("userId") Long userId,
+                                                      @Param("limit") int limit,
+                                                      @Param("offset") int offset);
+
     @Select("SELECT * FROM agent_chat_session "
             + "WHERE tenant_id = #{tenantId} AND user_id = #{userId} AND session_id = #{sessionId}")
     AgentChatSessionEntity selectOwned(@Param("tenantId") Long tenantId,

@@ -143,6 +143,7 @@ public class DefaultRunStore implements RunStore {
         entity.setErrorMessage(run.getErrorMessage() == null || secretRedactor == null
                 ? run.getErrorMessage() : secretRedactor.redact(run.getErrorMessage()));
         entity.setLastSeq(run.getLastSeq());
+        entity.setHistoryInsertIndex(run.getHistoryInsertIndex());
         entity.setPromptTokens(run.getPromptTokens());
         entity.setCompletionTokens(run.getCompletionTokens());
         entity.setCachedPromptTokens(run.getCachedPromptTokens());
@@ -169,6 +170,7 @@ public class DefaultRunStore implements RunStore {
         run.setErrorCode(entity.getErrorCode());
         run.setErrorMessage(entity.getErrorMessage());
         run.setLastSeq(entity.getLastSeq() != null ? entity.getLastSeq() : 0);
+        run.setHistoryInsertIndex(entity.getHistoryInsertIndex());
         run.setPromptTokens(entity.getPromptTokens() != null ? entity.getPromptTokens() : 0);
         run.setCompletionTokens(entity.getCompletionTokens() != null ? entity.getCompletionTokens() : 0);
         run.setCachedPromptTokens(entity.getCachedPromptTokens() != null ? entity.getCachedPromptTokens() : 0);

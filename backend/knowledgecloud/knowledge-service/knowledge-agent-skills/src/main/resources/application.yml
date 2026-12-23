@@ -1,6 +1,15 @@
 server:
   port: 7780
 
+# The host reaper, projection repair sweep, background-task lease sweeper and
+# event-log retention cleanup are all @Scheduled. One worker would let any of
+# them delay the others (and a DB-heavy cleanup would stall lease expirations).
+spring:
+  task:
+    scheduling:
+      pool:
+        size: 4
+
 agent:
   # LLM provider selection (consumed by LlmClientFactory; providers map
   # usually supplied via Nacos / environment config).
@@ -47,6 +56,9 @@ agent:
   run:
     # LLM turns allowed before the run suspends with reason "budget".
     max-steps: 100
+    # Absolute safety ceiling (client engine fails with run_step_limit). This
+    # is separate from the advisory interactive max-steps budget.
+    safety-max-steps: 5000
     max-delegate-depth: 2
     delegate-timeout-seconds: 600
     # A frontend tool call is answered in seconds; the client's own watchdog

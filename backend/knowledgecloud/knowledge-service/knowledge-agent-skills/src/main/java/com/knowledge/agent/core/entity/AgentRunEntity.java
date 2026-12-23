@@ -79,4 +79,19 @@ public class AgentRunEntity implements Serializable {
     private Long createTime;
 
     private Long updateTime;
+
+    /** Terminal projection repair attempts (V59). */
+    private Integer projectionAttempts;
+
+    /** Epoch millis when the repair sweep may retry; null = eligible now. */
+    private Long projectionNextAttemptAt;
+
+    private String projectionLastError;
+
+    /**
+     * Canonical session-log insertion point for a root run whose client-facing
+     * envelope was windowed (V60). Server-only: it must not be inferred from
+     * envelope.messages.length.
+     */
+    private Integer historyInsertIndex;
 }

@@ -49,6 +49,7 @@ import java.util.Map;
  * POST /api/agent/v1/runs/{runId}/heartbeat      renew + control plane
  * POST /api/agent/v1/runs/{runId}/release        give the lease up
  * POST /api/agent/v1/runs/{runId}/events         append client-numbered events
+ * GET  /api/agent/v1/runs/{runId}/events         read durable events after a seq
  * PUT  /api/agent/v1/runs/{runId}/checkpoint     monotonic snapshot write
  * POST /api/agent/v1/runs/{runId}/finalize       terminal hand-off (idempotent)
  * POST /api/agent/v1/runs/{runId}/inputs         user intent (no fence)
@@ -229,6 +230,17 @@ public class AgentHostController {
         response.setAccepted(outcome.getAccepted());
         response.setReplayed(outcome.isReplayed());
         return R.data(response);
+    }
+
+    @ApiOperation("Read durable run events after a sequence (reattach replay)")
+    @GetMapping("/runs/{runId}/events")
+    public R<List<Map<String, Object>>> readEvents(
+            @PathVariable String runId,
+            @RequestParam(name = "afterSeq", defaultValue = "0") long afterSeq,
+            @RequestParam(name = "limit", defaultValue = "500") int limit) {
+        AgentStateIdentity.Identity identity = AgentStateIdentity.require();
+        hostRuns.require(identity.tenantId, identity.userId, runId);
+        return R.data(eventStore.readEvents(runId, afterSeq, limit));
     }
 
     @ApiOperation("Write a checkpoint (idempotent per (runId, seq), never regresses)")
@@ -530,6 +542,9 @@ public class AgentHostController {
         envelope.put("spaceId", run.getSpaceId());
         envelope.put("pageId", run.getPageId());
         envelope.put("createdAt", run.getCreateTime());
+        if (run.getHistoryInsertIndex() != null) {
+            envelope.put("historyInsertIndex", run.getHistoryInsertIndex());
+        }
 
         Checkpoint checkpoint = checkpointOf(checkpointEntity);
         if (checkpoint != null) {

@@ -46,7 +46,7 @@ export {
     AgentTransportNotConfiguredError,
 } from './transport'
 export type { AgentFetch, AgentTransport } from './transport'
-export { parseAgentEventFrame, readSseDataLines } from './events'
+export { normalizeAgentEvent, parseAgentEventFrame, readSseDataLines } from './events'
 export type { SavedRun, SavedToolResult } from './persistence'
 export {
     configureAgentPersistence,

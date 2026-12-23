@@ -141,6 +141,13 @@ export interface AgentRunEnvelope {
     maxTokens?: number
     /** Legacy step budget; accepted for compatibility but no longer enforced by the client engine. */
     maxSteps?: number
+    /**
+     * Absolute step ceiling that is independent of the legacy interactive
+     * budget. Unlike maxSteps, exceeding it (default 5000) fails the run with
+     * `run_step_limit` instead of waiting for a user budget grant, so headless
+     * goals/teams/plugin tasks cannot loop forever.
+     */
+    safetyMaxSteps?: number
     noTools?: boolean
     createdAt: number
 }

@@ -8,6 +8,7 @@ import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.entity.AgentRunEventBatchEntity;
 import com.knowledge.agent.core.entity.AgentRunEventEntity;
 import com.knowledge.agent.core.mapper.AgentRunEventBatchMapper;
+import com.knowledge.agent.core.mapper.AgentRunEventMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,7 @@ class HostRunEventStoreTest {
 
     private RunEventAppendTx appendTx;
     private AgentRunEventBatchMapper batchMapper;
+    private AgentRunEventMapper eventMapper;
     private AgentRunMapper runMapper;
     private HostLeaseStore leaseStore;
     private AgentCoreProperties properties;
@@ -58,12 +60,31 @@ class HostRunEventStoreTest {
     void setUp() {
         appendTx = mock(RunEventAppendTx.class);
         batchMapper = mock(AgentRunEventBatchMapper.class);
+        eventMapper = mock(AgentRunEventMapper.class);
         runMapper = mock(AgentRunMapper.class);
         leaseStore = mock(HostLeaseStore.class);
         properties = new AgentCoreProperties();
         objectMapper = new ObjectMapper();
-        store = new HostRunEventStore(appendTx, batchMapper, runMapper, leaseStore, properties,
-                objectMapper);
+        store = new HostRunEventStore(appendTx, batchMapper, eventMapper, runMapper, leaseStore,
+                properties, objectMapper);
+    }
+
+    @Test
+    void readEventsRestoresPayloadTypeAndSeqForReplay() {
+        AgentRunEventEntity row = new AgentRunEventEntity();
+        row.setSeq(7L);
+        row.setEventType(RunEvents.TEXT_DELTA);
+        row.setPayload("{\"content\":\"hi\"}");
+        when(eventMapper.selectAfterSeq(RUN_ID, 5L, 500))
+                .thenReturn(new ArrayList<>(Arrays.asList(row)));
+
+        List<Map<String, Object>> events = store.readEvents(RUN_ID, 5L, 500);
+
+        assertEquals(1, events.size());
+        Map<String, Object> event = events.get(0);
+        assertEquals("text.delta", event.get("type"));
+        assertEquals(7L, event.get("seq"));
+        assertEquals("hi", event.get("content"));
     }
 
     @Test

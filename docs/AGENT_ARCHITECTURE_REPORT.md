@@ -487,7 +487,7 @@ runMapper.markTerminalIfActive(...)       // 终态：status NOT IN (terminal) �
 2. `RunQuota.checkCreateAllowed`（租户速率 + 并发 + entitlement）。
 3. 根 run 注入 memory/profile/saved-skill 行、thread summary/title；`transcriptProjector.prepareHistory(...)` 投影历史。
 4. `runStore.persist`；`runMapper.updateHost(runId, "client")`（:157，**只写一次**，claim/cancel 都靠它分支）；`saveHot`。
-5. `envelope`（:215-242）写 `agent_run_envelope`：`runId, conversationId, parentRunId, host, model, mode, spaceId, pageId, messages, toolCatalog, deferredTools, contextNote, instruction, temperature, maxTokens, maxSteps, noTools, teamRun, createdAt`；失败抛 `IllegalStateException("无法冻结客户端运行输入：…")`。
+5. `envelope`（:215-242）写 `agent_run_envelope`：`runId, conversationId, parentRunId, host, model, mode, spaceId, pageId, messages, toolCatalog, deferredTools, contextNote, instruction, temperature, maxTokens, maxSteps, safetyMaxSteps, historyInsertIndex, noTools, teamRun, createdAt`；`messages` 是受限客户端窗口（根 run），`historyInsertIndex` 指向完整规范日志（同时持久化到 `agent_run.history_insert_index`，V60）；`safetyMaxSteps` 是客户端绝对步数兜底。失败抛 `IllegalStateException("无法冻结客户端运行输入：…")`。
 
 `get(runId)`（:259）合并 checkpoint 的 `assistantText`/`pendingTools`，`suspendReason=="plan_approval"` 时带 `pendingPlanCallId`。
 
@@ -573,8 +573,13 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 
 - `SessionTranscriptProjector`（1186 行）：`agent_chat_session.model_messages_json` 是**权威模型日志**（`{m,t}` 信封）；`messages_json` 每次重算的**纯投影**。
   - 本 run 产生的 turn 插到 `inputMessageCount - 1`（它历史的起点），不是追加尾部；64 条 stripe 锁；`MAX_CAS_ATTEMPTS=5`。
-  - 上限：`MAX_MODEL_MESSAGES=400`、`MAX_CONTENT_CHARS=20000`、`MAX_INJECTED_CONTEXT_CHARS=200000`（通用 20k 会把 deferred-tool 目录截掉）、`MAX_IMAGE_PART_CHARS=4e6`。
-  - 溢出折叠成 `system` 消息 `__folded_history__`，前缀 `[较早对话已折叠]`，附用户历史摘要（≤2000 字符，每条 ≤120）。
+  - 日志保留完整历史，**不再在服务端按 400 条折叠写回**（折叠摘要会被 UI 跳过，导致旧轮次从
+    transcript 永久消失）；模型窗口由客户端 `context-compaction` 每次请求计算，不写回日志。
+  - 进入 **run envelope** 的客户端历史视图有独立上限（400 条 / 约 2MB UTF-8）：更早轮次折叠成
+    用户诉求摘要，envelope 记录 `historyInsertIndex`（规范日志中的插入点）；finalize 按此索引写回
+    完整日志。只限制传输副本，不改变 UI 投影或权威日志。
+  - 持久化单条上限：用户/助手对话 `MAX_DIALOGUE_CHARS=1,000,000`，工具输出 `MAX_CONTENT_CHARS=20000`，
+    注入上下文 `MAX_INJECTED_CONTEXT_CHARS=200000`（通用 20k 会把 deferred-tool 目录截掉）、`MAX_IMAGE_PART_CHARS=4e6`。
 - `ChatSessionController`（356 行）：`GET /sessions`、`GET /{id}`、`PUT /{id}`（**只改 UI 元数据**；客户端传 transcript 会被忽略："the engine is the only writer of messages_json"）、`POST /{id}/import`（一次性迁移，拒绝缩小现有投影，≤2000 条/16MB）、`DELETE /{id}/transcript`（连 thread memory + session tasks 一起清）、`DELETE /{id}`。
 - `SessionTaskController` `GET /session-tasks` 读 `POST /runs/{id}/todos` 写的快照；`replaceSnapshot` 整表替换（`@Transactional`），不存在的行删除。
 - 记忆：`agent_thread`（滚动摘要）、`agent_long_memory`（scope `u:…[:s:…[:p:…]]`）；写入工具已随循环迁到客户端（P3）。

@@ -688,11 +688,37 @@ export class AgentClient {
     // ==================== chat sessions (durable UI records) ====================
 
     /** List the caller's persisted chat sessions (metadata only, newest first). */
-    async listChatSessions(limit = 100): Promise<AgentChatSession[]> {
+    async listChatSessions(limit = 100, offset = 0): Promise<AgentChatSession[]> {
+        const query = '/sessions?limit=' + encodeURIComponent(String(limit))
+            + (offset > 0 ? '&offset=' + encodeURIComponent(String(offset)) : '')
         const data = await this.request<{ items?: AgentChatSession[] }>(
-            '/sessions?limit=' + encodeURIComponent(String(limit)),
+            query,
         )
         return Array.isArray(data?.items) ? data!.items! : []
+    }
+
+    /**
+     * Every session row the caller owns, loading pages until the backend runs
+     * out. The server caps one page at 200; a single request used to make older
+     * active chats and every archived chat disappear from the sidebar. A short
+     * page ends the scan, and an empty/duplicate page guards against an older
+     * backend that ignores `offset`.
+     */
+    async listAllChatSessions(pageSize = 200, maxPages = 50): Promise<AgentChatSession[]> {
+        const out: AgentChatSession[] = []
+        const seen = new Set<string>()
+        for (let page = 0; page < maxPages; page++) {
+            const batch = await this.listChatSessions(pageSize, page * pageSize)
+            let added = 0
+            for (const row of batch) {
+                if (!row || typeof row.sessionId !== 'string' || seen.has(row.sessionId)) continue
+                seen.add(row.sessionId)
+                out.push(row)
+                added++
+            }
+            if (batch.length < pageSize || added === 0) break
+        }
+        return out
     }
 
     /** Load one chat session including its message blob; null when absent. */

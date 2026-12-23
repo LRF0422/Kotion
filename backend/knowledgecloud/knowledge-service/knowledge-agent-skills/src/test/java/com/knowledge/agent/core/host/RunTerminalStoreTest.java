@@ -93,6 +93,41 @@ class RunTerminalStoreTest {
     }
 
     @Test
+    void carriesTheEnvelopesFullHistoryIndexIntoTheProjection() {
+        when(runMapper.selectByRunId("r1")).thenReturn(run("COMPLETED"));
+        when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
+        when(envelopeMapper.selectByRunId("r1")).thenReturn(envelope(
+                "{\"messages\":[{\"role\":\"user\"},{\"role\":\"assistant\"}],"
+                + "\"historyInsertIndex\":7}"));
+
+        RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
+                checkpoint(Arrays.asList("window", "produced"), 0));
+
+        assertTrue(outcome.isProjected());
+        ArgumentCaptor<Checkpoint> captor = ArgumentCaptor.forClass(Checkpoint.class);
+        verify(projector).onRunTerminal(any(), captor.capture());
+        assertEquals(2, captor.getValue().getInputMessageCount());
+        assertEquals(Integer.valueOf(7), captor.getValue().getHistoryInsertIndex());
+    }
+
+    @Test
+    void prefersTheRunsPersistedHistoryIndexOverTheEnvelope() {
+        when(runMapper.selectByRunId("r1")).thenReturn(runWithHistoryIndex(9));
+        when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
+        when(envelopeMapper.selectByRunId("r1"))
+                .thenThrow(new IllegalStateException("envelope store unavailable"));
+
+        RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
+                checkpoint(Arrays.asList("window", "produced"), 2));
+
+        assertTrue(outcome.isProjected());
+        ArgumentCaptor<Checkpoint> captor = ArgumentCaptor.forClass(Checkpoint.class);
+        verify(projector).onRunTerminal(any(), captor.capture());
+        assertEquals(Integer.valueOf(9), captor.getValue().getHistoryInsertIndex());
+        verify(envelopeMapper, never()).selectByRunId("r1");
+    }
+
+    @Test
     void skipsProjectionWhenNoBoundaryCanBeEstablished() {
         when(runMapper.selectByRunId("r1")).thenReturn(run("FAILED"));
         when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
@@ -128,6 +163,12 @@ class RunTerminalStoreTest {
         run.setTenantId(Long.valueOf(2L));
         run.setStatus(status);
         run.setLastSeq(Long.valueOf(3L));
+        return run;
+    }
+
+    private static AgentRunEntity runWithHistoryIndex(int index) {
+        AgentRunEntity run = run("COMPLETED");
+        run.setHistoryInsertIndex(Integer.valueOf(index));
         return run;
     }
 
