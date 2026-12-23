@@ -34,6 +34,7 @@ import { createBlockIdTools } from './blockid-tools'
 import { createPageTools } from './page-tools'
 import { createReferenceTools } from './reference-tools'
 import { createImageTools } from './image-tools'
+import { createSessionAuditTools } from './session-audit-tools'
 
 /**
  * Register all core tool factories into the global registry.
@@ -44,7 +45,10 @@ import { createImageTools } from './image-tools'
  * still belongs to a plugin (\`agent.include\`); this only makes them available.
  */
 export function registerCoreAgentTools(): void {
-    registerAgentToolImplementations(createWorkspaceToolImplementations())
+    registerAgentToolImplementations([
+        ...createWorkspaceToolImplementations(),
+        ...createSessionAuditTools(),
+    ])
 }
 
 export function registerCoreToolFactories(): void {

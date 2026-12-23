@@ -35,8 +35,9 @@ export interface AgentRunState {
      * different insertion index than for a Java checkpoint.
      */
     inputMessageCount: number
-    /** 1-based step counter; compared against `maxSteps` before each turn. */
+    /** 1-based step counter. */
     nextStep: number
+    /** Retained for checkpoint/API compatibility; the engine no longer enforces it. */
     maxSteps: number
     /** Assistant text accumulated for the current step. */
     assistantText: string

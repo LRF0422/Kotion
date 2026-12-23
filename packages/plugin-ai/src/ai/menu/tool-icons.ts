@@ -23,6 +23,7 @@ import {
     Plus,
     Quote,
     RotateCcw,
+    ScanSearch,
     ScrollText,
     Search,
     Sparkles,
@@ -131,6 +132,11 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
     getLongTask: Activity,
     getLongTaskLogs: ScrollText,
     cancelLongTask: Ban,
+
+    // Cross-conversation audit
+    listAgentSessions: ScanSearch,
+    readAgentSession: ScrollText,
+    searchAgentSession: Search,
 }
 
 export function getToolIcon(toolName: string): LucideIcon {

@@ -110,6 +110,7 @@ export const KernelHomePage: React.FC = () => {
         activateSession,
         closeTab,
         createSession,
+        auditSession,
         deleteSession,
         archiveSession,
         restoreSession,
@@ -341,6 +342,14 @@ export const KernelHomePage: React.FC = () => {
         restoreSession,
     })
 
+    const handleAuditSession = useCallback((id: string) => {
+        const target = allSessions.find(session => session.id === id)
+        if (target) {
+            auditSession(target)
+            setHistorySheetOpen(false)
+        }
+    }, [allSessions, auditSession])
+
     const handleClear = useCallback(async () => {
         // The working target belongs to the conversation being cleared.
         pane.clearTarget()
@@ -443,6 +452,7 @@ export const KernelHomePage: React.FC = () => {
                             onDelete={handleDeleteSession}
                             onArchive={handleArchiveSession}
                             onRestore={handleRestoreSession}
+                            onAudit={handleAuditSession}
                             groups={sessionGroups}
                             onCreateGroup={createGroup}
                             onRenameGroup={renameGroup}
@@ -473,6 +483,7 @@ export const KernelHomePage: React.FC = () => {
                             onDelete={handleDeleteSession}
                             onArchive={handleArchiveSession}
                             onRestore={handleRestoreSession}
+                            onAudit={handleAuditSession}
                             groups={sessionGroups}
                             onCreateGroup={createGroup}
                             onRenameGroup={renameGroup}
@@ -560,6 +571,7 @@ export const KernelHomePage: React.FC = () => {
                         onDelete={handleDeleteSession}
                         onArchive={handleArchiveSession}
                         onRestore={handleRestoreSession}
+                        onAudit={handleAuditSession}
                         onClear={handleClear}
                         showHistory={false}
                         tasksRefreshKey={tasksRefreshKey}

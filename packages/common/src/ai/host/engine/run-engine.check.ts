@@ -764,7 +764,7 @@ console.log('\ncancel stops the rest of the work')
 }
 
 // ============================================================================
-console.log('\nstep budget')
+console.log('\nstep budget is not enforced')
 // ============================================================================
 
 {
@@ -783,17 +783,14 @@ console.log('\nstep budget')
         kind: 'tool_results',
         results: [{ callId: 'call-1', ok: true, result: { ok: true } }],
     }, 'result-1')
-    const parked = await engine.resume([input])
-    const budgetEvent = eventsOf(state)
+    const completed = await engine.resume([input])
+    const budgetEvents = eventsOf(state)
         .filter(event => event.type === 'run.suspended')
         .map(event => (event as any).reason)
 
-    check('exhausting maxSteps parks for a budget grant', parked.status === 'SUSPENDED', parked)
-    check('the budget suspension is explicit', budgetEvent.includes('budget'), budgetEvent)
-
-    const grant = await state.appendInput('run-1', { kind: 'budget_decision', granted: true }, 'budget-1')
-    const completed = await engine.resume([grant])
-    check('a budget grant resumes the run', completed.status === 'COMPLETED', completed)
+    check('a run past its configured maxSteps keeps going instead of parking',
+        completed.status === 'COMPLETED', completed)
+    check('no budget suspension is emitted', !budgetEvents.includes('budget'), budgetEvents)
 }
 
 // ============================================================================

@@ -23,6 +23,8 @@ interface ChatHeaderProps {
     onArchive: (id: string) => void
     /** Bring an archived conversation back into the main list. */
     onRestore: (id: string) => void
+    /** Open a new audit conversation aimed at this one. */
+    onAudit: (id: string) => void
     onClear: () => void
     /**
      * How many conversations are waiting for a stream slot. The engine caps
@@ -63,6 +65,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     onDelete,
     onArchive,
     onRestore,
+    onAudit,
     onClear,
     queuedCount = 0,
 }) => {
@@ -91,6 +94,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                 onDelete={onDelete}
                 onArchive={onArchive}
                 onRestore={onRestore}
+                onAudit={onAudit}
                 onClear={onClear}
                 onClose={() => chatContext?.toggleChat()}
                 tasksRefreshKey={tasksRefreshKey}

@@ -139,6 +139,7 @@ export interface AgentRunEnvelope {
     teamRun?: boolean
     temperature?: number
     maxTokens?: number
+    /** Legacy step budget; accepted for compatibility but no longer enforced by the client engine. */
     maxSteps?: number
     noTools?: boolean
     createdAt: number

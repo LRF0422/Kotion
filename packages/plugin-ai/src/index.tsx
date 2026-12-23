@@ -6,6 +6,7 @@ import { AIExtension } from "./ai"
 import { KernelHomePage } from "./ai/home/KernelHomePage"
 import { SourcesSheetView, WebSearchSourcesCard, webSearchArtifact } from "./ai/artifacts/WebSearchSources"
 import { chatDockPanel } from "./dock/ChatDockPanel"
+import { SESSION_AUDIT_TOOLS, sessionAuditSkill } from "./ai/session-audit-skill"
 
 interface AiPluginConfig extends PluginConfig {
     /**
@@ -28,6 +29,9 @@ class AiPlugin extends KPlugin<AiPluginConfig> {
 export const ai = new AiPlugin({
     status: '',
     name: 'AI Assistant',
+    // Agent-session audit is an AI-plugin capability: core registers the
+    // read-only tools, this plugin declares them and ships the methodology.
+    skills: [sessionAuditSkill],
     editorExtension: [AIExtension],
     dockPanels: [chatDockPanel],
     /**
@@ -36,6 +40,7 @@ export const ai = new AiPlugin({
      * that registers cards/sheets extends the conversation the same way.
      */
     agent: {
+        include: [...SESSION_AUDIT_TOOLS],
         toolRenderers: [
             // web_search is a backend builtin: the renderer also declares the
             // artifact mapping, so sources reach the shelf / working target.
@@ -175,6 +180,7 @@ export const ai = new AiPlugin({
                             "collapseChildren": "Collapse child chats",
                             "restore": "Restore",
                             "restoreChat": "Restore {{title}}",
+                            "auditChat": "Audit conversation",
                             "open": "Chat history",
                             "expand": "Show chat list",
                             "collapse": "Hide chat list",
@@ -329,6 +335,8 @@ export const ai = new AiPlugin({
                         "clearChat": "Clear current chat",
                         "close": "Close",
                         "deleteChat": "Delete {{title}}",
+                        "auditSessionTitle": "Audit: {{title}}",
+                        "auditPrompt": "Please audit the Agent conversation \"{{title}}\" (session ID: {{id}}).\n\nLoad the Agent Session Audit skill first, then use the session audit tools to read that conversation. Assess task completion, evidence and reliability, tool use, process quality, risks, and concrete improvements. This is a read-only audit — do not modify the audited conversation. Start with a short conclusion, then list key evidence and recommendations.",
                         "selectOptionHint": "Select an option to continue",
                         "customResponseHint": "Or provide a custom response",
                         "customResponsePlaceholder": "Type your response…",
@@ -510,6 +518,7 @@ export const ai = new AiPlugin({
                             "collapseChildren": "收起子会话",
                             "restore": "恢复",
                             "restoreChat": "恢复 {{title}}",
+                            "auditChat": "审计会话",
                             "open": "会话历史",
                             "expand": "展开会话列表",
                             "collapse": "收起会话列表",
@@ -658,6 +667,8 @@ export const ai = new AiPlugin({
                         "clearChat": "清空当前对话",
                         "close": "关闭",
                         "deleteChat": "删除 {{title}}",
+                        "auditSessionTitle": "审计：{{title}}",
+                        "auditPrompt": "请审计 Agent 会话「{{title}}」（会话 ID：{{id}}）。\n\n请先加载 Agent Session Audit 技能，然后用会话审计工具读取该会话，从任务完成度、证据与可靠性、工具使用、过程质量、风险与改进建议等方面给出审计结论。\n只读审计，不要修改被审计会话。先给我一个简短结论，再列出关键证据和改进建议。",
                         "selectOptionHint": "选择一个选项以继续",
                         "customResponseHint": "或提供自定义回复",
                         "customResponsePlaceholder": "输入你的回复…",

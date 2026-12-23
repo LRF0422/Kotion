@@ -38,6 +38,7 @@ import { MessageBubble } from "../menu/MessageBubble"
 import { useSessionTranscript } from "../menu/use-session-transcript"
 import type { ChatPanelControls } from "../menu/use-session-actions"
 import type { ChatTabStatus } from "../menu/chat/ChatTabs"
+import { takeSessionPrompt } from "../menu/chat-sessions"
 import type { ChatSessionMeta } from "../menu/chat-sessions"
 import { selectFinalAnswer, toolCallsToSteps } from "../menu/chat-helpers"
 import { isRenderableMessage } from "../menu/message-visibility"
@@ -107,6 +108,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
     const { t } = useTranslation()
     const [sessionError, setSessionError] = useState<string | null>(null)
     const [input, setInput] = useState('')
+    const pendingPromptConsumedRef = useRef(false)
     // Image attachments: handed to the model as multimodal content parts.
     const [pendingImages, setPendingImages] = useState<AgentImageData[]>([])
     const [imageError, setImageError] = useState<string | null>(null)
@@ -122,6 +124,16 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         boundPageTitle: session?.targetPage?.title,
         meta: session,
     })
+
+    // A session-list audit action may leave a ready-to-send prompt for this
+    // freshly created conversation. Fill the composer once the transcript is
+    // initialized; the user still decides when to send.
+    useEffect(() => {
+        if (loadingTranscript || pendingPromptConsumedRef.current) return
+        pendingPromptConsumedRef.current = true
+        const pending = takeSessionPrompt(sessionId)
+        if (pending && !input.trim()) setInput(pending)
+    }, [sessionId, loadingTranscript, input])
 
     // Agent dynamic forms still waiting for the user in THIS conversation. The
     // chat header board (same registry) is the cross-conversation inbox; this is

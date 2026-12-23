@@ -108,6 +108,7 @@ export const ExpandableChatDemo: React.FC<{
         activateSession,
         closeTab,
         createSession,
+        auditSession,
         deleteSession,
         archiveSession,
         restoreSession,
@@ -179,6 +180,11 @@ export const ExpandableChatDemo: React.FC<{
         archiveSession,
         restoreSession,
     })
+
+    const handleAuditSession = useCallback((id: string) => {
+        const target = allSessions.find(session => session.id === id)
+        if (target) auditSession(target)
+    }, [allSessions, auditSession])
 
     const anyRunning = openSessionIds.some(id => {
         const status = runStatus[id]
@@ -306,6 +312,7 @@ export const ExpandableChatDemo: React.FC<{
                     onDelete={handleDeleteSession}
                     onArchive={handleArchiveSession}
                     onRestore={handleRestoreSession}
+                    onAudit={handleAuditSession}
                     onClear={handleClearChat}
                     queuedCount={queuedCount}
                 />

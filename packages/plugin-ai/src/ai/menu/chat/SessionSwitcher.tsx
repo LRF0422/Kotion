@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from '@kn/common'
-import { Archive, ArchiveRestore, AtSign, Bot, ChevronDown, Plus, Users, X, Check } from '@kn/icon'
+import { Archive, ArchiveRestore, AtSign, Bot, ChevronDown, Plus, ScanSearch, Users, X, Check } from '@kn/icon'
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -28,6 +28,8 @@ interface SessionSwitcherProps {
     onArchive: (id: string) => void
     /** Bring an archived conversation back into the main list. */
     onRestore: (id: string) => void
+    /** Open a new audit conversation aimed at this one. */
+    onAudit: (id: string) => void
     /**
      * `title` (default) shows the active conversation as the trigger — the
      * switcher IS the header. `icon` is for headers that already show the
@@ -54,6 +56,7 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
     onDelete,
     onArchive,
     onRestore,
+    onAudit,
     variant = 'title',
 }) => {
     const { t } = useTranslation()
@@ -95,6 +98,12 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
         onRestore(id)
     }, [onRestore])
 
+    const handleAudit = useCallback((e: React.MouseEvent, id: string) => {
+        e.stopPropagation()
+        e.preventDefault()
+        onAudit(id)
+    }, [onAudit])
+
     /**
      * One history row. Archived rows keep the same shape (so their title/status
      * stays recognisable) but offer RESTORE instead of archive and recede
@@ -109,6 +118,10 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
         const actionLabel = archived
             ? t('ai.chat.sessions.restoreChat', { title })
             : t('ai.chat.sessions.archiveChat', { title })
+        const auditLabel = t('ai.chat.sessions.auditChat', {
+            title,
+            defaultValue: '审计会话',
+        })
         return (
             <DropdownMenuItem
                 key={s.id}
@@ -156,6 +169,20 @@ export const SessionSwitcher: React.FC<SessionSwitcherProps> = ({
                         <span className="truncate">{pageTitle}</span>
                     </span>
                 )}
+                <button
+                    type="button"
+                    onClick={(e) => handleAudit(e, s.id)}
+                    aria-label={auditLabel}
+                    title={auditLabel}
+                    className={
+                        'flex items-center justify-center h-4 w-4 rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground transition-colors ' +
+                        (isActive
+                            ? 'opacity-70 hover:opacity-100'
+                            : 'opacity-0 group-hover:opacity-100')
+                    }
+                >
+                    <ScanSearch className="h-3 w-3" />
+                </button>
                 <button
                     type="button"
                     onClick={(e) => (archived ? handleRestore(e, s.id) : handleArchive(e, s.id))}

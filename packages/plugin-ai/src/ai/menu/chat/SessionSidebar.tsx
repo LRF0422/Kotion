@@ -13,6 +13,7 @@ import {
     MoreHorizontal,
     Pencil,
     Plus,
+    ScanSearch,
     Trash2,
     Users,
     X,
@@ -79,6 +80,8 @@ export interface SessionSidebarProps {
     onArchive: (id: string) => void
     /** Bring an archived conversation back into the main list. */
     onRestore: (id: string) => void
+    /** Open a new audit conversation aimed at this one. */
+    onAudit: (id: string) => void
     /** User-created conversation folders, already in display order. */
     groups: ChatSessionGroup[]
     /** Create a folder; returns its id (null when the name is blank / capped). */
@@ -129,6 +132,7 @@ const SessionRow: React.FC<{
     onDelete: () => void
     onArchive: () => void
     onRestore: () => void
+    onAudit: () => void
     onMove: (groupId: string | null) => void
     rowRef?: React.Ref<HTMLDivElement>
 }> = ({
@@ -145,6 +149,7 @@ const SessionRow: React.FC<{
     onDelete,
     onArchive,
     onRestore,
+    onAudit,
     onMove,
     rowRef,
 }) => {
@@ -164,6 +169,10 @@ const SessionRow: React.FC<{
     const moveLabel = t('ai.chat.sessions.groups.moveTo')
     const archiveLabel = t('ai.chat.sessions.archiveChat', { title })
     const restoreLabel = t('ai.chat.sessions.restoreChat', { title })
+    const auditLabel = t('ai.chat.sessions.auditChat', {
+        title,
+        defaultValue: '审计会话',
+    })
     // Row actions stay out of the way on a mouse, but a touch screen has no
     // hover: there they are always visible (max-md = the mobile sheet).
     const actionVisibility = cn(
@@ -318,6 +327,19 @@ const SessionRow: React.FC<{
                 )}
                 <button
                     type="button"
+                    aria-label={auditLabel}
+                    title={auditLabel}
+                    onClick={(event) => {
+                        event.stopPropagation()
+                        event.preventDefault()
+                        onAudit()
+                    }}
+                    className={actionClass}
+                >
+                    <ScanSearch className="h-3 w-3" />
+                </button>
+                <button
+                    type="button"
                     aria-label={archived ? restoreLabel : archiveLabel}
                     title={archived ? restoreLabel : archiveLabel}
                     onClick={(event) => {
@@ -456,6 +478,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
     onDelete,
     onArchive,
     onRestore,
+    onAudit,
     groups,
     onCreateGroup,
     onRenameGroup,
@@ -605,6 +628,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({
                     onDelete={() => onDelete(session.id)}
                     onArchive={() => onArchive(session.id)}
                     onRestore={() => onRestore(session.id)}
+                    onAudit={() => onAudit(session.id)}
                     onMove={groupId => onMoveSession(session.id, groupId)}
                 />
                 {hasChildren && !collapsed && (() => {

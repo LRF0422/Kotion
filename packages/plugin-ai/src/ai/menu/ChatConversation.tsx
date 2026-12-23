@@ -66,6 +66,7 @@ import {
     classifyError,
 } from "./chat-types"
 import type { BlockReference, Message } from "./chat-types"
+import { takeSessionPrompt } from "./chat-sessions"
 import type { ChatSessionMeta, ChatTargetPage } from "./chat-sessions"
 import { useSessionTranscript } from "./use-session-transcript"
 import {
@@ -1204,6 +1205,17 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     const [pendingImages, setPendingImages] = useState<AgentImageData[]>([])
     const [imageError, setImageError] = useState<string | null>(null)
     const [error, setError] = useState<ChatError | null>(null)
+    const pendingPromptConsumedRef = useRef(false)
+
+    // A session-list action can create this conversation with a ready-to-send
+    // prompt (the audit entry point). Fill the composer once the transcript
+    // settles; sending remains the user's choice.
+    useEffect(() => {
+        if (loadingTranscript || pendingPromptConsumedRef.current) return
+        pendingPromptConsumedRef.current = true
+        const pending = takeSessionPrompt(sessionId)
+        if (pending && !input.trim()) setInput(pending)
+    }, [sessionId, loadingTranscript, input])
 
     const handleAddImages = useCallback(async (files: File[]) => {
         // A model the backend knows cannot see images would have the parts

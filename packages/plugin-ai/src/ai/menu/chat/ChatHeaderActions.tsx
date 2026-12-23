@@ -26,6 +26,8 @@ export interface ChatHeaderActionsProps {
     onArchive: (id: string) => void
     /** Bring an archived conversation back into the main list. */
     onRestore: (id: string) => void
+    /** Open a new audit conversation aimed at this one. */
+    onAudit: (id: string) => void
     onClear: () => void
     /**
      * Collapse/close the chat. Omitted on a full-page surface, where there is
@@ -70,6 +72,7 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
     onDelete,
     onArchive,
     onRestore,
+    onAudit,
     onClear,
     onClose,
     showHistory = true,
@@ -120,6 +123,7 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
                             onDelete={onDelete}
                             onArchive={onArchive}
                             onRestore={onRestore}
+                            onAudit={onAudit}
                         />
                     )}
                     <Tooltip>

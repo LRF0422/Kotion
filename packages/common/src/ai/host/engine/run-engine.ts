@@ -332,11 +332,10 @@ export class AgentRunEngine {
                     return this.outcome('parked')
                 }
 
-                if (this.runState!.nextStep > this.runState!.maxSteps) {
-                    await this.parkForBudget()
-                    return this.outcome('parked')
-                }
-
+                // No step-budget suspension: a run keeps stepping until it
+                // reaches a terminal state or is cancelled. `maxSteps` and the
+                // legacy `budget_decision` input are kept so old checkpoints
+                // and already-parked runs still restore/resume.
                 await this.saveCheckpoint()
                 this.journal!.append({ type: 'step.started', step: this.runState!.nextStep })
 
@@ -1056,15 +1055,6 @@ export class AgentRunEngine {
             reason: 'plan_approval',
             pendingCallIds: this.runState!.pendingPlanCallId ? [this.runState!.pendingPlanCallId] : undefined,
         })
-        await this.journal!.flush()
-    }
-
-    private async parkForBudget(): Promise<void> {
-        this.transition({ type: 'run.suspended', reason: 'budget' })
-        this.runState!.suspendReason = 'budget'
-        await this.journal!.flush()
-        await this.saveCheckpoint()
-        this.journal!.append({ type: 'run.suspended', reason: 'budget' })
         await this.journal!.flush()
     }
 

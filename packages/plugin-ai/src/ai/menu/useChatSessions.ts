@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { AGENT_SESSIONS_CHANGED_EVENT, AGENT_SESSION_UPSERTED_EVENT } from '@kn/common'
+import { AGENT_SESSIONS_CHANGED_EVENT, AGENT_SESSION_UPSERTED_EVENT, i18n } from '@kn/common'
 
 import type { Message } from './chat-types'
 import {
@@ -24,6 +24,7 @@ import {
     saveOpenTabs,
     setActiveId,
     sortGroups,
+    stashSessionPrompt,
 } from './chat-sessions'
 import { mergeGroupMeta, mergeSessionMeta, sameSessionClientFields } from './chat-session-merge'
 import { planOpenTab } from './chat/tab-eviction'
@@ -74,7 +75,13 @@ export interface UseChatSessionsResult {
      * Create a brand-new conversation, open it as a tab and focus it.
      * Pass `groupId` to start it inside one of the user's folders.
      */
-    createSession: (boundPage?: ChatTargetPage, groupId?: string) => string
+    createSession: (boundPage?: ChatTargetPage, groupId?: string, title?: string) => string
+    /**
+     * Create a new conversation aimed at auditing another one: opens/focuses
+     * it and leaves a ready-to-send audit prompt in its composer. The user can
+     * edit the prompt before sending; the audit itself is a normal agent turn.
+     */
+    auditSession: (target: ChatSessionMeta) => string
     /** Delete a conversation and close its tab. */
     deleteSession: (id: string) => void
     /**
@@ -394,7 +401,11 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         [sessions, activeSessionId],
     )
 
-    const createSession = useCallback((boundPage?: ChatTargetPage, groupId?: string): string => {
+    const createSession = useCallback((
+        boundPage?: ChatTargetPage,
+        groupId?: string,
+        title?: string,
+    ): string => {
         const id = generateSessionId()
         // Only a folder that still exists can own the new conversation; a stale
         // id would otherwise park the chat in "ungrouped" without telling anyone.
@@ -402,6 +413,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             ? groupId
             : undefined
         const meta = createMeta(id, boundPage, targetGroup)
+        if (title && title.trim()) meta.title = title.trim()
         const next = [meta, ...sessionsRef.current]
         sessionsRef.current = next
         saveIndex(next)
@@ -413,6 +425,29 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         }
         return id
     }, [focus, openTab])
+
+    /**
+     * "Audit this conversation": a fresh conversation with the target id/title
+     * baked into a prefilled prompt. Nothing is sent until the user submits,
+     * so they can narrow the audit scope (security / completion / tools …).
+     */
+    const auditSession = useCallback((target: ChatSessionMeta): string => {
+        const targetTitle = target.title || i18n.t('ai.chat.newChat')
+        const shortTitle = targetTitle.length > 60 ? targetTitle.slice(0, 60) + '…' : targetTitle
+        const title = i18n.t('ai.chat.auditSessionTitle', {
+            title: shortTitle,
+            defaultValue: `审计：${shortTitle}`,
+        })
+        const id = createSession(undefined, undefined, title)
+        stashSessionPrompt(id, i18n.t('ai.chat.auditPrompt', {
+            title: targetTitle,
+            id: target.id,
+            defaultValue: `请审计 Agent 会话「${targetTitle}」（会话 ID：${target.id}）。\n\n`
+                + '请先加载 Agent Session Audit 技能，然后用会话审计工具读取该会话，从任务完成度、证据与可靠性、工具使用、过程质量、风险与改进建议等方面给出审计结论。\n'
+                + '只读审计，不要修改被审计会话。先给我一个简短结论，再列出关键证据和改进建议。',
+        }))
+        return id
+    }, [createSession])
 
     const closeTab = useCallback((id: string) => {
         if (!id) return
@@ -657,6 +692,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         activateSession,
         closeTab,
         createSession,
+        auditSession,
         deleteSession,
         archiveSession,
         restoreSession,

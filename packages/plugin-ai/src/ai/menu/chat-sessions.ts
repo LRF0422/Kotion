@@ -33,6 +33,25 @@ const LEGACY_SESSION_KEY = 'agent-session-id'
 const LEGACY_SESSION_TS_KEY = 'agent-session-timestamp'
 const LEGACY_CONVERSATION_KEY = 'agent-conversation-id'
 
+/**
+ * One-shot composer prompts for conversations that were just created by an
+ * action (for example "audit this conversation"). Kept in memory only: it is
+ * UI intent, not transcript data, and is consumed by the panel's first mount.
+ */
+const pendingSessionPrompts = new Map<string, string>()
+
+export function stashSessionPrompt(sessionId: string, prompt: string): void {
+    if (!sessionId || !prompt) return
+    pendingSessionPrompts.set(sessionId, prompt)
+}
+
+export function takeSessionPrompt(sessionId: string): string | null {
+    const prompt = pendingSessionPrompts.get(sessionId)
+    if (prompt === undefined) return null
+    pendingSessionPrompts.delete(sessionId)
+    return prompt
+}
+
 // ─── Limits ────────────────────────────────────────────────────────
 /** Cap applied only when seeding the pre-migration import copy. */
 export const MAX_MESSAGES_PER_SESSION = 100

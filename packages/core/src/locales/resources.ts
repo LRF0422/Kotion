@@ -1325,6 +1325,9 @@ export const resources = {
             "getLongTask": "获取插件任务",
             "getLongTaskLogs": "获取任务日志",
             "cancelLongTask": "取消插件任务",
+            "listAgentSessions": "列出 Agent 会话",
+            "readAgentSession": "读取 Agent 会话",
+            "searchAgentSession": "搜索 Agent 会话",
           },
           // Per-call titles: `{{name}}` is the call's own subject (page title,
           // query, skill name…), `{{from}}`/`{{count}}` are numeric. A call
@@ -3147,6 +3150,9 @@ export const resources = {
             "getLongTask": "Get Plugin Task",
             "getLongTaskLogs": "Get Task Logs",
             "cancelLongTask": "Cancel Plugin Task",
+            "listAgentSessions": "List Agent Sessions",
+            "readAgentSession": "Read Agent Session",
+            "searchAgentSession": "Search Agent Session",
           },
           // Per-call titles: `{{name}}` is the call's own subject (page title,
           // query, skill name…), `{{from}}`/`{{count}}` are numeric. A call
