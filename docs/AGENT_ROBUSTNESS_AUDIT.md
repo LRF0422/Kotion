@@ -18,8 +18,8 @@
    legacy `maxSteps` 仍不强制，时长/token/工具调用预算和可恢复暂停仍未实现。
 2. **会话级总量仍无最终上限**：envelope/checkpoint/finalize 现在只带受限历史窗口；但完整规范
    日志仍保留在 session 列中并每轮全量重写，host 辅助表也没有保留清理。
-3. **终态收尾与恢复仍有不一致窗口**：terminal 事件的本地发布早于 flush；被回收的非终态 run
-   与事件续接仍有断点（terminal 幂等行与投影已改为同事务，事件 replay 缺口已补齐）。
+3. **终态收尾与恢复仍有不一致窗口**：terminal 行/投影同事务、soft-skip 状态、终态事件
+   flush→finalize→publish 顺序和事件 replay 已补齐；被回收的非终态 run 与终态输入竞态仍是断点。
 4. **伸缩性**：goal/team 的全局扫描、reaper/补投影查询、会话列表 OFFSET 分页、单调度线程、
    LLM 代理的同步配额等待，在多用户/长会话下会放大延迟和资源占用。
 
@@ -38,12 +38,21 @@
 | 长会话进入 envelope 的体积 | 新增客户端历史窗口（最多 400 条 / 约 2MB UTF-8，字节上限对任意消息数量生效），旧轮次折叠为诉求摘要；`historyInsertIndex` 同时写到 `agent_run.history_insert_index`（V60），finalize/repair 不再依赖 envelope 是否可读。完整规范日志和 UI 投影不变 |
 | 超大事件打死整条 run | `fitOversizedEvent` 现在也截断 `content`/`plan`、把超大 `args` 换成合法截断标记，并对其它字段做最后一级通用压缩；最终 transcript 仍从完整 state 投影 |
 | 终态 run 内存无界 | manager 默认只保留最近 100 个终态 run（可配 `maxRetainedTerminalRuns`，0 关闭）；只在 engine 任务（含 finalize）结束后淘汰、按完成顺序，并保护仍在活跃父 run 的 delegations 中的子 run |
-| delegate 扇出无限制 | 服务端创建子 run 时校验父 run 存在、同用户/租户、非空 parentId，沿父链计算真实嵌套深度，并限制父 run 的活跃直接子 run 数（默认深度 2、每父 16 个活跃；depth=0 表示禁止 delegate） |
+| delegate 扇出无限制 | 服务端创建子 run 时对父 run 行加 `FOR UPDATE` 锁，校验存在、同用户/租户、非空 parentId、非终态，沿父链计算真实嵌套深度，并限制活跃直接子 run 数（默认深度 2、每父 16 个活跃；depth=0 表示禁止 delegate） |
 | 调度线程互相阻塞 | `spring.task.scheduling.pool.size=4`，reaper、补投影、后台任务租约清扫和事件留存清扫不再共享唯一线程 |
 | 补投影失败风暴 | V59 给 `agent_run` 加 `projection_attempts`/`projection_next_attempt_at`/`projection_last_error`；repair 只处理超过 120s 且无活租约的 run，失败按 1m→2m→…→6h 指数退避，成功后清零 |
 | run 无限循环兜底 | 新增独立于 legacy `maxSteps` 的 `safetyMaxSteps`（默认 5000，服务端配置、envelope 下发）；客户端超限以 `run_step_limit` 失败并明确报错，避免 goal/team/plugin 等无交互 run 永久循环 |
 | 当前 run 的重复读误报 | `consumeLoopNudge` 只扫描 `inputMessageCount` 之后的当前 run 消息，旧会话里的相同调用不再让新 run 首轮就消耗 nudge 预算 |
 | parked 状态的 ack 抖动 | `consumeInbox` 应用输入后，若 run 即将因 pending tool/plan 返回 parked 且有未 ack 输入，先写一次 checkpoint；写失败则保持 pending 安全重放 |
+| 投影 soft-skip 无重试 | V61 给 `agent_run_terminal` 加 `projected`（新行 0、完成/无目标置 1）；finalize 对已有 0 行加锁接管，reaper 按 `projectionSettled` 记录失败/退避，soft-skip 不再被当成已投影 |
+| 终态事件时序 | 终态事件改为 `flush → finalize → publish`；manager 在本地任务未 settle 时忽略 heartbeat.terminal，事件 drain 也不提前吐出未发布的 durable 终态 |
+| delegate 并发竞态 | 父 run 行 `SELECT … FOR UPDATE` 锁住后再计数/插入；父 run 已终态或状态非法时拒绝创建子 run |
+| 终态 run 被淘汰后不可用 | 淘汰前保存轻量 `RunView` + 最后文本快照；`getView`/`streamEvents`/`waitForSubAgents` 可从快照或 durable 日志恢复 |
+| 用户动作级 create 幂等 | `CreateRunInput` 支持 `clientRequestId`；manager 原样传递，编辑器按用户动作生成稳定 key，成功创建/恢复后清理，重试复用同一个 key |
+| history index 越界 | projector 对显式 `historyInsertIndex` 不再静默 clamp；索引超出当前 canonical log 直接失败，交给 finalize 重试/backoff |
+| finalize 载荷上限 | 服务端按 checkpoint 字节上限校验客户端 finalize projection；超限时丢弃该 projection、回退到已存 checkpoint，避免超大 LONGTEXT 写入 |
+| 创建事务的 CAS 可见性 | `DefaultRunSupervisor.create/createChild` 改为 `READ_COMMITTED`，并发创建时 `prepareHistory` 的 CAS 重试能看到其他事务已提交的日志 |
+| history index 漂移 | V62 给 `agent_run` 加 `history_anchor`（创建时历史尾部消息的 SHA-256）；finalize 先验证原索引，再按锚点定位真实插入点，会话头被裁剪或别的 run 插入后也不会错位，找不到/多解则失败重试 |
 
 上面各项是这一次健壮性检查中落地的代码修复。其它项是已确认、尚未在本轮处理的风险。
 
@@ -66,45 +75,25 @@
 - 旧会话中的重复读读取被算进当前 run 的 loop nudge；parked 返回前应用了输入却不写 checkpoint
   → 分别收窄扫描范围和补 checkpoint。
 
-## 仍未解决（第二轮复审后）
+## 仍未解决（继续修复后）
 
-以下按剩余风险排序（前几项仍是高优先级，尚未在本轮代码中关闭）：
+以下按剩余风险排序（前几项仍是高优先级）：
 
-1. **投影 soft-skip 仍会留下带 terminal 行但没有 transcript 的 run**
-   - `RunTerminalStore` 在 `no_java_checkpoint` / `input_message_count_missing` 时正常返回并提交
-     `agent_run_terminal`；repair 以 terminal 行缺失为判据，因此不会重试。
-   - `SessionTranscriptProjector.onRunTerminal` 对 `eligible()==false`（例如 child session start
-     投影失败）静默返回，`RunTerminalStore` 仍记为 `projected=true`。
-   - 彻底修复需要 `projected_at` 状态（V61）或对 soft-skip 统一回滚，并让 reaper 按真实投影结果
-     更新 attempts；生产部署前应决定是否接受“无输出 run 也反复重试”的代价。
-2. **delegate 并发上限仍有竞态，且不检查 parent 是否已终态**
-   - 两个并发创建可以同时看到 15 个活跃子 run 后都插入；父 run 结束后仍可被请求创建子 run。
-   - 需要锁父行（如 `SELECT ... FOR UPDATE`）或原子计数/条件插入，并明确 terminal parent 的规则。
-3. **`historyInsertIndex` 是创建时快照，缺少前缀指纹**
-   - 若会话头被清空/导入/裁掉，或并发 root run 的投影顺序改变，索引可能漂移；projector 的
-     `min/max` 只会静默夹紧。需要保存前缀锚点并在 finalize 校验，或定义并发插入顺序。
-   - 终态事件仍在 finalize 之前发布；UI 可能在上轮投影落地前启动下一 run，后者会读到不含上轮
-     答案的旧 canonical log，进一步放大索引/内容错位。需要约束终态通知、投影和下一 run 的先后。
-4. **终态 run 超过保留上限后不可再由 manager 重新 attach/stream**
-   - 本轮保护了活跃父 run 的 child，并按完成顺序淘汰；但超过上限且没有任何活跃引用时，旧
-     terminal run 仍无法经 manager 重放（只能走 transcript/durable event 读）。若要完全等价旧行为，
-     需保留轻量 terminal record 或让 terminal `streamEvents` 从 durable 日志构建 channel。
-5. **`clientRequestId` 仍由 manager 每次 create 重新生成**
-   - 服务端已有按 `clientRequestId` 幂等，但客户端丢失 create 响应后重试会生成新 key，仍可能重复
-     创建 run/用户 turn。需要由用户动作/调用方传入稳定 key。
-6. **`sendMessage` 终态竞态会留下孤儿 input；终态 flush/finalize 期间到达的插话也未保留**
-   - 服务端可拒绝给 terminal run 的输入，或客户端撤回/ack 自己无法消费的输入；成功终态前需要
-     最后一次输入排空。
-7. **其他尚未关闭的审计项**：终态事件仍先本地发布后 flush/finalize；客户端 finalize 仍只重试
-   3 次且服务端无消息字节校验；完整规范日志仍无会话级容量上限/归档与 host 表 TTL；
-   `prepareHistory` 的 CAS/事务边界、`clientRequestId` 并发创建、旧 engine halt / closed 非终态
-   恢复、远端 pending input 窗口、远端 LLM 同步等待/SSE 超时、goal/team 全局扫描与会话列表
-   keyset 分页、UI 加载竞态/step 级虚拟化等仍在待办中。
+1. **终态输入竞态**
+   - `sendMessage` 在 append 成功而 run 随即终态时仍会返回 false 并留下 pending input；服务端目前
+     有意保留迟到输入（只供 UI 查询）。终态 flush/finalize 期间到达的插话也可能不在 checkpoint
+     中，成功终态前没有最后一次输入排空。
+2. **客户端 finalize 仍只重试 3 次**；补投影没有 dead-letter/尝试上限（服务端已对超大 finalize
+   projection 做回退，但仍非完整的增量协议）。
+3. **完整规范日志仍无会话级容量上限/归档与 host 表 TTL**；每轮仍全量读写两个 LONGTEXT。
+4. **其他仍待办**：`prepareHistory` 的 CAS/事务边界、同一 `clientRequestId` 并发创建、
+   旧 engine halt / closed 非终态 run 恢复、远端 pending input 窗口、远端 LLM 同步等待/SSE
+   超时、goal/team 全局扫描、会话列表 keyset 分页、UI 加载竞态/step 级虚拟化等。
 
 ### 发布注意
 
-- 本批需要先执行 V59、V60 两个迁移再部署服务端；V60 的 `history_insert_index` 是窗口运行
-  finalize 的权威插入点。
+- 本批需要先执行 V59、V60、V61、V62 四个迁移再部署服务端；V60 的 `history_insert_index`
+  是窗口运行的创建时索引，V62 `history_anchor` 负责在会话头移动后重新定位插入点。
 - 旧版服务端不认识 windowed envelope 的 `historyInsertIndex`，回滚服务端会让窗口运行在
   finalize 时按约 400 条窗口边界插入；必须按“服务端先升级、客户端后升级”的顺序发布，回滚时
   同时回滚客户端/清理 windowed 在途 run。
@@ -138,16 +127,13 @@
 
 本轮已修复：`terminal` 幂等行与投影同事务（`RunTerminalStore` 加 `@Transactional`）、
 读取 checkpoint 失败改为可重试；补投影已记录 attempts/next_attempt_at 并指数退避（上限 6h，
-成功清零），但**没有 dead-letter/尝试上限**，永久失败会持续低频重试到 7 天窗口结束。
+成功清零）；soft-skip 现在通过 `projected` 标志留给 repair 重试，终态事件在 flush 与
+finalize 之后才发布给 UI。但仍**没有 dead-letter/尝试上限**，永久失败会持续低频重试到 7 天窗口结束。
 以下为仍未处理的部分。
 
-1. **terminal 事件先本地发布、后 flush**：UI 收到 `run.completed` 后 manager 可能关闭并停心跳；
-   flush 失败时服务端仍是 RUNNING，租约过期后另一 host 接管可能重复最后一步。
-   - 建议：终态事件在 flush 成功后再发布给 UI（或 flush 失败时持续退避重试/租约丢失处理），
-     不要以本地终态为准关闭。
-2. **客户端 finalize 只重试 3 次**：之后仅告警；虽已有服务端补投影扫描和退避，但扫描仍没有
+1. **客户端 finalize 只重试 3 次**：之后仅告警；虽已有服务端补投影扫描和退避，但扫描仍没有
    dead-letter/告警。
-3. **finalize 请求仍携带窗口 + 本轮产出，服务端无消息数/字节校验**；大窗口或超长本轮产出可能
+2. **finalize 请求仍携带窗口 + 本轮产出，服务端无消息数/字节校验**；大窗口或超长本轮产出可能
    超出请求体或 30s 超时。建议增加大小校验，并进一步只传增量或引用 checkpoint。
 
 ### P1 恢复、并发与生命周期
@@ -200,9 +186,9 @@
 2. **收敛持久化体积**：envelope/checkpoint/finalize 已改受限窗口；完整会话日志还没有上限/归档/
    host 辅助表 TTL，每轮仍全量读写两个 LONGTEXT。
 3. **终态与恢复语义**：terminal 行与投影已原子化、补投影已退避、事件读取已补；终态事件
-   flush 顺序、dead-letter/告警、finalize 大小校验仍未做。
-4. **客户端生命周期**：终态 run 淘汰、事件 gap 补齐已做；halt 旧 engine、恢复 closed 非终态 run、
-   用户动作级幂等键、远端 pending input 窗口仍未做。
+   flush→finalize→publish 顺序与 soft-skip 状态已修；dead-letter/告警仍未做。
+4. **客户端生命周期**：终态 run 淘汰/快照、事件 gap 补齐、用户动作级 create 幂等已做；
+   halt 旧 engine、恢复 closed 非终态 run、终态输入竞态、远端 pending input 窗口仍未做。
 5. **伸缩与调度**：reaper SQL 过滤活租约、调度线程池已做；goal/team SQL 按 owner 过滤并去同步 LLM、
    会话列表 keyset 分页 + 索引、`/llm/stream` 异步配额/快速 429 + SSE 超时仍未做。
 6. **UI 与边界**：transcript 分页/step 级虚拟化；加载竞态、乐观消息本地 journal、错误分类；
@@ -212,9 +198,9 @@
 
 本轮改动后的测试：
 
-- Java：`knowledge-agent-skills` 模块全量 **615 tests, 0 failures, 0 errors**（含新增
+- Java：`knowledge-agent-skills` 模块全量 **621 tests, 0 failures, 0 errors**（含新增
   `HostRunEventStoreTest.readEvents...`、事件读端点映射、投影失败/CAS、分页/补投影、
   envelope 窗口与 `historyInsertIndex` 用例）。
-- TS：`pnpm --filter @kn/common check` 全量通过（agent-runtime 137、agent-manager 35、
+- TS：`pnpm --filter @kn/common check` 全量通过（agent-runtime 139、agent-manager 37、
   agent-context 21）；`@kn/common`、`@kn/core` 构建通过。
 - `pnpm check:agent-host-only` 通过；`git diff --check` 干净。

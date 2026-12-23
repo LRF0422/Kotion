@@ -66,6 +66,9 @@ public class AgentRun {
      */
     private Integer historyInsertIndex;
 
+    /** SHA-256 of the last few history messages at run creation. */
+    private String historyAnchor;
+
     private long promptTokens;
 
     private long completionTokens;

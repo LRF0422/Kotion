@@ -301,6 +301,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const startInFlightRef = useRef<Promise<void> | null>(null)
     /** Run created by the most recent successful `start` (fold-in target). */
     const lastStartRunIdRef = useRef<string | null>(null)
+    const createRequestRef = useRef<{ signature: string; id: string } | null>(null)
     /**
      * A user-initiated stop happened and the next run has not consumed it yet.
      * The stopped turn's partial work is already in the transcript, so without
@@ -583,8 +584,22 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         conversationId,
                     })
                 }
+                const utterance = lastUserUtterance(messages)
+                const requestSignature = conversationId + '|'
+                    + (utterance?.content ?? '') + '|'
+                    + JSON.stringify(utterance?.contentParts ?? [])
+                let createRequest = createRequestRef.current
+                if (!createRequest || createRequest.signature !== requestSignature) {
+                    createRequest = {
+                        signature: requestSignature,
+                        id: 'turn-' + Date.now().toString(36) + '-'
+                            + Math.random().toString(36).slice(2),
+                    }
+                    createRequestRef.current = createRequest
+                }
                 const run = await client.createRun({
                     conversationId,
+                    clientRequestId: createRequest.id,
                     messages,
                     tools: runTools,
                     skills: runSkills,
@@ -601,6 +616,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                     temperature: opts.temperature,
                     maxTokens: opts.maxTokens,
                 })
+                createRequestRef.current = null
                 if (!mountedRef.current || generation !== generationRef.current) {
                     await client.cancelRun(run.runId).catch(() => undefined)
                     return
@@ -633,6 +649,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                             })
                         }
                         if (lock.owns(conversationId)) lock.release(acquired)
+                        createRequestRef.current = null
                         await attachRef.current(thread.activeRunId)
                         return
                     }

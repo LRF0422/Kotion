@@ -964,6 +964,9 @@ CREATE TABLE IF NOT EXISTS `agent_run_terminal` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   COMMENT='run 终态结算（唯一键保证 finalize 只投影一次）';
 
+> 实际实现以代码/迁移为准：V61 另加 `projected`（新行 0，投影或确认无目标后置 1），
+> repair 会继续选中 `projected = 0` 或缺失的 terminal 行。
+
 -- ---------------------------------------------------------------
 -- D) 目标/团队：只在"不建通用租约"时才需要
 --    doc 用 agent_host_lease(kind=goal|team)，所以这两组列是可选项：
@@ -1111,7 +1114,7 @@ ALTER TABLE `agent_team`
 
 | 表 | 迁移 | 关键列 | 索引/唯一键 |
 |---|---|---|---|
-| `agent_run` | V7 | `run_id, conversation_id, parent_run_id, user_id, tenant_id, model, mode, space_id, page_id, status, finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, completion_tokens, cached_prompt_tokens(V8), create_time, update_time, projection_attempts/next_attempt_at/last_error(V59), history_insert_index(V60)` | `uk_run_id`、`idx_conversation_id`、`idx_parent_run_id`、`idx_user_id`、`idx_status_update` |
+| `agent_run` | V7 | `run_id, conversation_id, parent_run_id, user_id, tenant_id, model, mode, space_id, page_id, status, finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, completion_tokens, cached_prompt_tokens(V8), create_time, update_time, projection_attempts/next_attempt_at/last_error(V59), history_insert_index(V60), history_anchor(V62)` | `uk_run_id`、`idx_conversation_id`、`idx_parent_run_id`、`idx_user_id`、`idx_status_update` |
 | `agent_run_event` | V7 | `run_id, seq, event_type, payload` | `uk_run_seq(run_id,seq)`、`idx_run_id` |
 | `agent_run_checkpoint` | V7 | `run_id, seq, state_json` | `uk_run_id` |
 | `agent_thread` | V7 | `thread_id, user_id, tenant_id, title, summary, active_run_id` | `uk_thread_id`、`idx_user_id` |

@@ -879,6 +879,70 @@ class SessionTranscriptProjectorTest {
     }
 
     @Test
+    void refusesAHistoryInsertIndexBeyondTheCanonicalLog() throws Exception {
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setModelMessagesJson(
+                "[{\"m\":{\"role\":\"user\",\"content\":\"old-0\"},\"t\":1},"
+                + "{\"m\":{\"role\":\"assistant\",\"content\":\"old-1\"},\"t\":2}]");
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-2");
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setInputMessageCount(1);
+        checkpoint.setHistoryInsertIndex(99);
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                ChatMessage.builder().role("user").content("window").build(),
+                ChatMessage.builder().role("assistant").content("new-answer").build()
+        )));
+
+        assertThrows(IllegalStateException.class,
+                () -> projector.onRunTerminal(run("run-2"), checkpoint));
+    }
+
+    @Test
+    void historyAnchorRelocatesTheInsertionWhenTheCanonicalHeadMoved() throws Exception {
+        ChatMessage oldUser = user("old");
+        ChatMessage oldAnswer = ChatMessage.builder().role("assistant").content("old answer").build();
+        ChatMessage contextTurn = user("context");
+        ChatMessage newUser = user("new turn");
+        List<ChatMessage> original = Arrays.asList(oldUser, oldAnswer, contextTurn, newUser);
+        List<ChatMessage> canonical = new ArrayList<>();
+        canonical.add(user("prefix"));
+        canonical.addAll(original);
+
+        AgentChatSessionEntity existing = new AgentChatSessionEntity();
+        existing.setSessionId("conv-1");
+        existing.setTenantId(1L);
+        existing.setUserId(2L);
+        existing.setTitle("hi");
+        existing.setModelMessagesJson(modelLogJson(canonical));
+        when(store.get(1L, 2L, "conv-1")).thenReturn(existing);
+
+        Checkpoint checkpoint = new Checkpoint();
+        checkpoint.setRunId("run-2");
+        checkpoint.setSchemaVersion(1);
+        checkpoint.setInputMessageCount(original.size());
+        checkpoint.setHistoryInsertIndex(original.size());
+        checkpoint.setHistoryAnchor(projector.historyAnchor(original));
+        checkpoint.setMessages(new ArrayList<>(Arrays.asList(
+                oldUser, oldAnswer, contextTurn, newUser,
+                ChatMessage.builder().role("assistant").content("new answer").build()
+        )));
+
+        projector.onRunTerminal(run("run-2"), checkpoint);
+
+        JsonNode model = mapper.readTree(captureSaved().getModelMessagesJson());
+        assertEquals(6, model.size());
+        assertEquals("new turn", model.get(4).path("m").path("content").asText());
+        assertEquals("new answer", model.get(5).path("m").path("content").asText());
+    }
+
+    @Test
     void terminalProjectionFailurePropagatesInsteadOfReportingSuccess() {
         when(store.get(1L, 2L, "conv-1")).thenReturn(null);
         when(store.saveTranscriptCas(any(AgentChatSessionEntity.class))).thenReturn(false);
@@ -986,6 +1050,17 @@ class SessionTranscriptProjectorTest {
 
     private ChatMessage user(String content) {
         return ChatMessage.builder().role("user").content(content).build();
+    }
+
+    private String modelLogJson(List<ChatMessage> messages) throws Exception {
+        ArrayNode array = mapper.createArrayNode();
+        for (ChatMessage message : messages) {
+            ObjectNode entry = mapper.createObjectNode();
+            entry.set("m", mapper.valueToTree(message));
+            entry.put("t", 1L);
+            array.add(entry);
+        }
+        return mapper.writeValueAsString(array);
     }
 
     private ChatMessage.ToolCallInfo toolCall(String id) {

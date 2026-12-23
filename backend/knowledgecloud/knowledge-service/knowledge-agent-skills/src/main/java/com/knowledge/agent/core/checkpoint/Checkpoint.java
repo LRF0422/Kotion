@@ -64,6 +64,14 @@ public class Checkpoint {
     @JsonIgnore
     private Integer historyInsertIndex;
 
+    /**
+     * Hash of the last few messages at the end of this run's history. Lets the
+     * projector relocate the insertion end if the canonical head was trimmed or
+     * other runs inserted around it. Server-only.
+     */
+    @JsonIgnore
+    private String historyAnchor;
+
     /** Step budget per grant cycle (defaults from config; sub-runs may differ). */
     private Integer maxSteps;
 

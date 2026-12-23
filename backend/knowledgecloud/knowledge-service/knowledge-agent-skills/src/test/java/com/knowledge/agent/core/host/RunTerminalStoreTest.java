@@ -7,6 +7,7 @@ import com.knowledge.agent.core.checkpoint.CheckpointStore;
 import com.knowledge.agent.core.config.AgentCoreProperties;
 import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.entity.AgentRunEnvelopeEntity;
+import com.knowledge.agent.core.entity.AgentRunTerminalEntity;
 import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import com.knowledge.agent.core.mapper.AgentRunTerminalMapper;
@@ -67,11 +68,15 @@ class RunTerminalStoreTest {
     void secondFinalizeIsIdempotent() {
         when(runMapper.selectByRunId("r1")).thenReturn(run("COMPLETED"));
         when(terminalMapper.insertIfAbsent(any())).thenReturn(0);
+        AgentRunTerminalEntity terminal = new AgentRunTerminalEntity();
+        terminal.setProjected(Boolean.TRUE);
+        when(terminalMapper.selectForUpdate("r1")).thenReturn(terminal);
 
         RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 4L);
 
         assertTrue(outcome.isFinalized());
-        assertFalse(outcome.isProjected());
+        assertTrue(outcome.isProjected());
+        assertTrue(outcome.isProjectionSettled());
         assertEquals("already_finalized", outcome.getReason());
         verify(projector, never()).onRunTerminal(any(), any());
     }
@@ -82,6 +87,7 @@ class RunTerminalStoreTest {
         when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
         when(envelopeMapper.selectByRunId("r1")).thenReturn(envelope(
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"}]}"));
+        when(projector.onRunTerminal(any(), any())).thenReturn(true);
         Checkpoint checkpoint = checkpoint(Arrays.asList("a", "b", "c"), 0);
 
         RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L, checkpoint);
@@ -99,6 +105,7 @@ class RunTerminalStoreTest {
         when(envelopeMapper.selectByRunId("r1")).thenReturn(envelope(
                 "{\"messages\":[{\"role\":\"user\"},{\"role\":\"assistant\"}],"
                 + "\"historyInsertIndex\":7}"));
+        when(projector.onRunTerminal(any(), any())).thenReturn(true);
 
         RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
                 checkpoint(Arrays.asList("window", "produced"), 0));
@@ -116,6 +123,7 @@ class RunTerminalStoreTest {
         when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
         when(envelopeMapper.selectByRunId("r1"))
                 .thenThrow(new IllegalStateException("envelope store unavailable"));
+        when(projector.onRunTerminal(any(), any())).thenReturn(true);
 
         RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
                 checkpoint(Arrays.asList("window", "produced"), 2));
@@ -138,7 +146,41 @@ class RunTerminalStoreTest {
 
         assertFalse(outcome.isProjected());
         assertEquals("input_message_count_missing", outcome.getReason());
+        assertFalse(outcome.isProjectionSettled());
         verify(projector, never()).onRunTerminal(any(), any());
+        verify(terminalMapper, never()).markProjected("r1");
+    }
+
+    @Test
+    void aLaterFinalizeCanFinishAnUnprojectedTerminalRow() {
+        when(runMapper.selectByRunId("r1")).thenReturn(run("COMPLETED"));
+        when(terminalMapper.insertIfAbsent(any())).thenReturn(0);
+        AgentRunTerminalEntity terminal = new AgentRunTerminalEntity();
+        terminal.setProjected(Boolean.FALSE);
+        when(terminalMapper.selectForUpdate("r1")).thenReturn(terminal);
+        when(projector.onRunTerminal(any(), any())).thenReturn(true);
+
+        RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
+                checkpoint(Arrays.asList("window", "produced"), 2));
+
+        assertTrue(outcome.isProjected());
+        assertTrue(outcome.isProjectionSettled());
+        verify(terminalMapper).markProjected("r1");
+    }
+
+    @Test
+    void aDefinitiveNoTargetProjectionSettlesWithoutClaimingItWrote() {
+        when(runMapper.selectByRunId("r1")).thenReturn(run("COMPLETED"));
+        when(terminalMapper.insertIfAbsent(any())).thenReturn(1);
+        when(projector.onRunTerminal(any(), any())).thenReturn(false);
+
+        RunTerminalStore.FinalizeOutcome outcome = store.finalizeRun(run("COMPLETED"), 7L,
+                checkpoint(Arrays.asList("window", "produced"), 2));
+
+        assertFalse(outcome.isProjected());
+        assertTrue(outcome.isProjectionSettled());
+        assertEquals("not_eligible", outcome.getReason());
+        verify(terminalMapper).markProjected("r1");
     }
 
     @Test

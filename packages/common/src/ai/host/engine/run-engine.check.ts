@@ -77,7 +77,8 @@ function engineFor(
     memory?: import('./native-tools').AgentMemoryPort,
     web?: import('./native-tools').AgentWebPort,
     subAgents?: import('./native-tools').AgentSubAgentPort,
-    team?: import('./native-tools').AgentTeamPort
+    team?: import('./native-tools').AgentTeamPort,
+    onEvent?: (event: AgentEvent) => void
 ): AgentRunEngine {
     return new AgentRunEngine({
         state,
@@ -87,6 +88,7 @@ function engineFor(
         web,
         subAgents,
         team,
+        onEvent,
     })
 }
 
@@ -160,6 +162,37 @@ console.log('\nplain text run')
     check('the run was finalized exactly once', state.runs.get('run-1')!.finalized)
     check('the final checkpoint covers every event except the terminal one',
         state.runs.get('run-1')!.checkpoint?.seq === state.runs.get('run-1')!.lastSeq - 1)
+}
+
+// The UI may start the next turn as soon as it sees run.completed, so that
+// event must not be published until the previous turn's finalize has landed.
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    const llm = new ScriptedLlm([textScript('ordered answer')])
+    let releaseFinalize: () => void = () => undefined
+    const finalizeGate = new Promise<void>(resolve => { releaseFinalize = resolve })
+    let enteredFinalize: () => void = () => undefined
+    const finalizeEntered = new Promise<void>(resolve => { enteredFinalize = resolve })
+    const originalFinalize = state.finalizeRun.bind(state)
+    ;(state as any).finalizeRun = async (...args: any[]) => {
+        enteredFinalize()
+        await finalizeGate
+        return (originalFinalize as any)(...args)
+    }
+    let terminalPublished = false
+    const engine = engineFor(state, llm, undefined, undefined, undefined, undefined,
+        event => {
+            if (event.type === 'run.completed') terminalPublished = true
+        })
+    const running = start(state, engine)
+    await finalizeEntered
+    check('run.completed is withheld while finalize is still running',
+        !terminalPublished)
+    releaseFinalize()
+    const outcome = await running
+    check('run.completed is published after finalize resolves',
+        terminalPublished && outcome.status === 'COMPLETED',
+        { terminalPublished, outcome })
 }
 
 // ============================================================================

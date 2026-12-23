@@ -300,6 +300,21 @@ public class AgentHostController {
             projection.setInputMessageCount(request.getInputMessageCount() == null
                     ? 0 : request.getInputMessageCount().intValue());
             projection.setSchemaVersion(request.getSchemaVersion());
+            // The client projection is the best source, but it must not become
+            // an unbounded LONGTEXT write. Fall back to the stored (compacted)
+            // checkpoint when the finalize payload itself is too large.
+            try {
+                int bytes = objectMapper.writeValueAsBytes(request.getMessages()).length;
+                int max = properties.getHost().getMaxCheckpointBytes();
+                if (max > 0 && bytes > max) {
+                    log.warn("Finalize {}: dropping oversized client projection ({} bytes > {})",
+                            runId, Integer.valueOf(bytes), Integer.valueOf(max));
+                    projection = null;
+                }
+            } catch (Exception e) {
+                log.warn("Finalize {}: could not size client projection: {}", runId, e.toString());
+                projection = null;
+            }
         }
         RunTerminalStore.FinalizeOutcome outcome = terminalStore.finalizeRun(run,
                 request == null ? null : request.getBaseSeq(), projection);

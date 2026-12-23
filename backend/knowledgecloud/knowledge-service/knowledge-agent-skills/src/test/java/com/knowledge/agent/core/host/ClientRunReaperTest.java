@@ -107,6 +107,31 @@ class ClientRunReaperTest {
         verify(mapper, never()).clearProjectionFailure("r4");
     }
 
+    @Test
+    void recordsAnAttemptWhenFinalizeLeavesTheProjectionUnsettled() {
+        AgentRunMapper mapper = mock(AgentRunMapper.class);
+        HostLeaseStore leases = mock(HostLeaseStore.class);
+        RunTerminalStore terminals = mock(RunTerminalStore.class);
+        ThreadStore threads = mock(ThreadStore.class);
+        ClientRunReaper reaper = new ClientRunReaper(mapper, leases, terminals, threads);
+
+        AgentRunEntity terminal = run("r5", "c5");
+        terminal.setStatus("COMPLETED");
+        when(mapper.selectTerminalUnprojected(anyLong(), anyLong(), anyLong(), eq(20)))
+                .thenReturn(Collections.singletonList(terminal));
+        RunTerminalStore.FinalizeOutcome outcome = new RunTerminalStore.FinalizeOutcome();
+        outcome.setFinalized(true);
+        outcome.setProjectionSettled(false);
+        outcome.setReason("no_java_checkpoint");
+        when(terminals.finalizeRun(terminal, null)).thenReturn(outcome);
+
+        reaper.repairUnprojectedTerminals();
+
+        verify(mapper).recordProjectionFailure(eq("r5"), eq(1), anyLong(),
+                eq("projection unsettled: no_java_checkpoint"));
+        verify(mapper, never()).clearProjectionFailure("r5");
+    }
+
     private static AgentRunEntity run(String runId, String conversationId) {
         AgentRunEntity run = new AgentRunEntity();
         run.setRunId(runId);

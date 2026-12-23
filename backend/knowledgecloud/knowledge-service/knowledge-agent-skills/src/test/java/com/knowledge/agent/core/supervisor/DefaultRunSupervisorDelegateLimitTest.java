@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.knowledge.agent.core.checkpoint.CheckpointStore;
 import com.knowledge.agent.core.config.AgentCoreProperties;
 import com.knowledge.agent.core.context.ContextManager;
+import com.knowledge.agent.core.entity.AgentRunEntity;
 import com.knowledge.agent.core.event.RunEventLog;
 import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
@@ -54,7 +55,7 @@ class DefaultRunSupervisorDelegateLimitTest {
 
     @Test
     void rejectsADelegateBeyondTheNestingLimit() {
-        when(runStore.load("p3")).thenReturn(run("p3", "p2"));
+        when(runMapper.selectByRunIdForUpdate("p3")).thenReturn(entity("p3", "p2"));
         when(runStore.load("p2")).thenReturn(run("p2", "p1"));
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -66,7 +67,7 @@ class DefaultRunSupervisorDelegateLimitTest {
 
     @Test
     void rejectsWhenTheParentAlreadyHasEnoughActiveChildren() {
-        when(runStore.load("p1")).thenReturn(run("p1", null));
+        when(runMapper.selectByRunIdForUpdate("p1")).thenReturn(entity("p1", null));
         when(runMapper.countActiveByParentRunId("p1")).thenReturn(16L);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -78,14 +79,27 @@ class DefaultRunSupervisorDelegateLimitTest {
 
     @Test
     void rejectsAParentOwnedByAnotherUser() {
-        AgentRun foreign = run("p1", null);
+        AgentRunEntity foreign = entity("p1", null);
         foreign.setUserId(99L);
-        when(runStore.load("p1")).thenReturn(foreign);
+        when(runMapper.selectByRunIdForUpdate("p1")).thenReturn(foreign);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> supervisor.createChild(childCommand(), "p1", 1));
 
         assertTrue(error.getMessage().contains("不属于当前用户"));
+        verify(runStore, never()).persist(any(AgentRun.class));
+    }
+
+    @Test
+    void rejectsADelegateUnderATerminalParent() {
+        AgentRunEntity terminal = entity("p1", null);
+        terminal.setStatus("COMPLETED");
+        when(runMapper.selectByRunIdForUpdate("p1")).thenReturn(terminal);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> supervisor.createChild(childCommand(), "p1", 1));
+
+        assertTrue(error.getMessage().contains("已结束"));
         verify(runStore, never()).persist(any(AgentRun.class));
     }
 
@@ -103,6 +117,18 @@ class DefaultRunSupervisorDelegateLimitTest {
         run.setUserId(1L);
         run.setTenantId(2L);
         return run;
+    }
+
+    private static AgentRunEntity entity(
+            String runId, String parentRunId) {
+        AgentRunEntity entity = new AgentRunEntity();
+        entity.setRunId(runId);
+        entity.setParentRunId(parentRunId);
+        entity.setUserId(1L);
+        entity.setTenantId(2L);
+        entity.setStatus("RUNNING");
+        entity.setConversationId("conv-parent");
+        return entity;
     }
 
     private static CreateRunCommand childCommand() {

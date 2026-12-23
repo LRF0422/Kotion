@@ -94,4 +94,7 @@ public class AgentRunEntity implements Serializable {
      * envelope.messages.length.
      */
     private Integer historyInsertIndex;
+
+    /** Hash of the tail of the history window, used to survive index drift. */
+    private String historyAnchor;
 }

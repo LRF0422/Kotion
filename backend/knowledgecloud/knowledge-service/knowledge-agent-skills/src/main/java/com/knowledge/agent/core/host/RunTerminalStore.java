@@ -112,18 +112,37 @@ public class RunTerminalStore {
         row.setTerminalSeq(Long.valueOf(terminalSeq));
         row.setFinalizedAt(Long.valueOf(System.currentTimeMillis()));
 
-        // INSERT IGNORE: 1 exactly once, which is what makes "am I the projector?"
-        // decidable. ON DUPLICATE KEY UPDATE would report 1 for a no-op row too.
-        int inserted = terminalMapper.insertIfAbsent(row);
-
         FinalizeOutcome outcome = new FinalizeOutcome();
         outcome.setFinalized(true);
         outcome.setStatus(fresh.getStatus());
         outcome.setTerminalSeq(terminalSeq);
-        if (inserted == 0) {
-            outcome.setProjected(false);
-            outcome.setReason("already_finalized");
-            return outcome;
+
+        // INSERT IGNORE: 1 exactly once. A second finalizer either sees an
+        // already-projected hand-off or takes over a row left at projected=0 by
+        // a soft-skipped attempt. The row is locked so only one of them wins.
+        boolean owned = false;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (terminalMapper.insertIfAbsent(row) > 0) {
+                owned = true;
+                break;
+            }
+            AgentRunTerminalEntity existingRow =
+                    terminalMapper.selectForUpdate(fresh.getRunId());
+            if (existingRow == null) {
+                continue; // the competing insert rolled back; try to claim again
+            }
+            if (Boolean.TRUE.equals(existingRow.getProjected())) {
+                outcome.setProjected(true);
+                outcome.setProjectionSettled(true);
+                outcome.setReason("already_finalized");
+                return outcome;
+            }
+            owned = true;
+            break;
+        }
+        if (!owned) {
+            throw new HostException(HostException.PROJECTION_FAILED, 500,
+                    "terminal handoff unavailable for " + fresh.getRunId());
         }
 
         // A terminal run must stop being the conversation's "active run", or a
@@ -143,6 +162,9 @@ public class RunTerminalStore {
             // permanently missing assistant turn.
             terminalMapper.deleteByRunId(fresh.getRunId());
             throw e;
+        }
+        if (outcome.isProjectionSettled()) {
+            terminalMapper.markProjected(fresh.getRunId());
         }
         log.info("Finalize {} status={} projected={} reason={} terminalSeq={}",
                 fresh.getRunId(), outcome.getStatus(), outcome.isProjected(),
@@ -201,6 +223,9 @@ public class RunTerminalStore {
             }
             checkpoint.setHistoryInsertIndex(insertIndex);
         }
+        if (fresh.getHistoryAnchor() != null) {
+            checkpoint.setHistoryAnchor(fresh.getHistoryAnchor());
+        }
         if (checkpoint.getInputMessageCount() <= 0) {
             if (meta == null) {
                 meta = envelopeMeta(fresh.getRunId());
@@ -224,8 +249,12 @@ public class RunTerminalStore {
                     fresh.getRunId(), Integer.valueOf(prefix));
         }
         try {
-            transcriptProjector.onRunTerminal(agentRunOf(fresh), checkpoint);
-            outcome.setProjected(true);
+            boolean projected = transcriptProjector.onRunTerminal(agentRunOf(fresh), checkpoint);
+            outcome.setProjected(projected);
+            outcome.setProjectionSettled(true);
+            if (!projected) {
+                outcome.setReason("not_eligible");
+            }
         } catch (Exception e) {
             log.warn("Finalize: transcript projection failed for {}: {}",
                     fresh.getRunId(), e.toString());
@@ -324,5 +353,7 @@ public class RunTerminalStore {
         private String status;
         private long terminalSeq;
         private String reason;
+        /** True when the terminal hand-off is settled (projected or no target). */
+        private boolean projectionSettled;
     }
 }

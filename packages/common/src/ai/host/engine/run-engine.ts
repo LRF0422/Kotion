@@ -37,6 +37,7 @@ import { isTruncatedFinish, LlmProxyError, type AgentLlmClient } from '../llm'
 import {
     AGENT_HOST_ERRORS,
     type AgentFence,
+    type AgentEventDraft,
     type AgentRunClaimResult,
     type AgentRunEnvelope,
     type AgentRunInputRecord,
@@ -1183,7 +1184,7 @@ export class AgentRunEngine {
         // closing a run that owes the user a turn.
         if (this.hasUnappliedUserInput()) return false
         this.transition({ type: 'run.completed' })
-        this.journal!.append({
+        await this.finishTerminal({
             type: 'run.completed',
             finishReason,
             usage: this.runState!.usage,
@@ -1193,8 +1194,6 @@ export class AgentRunEngine {
                 ? { grounding: this.runState!.grounding }
                 : {}),
         })
-        await this.journal!.flush()
-        await this.finalize()
         return true
     }
 
@@ -1216,7 +1215,7 @@ export class AgentRunEngine {
             this.options.onWarning?.('Agent run failure checkpoint skipped', checkpointError)
         }
         try {
-            this.journal!.append({
+            await this.finishTerminal({
                 type: 'run.failed',
                 code,
                 error: message,
@@ -1225,8 +1224,6 @@ export class AgentRunEngine {
                     ? { grounding: this.runState.grounding }
                     : {}),
             })
-            await this.journal!.flush()
-            await this.finalize()
         } catch (writeError) {
             if (isLeaseLost(writeError)) this.leaseLost = true
             this.options.onWarning?.('Agent run failure could not be persisted', writeError)
@@ -1239,9 +1236,7 @@ export class AgentRunEngine {
         this.transition({ type: 'run.cancelled' })
         this.runState!.suspendReason = undefined
         await this.saveCheckpoint()
-        this.journal!.append({ type: 'run.cancelled', usage: this.runState!.usage })
-        await this.journal!.flush()
-        await this.finalize()
+        await this.finishTerminal({ type: 'run.cancelled', usage: this.runState!.usage })
     }
 
     /**
@@ -1457,6 +1452,23 @@ export class AgentRunEngine {
             }
         }
         this.options.onWarning?.('Agent run finalize failed', lastError)
+    }
+
+    /**
+     * Persist and publish a terminal event in the safe order:
+     * durable flush → transcript finalize → UI publish. A subscriber must not
+     * see "completed" while the server can still claim the run or before the
+     * previous turn is in the canonical session log (a UI may start the next
+     * run as soon as it sees this event).
+     */
+    private async finishTerminal(draft: AgentEventDraft): Promise<void> {
+        const event = this.journal!.append(draft, false)
+        await this.journal!.flush()
+        try {
+            await this.finalize()
+        } finally {
+            this.journal!.publish(event)
+        }
     }
 
     // ------------------------------------------------------------------

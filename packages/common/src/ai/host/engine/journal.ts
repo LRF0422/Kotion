@@ -62,12 +62,21 @@ export class AgentEventJournal {
         return this.queue.length
     }
 
-    /** Assign a seq and notify the UI. The event is not durable until `flush`. */
-    append(draft: AgentEventDraft): AgentEvent {
+    /**
+     * Assign a seq and optionally notify the UI. Terminal events pass
+     * `notify=false` and are published by the engine only after their flush and
+     * projections complete; the event is never durable until `flush` either way.
+     */
+    append(draft: AgentEventDraft, notify = true): AgentEvent {
         const event = { ...draft, seq: ++this.seq } as AgentEvent
         this.queue.push(draft)
-        this.options.onEvent?.(event)
+        if (notify) this.options.onEvent?.(event)
         return event
+    }
+
+    /** Publish an event whose append was intentionally quiet. */
+    publish(event: AgentEvent): void {
+        this.options.onEvent?.(event)
     }
 
     /**

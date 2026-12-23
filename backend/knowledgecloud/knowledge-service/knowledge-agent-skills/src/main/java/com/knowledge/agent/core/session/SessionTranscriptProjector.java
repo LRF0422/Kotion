@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -100,6 +101,7 @@ public class SessionTranscriptProjector {
      */
     private static final int MAX_ENVELOPE_MESSAGES = 400;
     private static final long MAX_ENVELOPE_HISTORY_BYTES = 2_000_000L;
+    private static final int HISTORY_ANCHOR_MESSAGES = 8;
     private static final String FOLDED_HISTORY_NAME = "__folded_history__";
     private static final String FOLDED_HISTORY_PREFIX = "[较早对话已折叠]";
     private static final int FOLD_DIGEST_MAX_CHARS = 2000;
@@ -344,8 +346,8 @@ public class SessionTranscriptProjector {
     }
 
     /** Insert the assistant/tool turns produced by a terminal run. */
-    public void onRunTerminal(AgentRun run) {
-        onRunTerminal(run, null);
+    public boolean onRunTerminal(AgentRun run) {
+        return onRunTerminal(run, null);
     }
 
     /**
@@ -355,9 +357,9 @@ public class SessionTranscriptProjector {
      * lose the answer); the client sends the same {@code messages} +
      * {@code inputMessageCount} in finalize, and projection uses that copy.
      */
-    public void onRunTerminal(AgentRun run, Checkpoint providedCheckpoint) {
+    public boolean onRunTerminal(AgentRun run, Checkpoint providedCheckpoint) {
         if (!eligible(run)) {
-            return;
+            return false;
         }
         synchronized (lockFor(run.getConversationId())) {
             for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
@@ -371,7 +373,7 @@ public class SessionTranscriptProjector {
                     // turn" request; the terminal row already makes finalize
                     // once-only, so the legacy seq guard must not veto it.
                     if (providedCheckpoint == null && alreadyProjectedTerminal(existing, run)) {
-                        return;
+                        return true;
                     }
                     State state = readState(existing != null ? existing.getModelMessagesJson() : null);
 
@@ -413,13 +415,27 @@ public class SessionTranscriptProjector {
                         // checkpoints have no system message (schemaVersion >= 1),
                         // so their boundary is exactly inputMessageCount.
                         Integer explicitInsertIndex = checkpoint.getHistoryInsertIndex();
-                        int boundary = explicitInsertIndex != null
-                                ? explicitInsertIndex.intValue()
-                                : checkpoint.getSchemaVersion() != null
+                        String historyAnchor = checkpoint.getHistoryAnchor();
+                        int insertAt;
+                        if (explicitInsertIndex != null) {
+                            if (historyAnchor != null && !historyAnchor.isEmpty()) {
+                                insertAt = locateHistoryInsertIndex(
+                                        state, explicitInsertIndex.intValue(), historyAnchor);
+                            } else {
+                                insertAt = explicitInsertIndex.intValue();
+                                if (insertAt < 0 || insertAt > state.messages.size()) {
+                                    throw new IllegalStateException(
+                                            "history insert index " + insertAt
+                                                    + " outside canonical log size " + state.messages.size());
+                                }
+                            }
+                        } else {
+                            int boundary = checkpoint.getSchemaVersion() != null
                                     && checkpoint.getSchemaVersion().intValue() > 0
                                     ? checkpoint.getInputMessageCount()
                                     : checkpoint.getInputMessageCount() - 1;
-                        int insertAt = Math.min(Math.max(boundary, 0), state.messages.size());
+                            insertAt = Math.min(Math.max(boundary, 0), state.messages.size());
+                        }
                         // A stop is a fact the transcript has to keep, or a
                         // reload makes the abandoned turn look like work in
                         // progress and the next run resumes it. Even a run that
@@ -441,7 +457,7 @@ public class SessionTranscriptProjector {
                                 run.getRunId(), projectionError.getMessage());
                     }
                     if (persist(run, existing, state, titleOf(existing, null), run.getLastSeq(), fresh)) {
-                        return;
+                        return true;
                     }
                     // Another instance wrote first: re-read and recompute.
                 } catch (Exception e) {
@@ -669,6 +685,15 @@ public class SessionTranscriptProjector {
         }
     }
 
+    /** Hash of the last few history messages, used to relocate a drifted index. */
+    public String historyAnchor(List<ChatMessage> history) {
+        if (history == null || history.isEmpty()) {
+            return null;
+        }
+        int start = Math.max(0, history.size() - HISTORY_ANCHOR_MESSAGES);
+        return anchorOf(history.subList(start, history.size()));
+    }
+
     /**
      * Bounded client-facing view of the canonical log.
      *
@@ -743,6 +768,59 @@ public class SessionTranscriptProjector {
             }
             return chars;
         }
+    }
+
+    private String anchorOf(List<ChatMessage> messages) {
+        try {
+            byte[] bytes = objectMapper.writeValueAsBytes(messages);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest.digest(bytes)) {
+                hex.append(String.format("%02x", Integer.valueOf(value & 0xff)));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("history anchor calculation failed", e);
+        }
+    }
+
+    /**
+     * Find where this run's history really ends. The stored index is a fast
+     * path; the anchor lets the write survive head trims or concurrent inserts
+     * around the boundary. Ambiguous matches fail instead of guessing.
+     */
+    private int locateHistoryInsertIndex(State state, int expected, String anchor) {
+        int anchorCount = Math.min(HISTORY_ANCHOR_MESSAGES, Math.max(0, expected));
+        if (anchorCount <= 0) {
+            throw new IllegalStateException("history anchor without history");
+        }
+        if (expected >= anchorCount && expected <= state.messages.size()
+                && anchor.equals(anchorOf(state.messages.subList(expected - anchorCount, expected)))) {
+            return expected;
+        }
+        int chosen = -1;
+        int bestDistance = Integer.MAX_VALUE;
+        boolean ambiguous = false;
+        for (int end = anchorCount; end <= state.messages.size(); end++) {
+            if (!anchor.equals(anchorOf(state.messages.subList(end - anchorCount, end)))) {
+                continue;
+            }
+            int distance = Math.abs(end - expected);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                chosen = end;
+                ambiguous = false;
+            } else if (distance == bestDistance) {
+                ambiguous = true;
+            }
+        }
+        if (chosen < 0) {
+            throw new IllegalStateException("history anchor not found in canonical log");
+        }
+        if (ambiguous) {
+            throw new IllegalStateException("history anchor is ambiguous in canonical log");
+        }
+        return chosen;
     }
 
     /** Digest for the transport view: counts, plus the newest user asks that fit. */
@@ -1358,16 +1436,18 @@ public class SessionTranscriptProjector {
         }
         // A delegated child owns a subagent conversation; plain children
         // (legacy/workspace work) still only live in the parent's tree.
+        AgentChatSessionEntity session;
         try {
-            AgentChatSessionEntity session = store.get(run.getTenantId(), run.getUserId(),
+            session = store.get(run.getTenantId(), run.getUserId(),
                     run.getConversationId());
-            return session != null
-                    && SESSION_KIND_SUBAGENT.equals(session.getSessionKind());
         } catch (Exception e) {
-            log.warn("Child session lookup failed for {}: {}", run.getConversationId(),
-                    e.getMessage());
-            return false;
+            // A lookup failure is not "no target": keep the terminal hand-off
+            // retryable instead of silently marking the projection settled.
+            throw new IllegalStateException(
+                    "subagent session lookup failed for " + run.getConversationId(), e);
         }
+        return session != null
+                && SESSION_KIND_SUBAGENT.equals(session.getSessionKind());
     }
 
     private String role(ChatMessage message) {

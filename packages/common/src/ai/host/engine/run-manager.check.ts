@@ -166,6 +166,13 @@ async function main(): Promise<void> {
         check('old terminal runs are evicted once the cap is exceeded',
             retained.length === 2 && !retained.includes(ids[0]),
             { retained, ids })
+        check('an evicted terminal run still has a view',
+            manager.getView(ids[0])?.status === 'COMPLETED', manager.getView(ids[0]))
+        const replayed = await collect(manager.streamEvents(ids[0], 0), () => false)
+        const expected = state.runs.get(ids[0])!.events.map(event => event.seq)
+        check('an evicted terminal run still replays its durable events',
+            JSON.stringify(replayed.map(event => event.seq)) === JSON.stringify(expected),
+            { replayed: replayed.map(event => event.seq), expected })
     }
 
     // ========================================================================

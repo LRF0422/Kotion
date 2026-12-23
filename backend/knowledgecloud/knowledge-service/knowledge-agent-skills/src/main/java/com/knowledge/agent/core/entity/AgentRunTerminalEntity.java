@@ -26,4 +26,10 @@ public class AgentRunTerminalEntity implements Serializable {
     private Long terminalSeq;
 
     private Long finalizedAt;
+
+    /**
+     * Whether the terminal hand-off is settled. New rows are inserted at 0 and
+     * set to 1 only after a real projection (or a definitive no-target result).
+     */
+    private Boolean projected;
 }

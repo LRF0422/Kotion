@@ -21,10 +21,10 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
     @Insert("INSERT INTO agent_run " +
             "(run_id, conversation_id, parent_run_id, client_request_id, user_id, tenant_id, model, mode, space_id, page_id, status, " +
             "finish_reason, suspend_reason, error_code, error_message, last_seq, prompt_tokens, " +
-            "completion_tokens, cached_prompt_tokens, create_time, update_time, history_insert_index) " +
+            "completion_tokens, cached_prompt_tokens, create_time, update_time, history_insert_index, history_anchor) " +
             "VALUES (#{runId}, #{conversationId}, #{parentRunId}, #{clientRequestId,jdbcType=VARCHAR}, #{userId}, #{tenantId}, #{model}, #{mode}, #{spaceId}, #{pageId}, #{status}, " +
             "#{finishReason}, #{suspendReason}, #{errorCode}, #{errorMessage}, #{lastSeq}, #{promptTokens}, " +
-            "#{completionTokens}, #{cachedPromptTokens}, #{createTime}, #{updateTime}, #{historyInsertIndex}) " +
+            "#{completionTokens}, #{cachedPromptTokens}, #{createTime}, #{updateTime}, #{historyInsertIndex}, #{historyAnchor}) " +
             "ON DUPLICATE KEY UPDATE " +
             "conversation_id = VALUES(conversation_id), " +
             "parent_run_id = VALUES(parent_run_id), " +
@@ -40,11 +40,16 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             "completion_tokens = GREATEST(COALESCE(completion_tokens, 0), VALUES(completion_tokens)), " +
             "cached_prompt_tokens = GREATEST(COALESCE(cached_prompt_tokens, 0), VALUES(cached_prompt_tokens)), " +
             "history_insert_index = COALESCE(history_insert_index, VALUES(history_insert_index)), " +
+            "history_anchor = COALESCE(history_anchor, VALUES(history_anchor)), " +
             "update_time = GREATEST(COALESCE(update_time, 0), VALUES(update_time))")
     void upsertByRunId(AgentRunEntity entity);
 
     @Select("SELECT * FROM agent_run WHERE run_id = #{runId}")
     AgentRunEntity selectByRunId(@Param("runId") String runId);
+
+    /** Serialize delegate fan-out checks on the parent run row. */
+    @Select("SELECT * FROM agent_run WHERE run_id = #{runId} FOR UPDATE")
+    AgentRunEntity selectByRunIdForUpdate(@Param("runId") String runId);
 
     /** Active (non-terminal) run count for a tenant — concurrency quota signal. */
     @Select("SELECT COUNT(*) FROM agent_run WHERE tenant_id = #{tenantId} " +
@@ -279,7 +284,7 @@ public interface AgentRunMapper extends BaseMapper<AgentRunEntity> {
             + "LEFT JOIN agent_run_terminal t ON t.run_id = r.run_id "
             + "WHERE r.host = 'client' "
             + "AND r.status IN ('COMPLETED','FAILED','CANCELLED') "
-            + "AND t.run_id IS NULL "
+            + "AND (t.run_id IS NULL OR t.projected = 0) "
             + "AND r.update_time >= #{sinceMs} "
             + "AND r.update_time <= #{beforeMs} "
             + "AND (r.projection_next_attempt_at IS NULL OR r.projection_next_attempt_at <= #{nowMs}) "

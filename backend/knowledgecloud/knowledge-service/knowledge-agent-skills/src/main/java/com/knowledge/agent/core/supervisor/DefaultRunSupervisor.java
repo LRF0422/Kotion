@@ -25,6 +25,8 @@ import com.knowledge.agent.core.savedskill.SavedSkillInjector;
 import com.knowledge.agent.core.session.SessionTranscriptProjector;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -106,7 +108,7 @@ public class DefaultRunSupervisor {
     // ==================== create (record only) ====================
 
     /** Create a root run record. The client host claims and executes it. */
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RunView create(CreateRunCommand cmd) {
         return createInternal(cmd, null, 0, false);
     }
@@ -117,7 +119,7 @@ public class DefaultRunSupervisor {
      * session the parent was talking in, so delegated agents are navigable as
      * conversations instead of living only inside the parent's sub-agent tree.
      */
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RunView createChild(CreateRunCommand cmd, String parentRunId, int delegateDepth) {
         return createInternal(cmd, parentRunId, delegateDepth, true);
     }
@@ -136,7 +138,7 @@ public class DefaultRunSupervisor {
                 return RunView.of(existing);
             }
         }
-        AgentRun parentRun = null;
+        AgentRunEntity parentRun = null;
         if (parentRunId != null) {
             parentRunId = parentRunId.trim();
             if (parentRunId.isEmpty()) {
@@ -240,6 +242,7 @@ public class DefaultRunSupervisor {
             historyInsertIndex = Integer.valueOf(history.size());
             envelopeHistory = transcriptProjector.envelopeHistory(history);
             run.setHistoryInsertIndex(historyInsertIndex);
+            run.setHistoryAnchor(transcriptProjector.historyAnchor(history));
             runStore.persist(run);
         }
 
@@ -312,12 +315,26 @@ public class DefaultRunSupervisor {
      * depth limits. `delegateDepth` from the HTTP caller is not trustworthy
      * (the client loop only passes 1); walk the durable parent chain instead.
      */
-    private AgentRun enforceDelegateLimits(String parentRunId, CreateRunCommand cmd) {
-        AgentRun parent = runStore.load(parentRunId);
+    private AgentRunEntity enforceDelegateLimits(String parentRunId, CreateRunCommand cmd) {
+        // The row lock serializes concurrent fan-out checks for this parent;
+        // without it two creates could both observe N-1 active children and
+        // both insert the last slot.
+        AgentRunEntity parent = runMapper.selectByRunIdForUpdate(parentRunId);
         if (parent == null
                 || !Objects.equals(parent.getUserId(), cmd.getUserId())
                 || !Objects.equals(parent.getTenantId(), cmd.getTenantId())) {
             throw new IllegalArgumentException("父 run 不存在或不属于当前用户");
+        }
+        if (parent.getStatus() != null) {
+            RunStatus status;
+            try {
+                status = RunStatus.valueOf(parent.getStatus());
+            } catch (IllegalArgumentException invalid) {
+                throw new IllegalArgumentException("父 run 状态无效");
+            }
+            if (status.isTerminal()) {
+                throw new IllegalArgumentException("父 run 已结束，不能再创建子 Agent");
+            }
         }
         int maxDepth = properties.getRun().getMaxDelegateDepth();
         int depth = delegateDepthOf(parent);
@@ -332,7 +349,7 @@ public class DefaultRunSupervisor {
         return parent;
     }
 
-    private int delegateDepthOf(AgentRun parent) {
+    private int delegateDepthOf(AgentRunEntity parent) {
         int depth = 1;
         String cursor = parent.getParentRunId();
         Set<String> seen = new HashSet<String>();

@@ -128,6 +128,12 @@ export interface RunView {
 export interface CreateRunInput {
     conversationId: string
     /**
+     * Stable idempotency key for one user action. A network retry must reuse
+     * it so the server returns the already-created run instead of charging a
+     * second turn; a new user action (even identical text) must get a new one.
+     */
+    clientRequestId?: string
+    /**
      * Human-friendly name for a delegated child run (used as the child
      * session's agent label/title). Ignored on root chats.
      */

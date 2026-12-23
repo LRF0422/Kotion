@@ -147,28 +147,44 @@ public class ClientRunReaper {
                 continue;
             }
             try {
-                terminalStore.finalizeRun(run, null);
+                RunTerminalStore.FinalizeOutcome outcome =
+                        terminalStore.finalizeRun(run, null);
+                if (outcome != null && !outcome.isProjectionSettled()) {
+                    recordRepairFailure(run, now,
+                            outcome.getReason() == null ? "projection_unsettled" : outcome.getReason(),
+                            null);
+                    continue;
+                }
                 runMapper.clearProjectionFailure(run.getRunId());
                 repaired++;
             } catch (Exception e) {
-                int attempts = (run.getProjectionAttempts() == null
-                        ? 0 : run.getProjectionAttempts().intValue()) + 1;
-                long nextAttemptAt = now + repairBackoffMs(attempts);
-                try {
-                    runMapper.recordProjectionFailure(run.getRunId(), attempts,
-                            nextAttemptAt, truncateError(e));
-                } catch (Exception recordError) {
-                    log.warn("terminal projection repair failure could not be recorded for {}: {}",
-                            run.getRunId(), recordError.toString());
-                }
-                log.warn("terminal projection repair failed for {} (attempt {}, next {}): {}",
-                        run.getRunId(), Integer.valueOf(attempts),
-                        Long.valueOf(nextAttemptAt), e.toString());
+                recordRepairFailure(run, now, null, e);
             }
         }
         if (repaired > 0) {
             log.info("terminal projection repair retried {} run(s)", repaired);
         }
+    }
+
+    private void recordRepairFailure(AgentRunEntity run, long now, String reason, Exception error) {
+        int attempts = (run.getProjectionAttempts() == null
+                ? 0 : run.getProjectionAttempts().intValue()) + 1;
+        long nextAttemptAt = now + repairBackoffMs(attempts);
+        String text = error != null ? truncateError(error)
+                : "projection unsettled: " + (reason == null ? "unknown" : reason);
+        if (text.length() > 1000) {
+            text = text.substring(0, 1000);
+        }
+        try {
+            runMapper.recordProjectionFailure(run.getRunId(), attempts,
+                    nextAttemptAt, text);
+        } catch (Exception recordError) {
+            log.warn("terminal projection repair failure could not be recorded for {}: {}",
+                    run.getRunId(), recordError.toString());
+        }
+        log.warn("terminal projection repair failed for {} (attempt {}, next {}): {}",
+                run.getRunId(), Integer.valueOf(attempts),
+                Long.valueOf(nextAttemptAt), text);
     }
 
     private long repairBackoffMs(int attempts) {

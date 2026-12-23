@@ -64,6 +64,9 @@ export interface AgentRunManagerOptions {
     newId?: () => string
 }
 
+/** Small per-run snapshots for terminal runs evicted from the live map. */
+const MAX_TERMINAL_SNAPSHOTS = 500
+
 interface ManagedRun {
     runId: string
     conversationId: string
@@ -91,6 +94,11 @@ interface ManagedRun {
     finishedDone: boolean
 }
 
+interface TerminalSnapshot {
+    view: RunView
+    lastText?: string
+}
+
 export class AgentRunManager {
     private readonly options: AgentRunManagerOptions
     private readonly hostId: string
@@ -99,6 +107,7 @@ export class AgentRunManager {
     private readonly timerEnabled: boolean
     private readonly maxRetainedTerminalRuns: number
     private readonly runs = new Map<string, ManagedRun>()
+    private readonly terminalSnapshots = new Map<string, TerminalSnapshot>()
     private readonly opening = new Map<string, Promise<ManagedRun>>()
     private readonly subAgents: AgentSubAgentPort
     private readonly team?: AgentTeamPort
@@ -145,7 +154,7 @@ export class AgentRunManager {
             ...input,
             tools: input.noTools ? input.tools : withNativeTools(input.tools),
             host: 'client',
-            clientRequestId: (this.options.newId ?? defaultId)(),
+            clientRequestId: input.clientRequestId ?? (this.options.newId ?? defaultId)(),
         })
         if (created.host !== 'client') {
             throw new AgentStateError(
@@ -166,7 +175,11 @@ export class AgentRunManager {
         // A run this host stopped driving (lease lost / engine crash) is not a
         // valid local view: the caller must read the durable state instead of
         // believing the stale RUNNING snapshot. Terminal runs keep their view.
-        if (!run || (run.closed && !isTerminalStatus(run.status))) return null
+        if (!run) {
+            const snapshot = this.terminalSnapshots.get(runId)
+            return snapshot ? snapshot.view : null
+        }
+        if (run.closed && !isTerminalStatus(run.status)) return null
         return this.viewOf(run)
     }
 
@@ -176,6 +189,12 @@ export class AgentRunManager {
         signal?: AbortSignal,
         _options?: AgentStreamOptions
     ): AsyncGenerator<AgentEvent> {
+        const snapshot = this.terminalSnapshots.get(runId)
+        if (snapshot) {
+            yield* this.replayTerminalEvents(runId, afterSeq,
+                snapshot.view.lastSeq ?? 0, signal)
+            return
+        }
         const run = await this.ensure(runId)
         yield* this.drainEvents(run, afterSeq, signal)
     }
@@ -187,6 +206,10 @@ export class AgentRunManager {
         signal?: AbortSignal,
         _options?: AgentStreamOptions
     ): Promise<AsyncGenerator<AgentEvent>> {
+        if (this.terminalSnapshots.has(runId)) {
+            throw new AgentStateError(AGENT_HOST_ERRORS.RUN_TERMINAL,
+                'run ' + runId + ' is terminal and no longer driven by this host')
+        }
         const run = await this.ensure(runId)
         const { input, key } = toRunInput(runId, payload)
         const record = await this.options.state.appendInput(runId, input, key)
@@ -222,16 +245,26 @@ export class AgentRunManager {
                     run.runId, cursor, Math.min(500, durableTarget - cursor)
                 )
                 let advanced = false
+                let terminalPending = false
                 for (const event of batch) {
                     if (!event || event.seq <= cursor) continue
                     if (event.seq > durableTarget) break
                     if (event.seq > cursor + 1) {
                         throw new AgentSequenceGapError(cursor + 1, event.seq)
                     }
+                    // Terminal is durable before finalize, but the engine only
+                    // publishes it after finalize. Do not expose it through a
+                    // durable read early; let the channel deliver the publish.
+                    if (this.isTerminalEvent(event)
+                            && !run.closed && !isTerminalStatus(run.status)) {
+                        terminalPending = true
+                        break
+                    }
                     cursor = event.seq
                     advanced = true
                     yield event
                 }
+                if (terminalPending) break
                 if (advanced) continue
                 // `committedSeq` says these seqs are durable; an empty read is
                 // a real hole (retention trim or a broken read), not lag.
@@ -252,7 +285,44 @@ export class AgentRunManager {
         yield* run.channel.iterate(cursor, signal)
     }
 
+    private isTerminalEvent(event: AgentEvent): boolean {
+        return event.type === 'run.completed'
+            || event.type === 'run.failed'
+            || event.type === 'run.cancelled'
+    }
+
+    /** Replay a terminal run after its live engine/channel was evicted. */
+    private async *replayTerminalEvents(
+        runId: string,
+        afterSeq: number,
+        lastSeq: number,
+        signal?: AbortSignal
+    ): AsyncGenerator<AgentEvent> {
+        let cursor = afterSeq
+        while (cursor < lastSeq) {
+            if (signal?.aborted) return
+            const batch = await this.options.state.readEvents(
+                runId, cursor, Math.min(500, lastSeq - cursor)
+            )
+            let advanced = false
+            for (const event of batch) {
+                if (!event || event.seq <= cursor) continue
+                if (event.seq > lastSeq) break
+                if (event.seq > cursor + 1) {
+                    throw new AgentSequenceGapError(cursor + 1, event.seq)
+                }
+                cursor = event.seq
+                advanced = true
+                yield event
+            }
+            if (!advanced) {
+                throw new AgentSequenceGapError(cursor + 1, lastSeq + 1)
+            }
+        }
+    }
+
     async sendMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
+        if (this.terminalSnapshots.has(runId)) return false
         const run = await this.ensure(runId)
         // A terminal/closed run cannot be driven by this manager; returning true
         // here made the caller mark the message as steered while `enqueue`
@@ -539,6 +609,13 @@ export class AgentRunManager {
             const heartbeat = await this.options.state.heartbeat(run.runId, fenceOf(run))
             run.lease = heartbeat.lease
             if (heartbeat.terminal) {
+                // Our own engine task may have just made the server terminal and
+                // still be running finalize. With terminal events published after
+                // finalize, treating this as "another host finished" would close
+                // the channel before the subscriber sees run.completed.
+                if (run.pendingTasks > 0 && !run.settled) {
+                    return
+                }
                 // Another host finished the run (or finalize did). Read the
                 // durable status once so the local view/outcome are not stale.
                 await this.syncTerminalStatus(run)
@@ -623,6 +700,14 @@ export class AgentRunManager {
             if (terminal <= this.maxRetainedTerminalRuns) break
             if (!run.settled || !run.closed || !isTerminalStatus(run.status)) continue
             if (protectedIds.has(runId)) continue
+            this.terminalSnapshots.set(runId, {
+                view: this.viewOf(run),
+                lastText: lastAssistantText(run),
+            })
+            if (this.terminalSnapshots.size > MAX_TERMINAL_SNAPSHOTS) {
+                const oldest = this.terminalSnapshots.keys().next().value
+                if (oldest !== undefined) this.terminalSnapshots.delete(oldest)
+            }
             this.runs.delete(runId)
             terminal -= 1
         }
@@ -690,7 +775,7 @@ export class AgentRunManager {
         timeoutMs?: number
     ): Promise<Array<{ subRunId: string; status: string; text?: string }>> {
         for (const id of subRunIds) {
-            if (!this.runs.has(id)) {
+            if (!this.runs.has(id) && !this.terminalSnapshots.has(id)) {
                 try {
                     await this.ensure(id)
                 } catch {
@@ -721,6 +806,10 @@ export class AgentRunManager {
             if (run) {
                 const status = run.closed && run.status === 'RUNNING' ? 'FAILED' : run.status
                 return { subRunId: id, status, text: lastAssistantText(run) }
+            }
+            const snapshot = this.terminalSnapshots.get(id)
+            if (snapshot) {
+                return { subRunId: id, status: snapshot.view.status, text: snapshot.lastText }
             }
             try {
                 const snapshot = await this.options.state.getRunState(id)
