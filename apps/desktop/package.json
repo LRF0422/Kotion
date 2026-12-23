@@ -25,7 +25,6 @@
         "@electron-toolkit/preload": "^3.0.1",
         "@electron-toolkit/utils": "^3.0.0",
         "@electron/rebuild": "^4.2.1",
-        "@kn/chart-plugin": "workspace:*",
         "@kn/core": "workspace:*",
         "@kn/file-manager": "workspace:*",
         "@kn/plugin-ai": "workspace:*",

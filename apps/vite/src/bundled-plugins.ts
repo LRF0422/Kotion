@@ -1,7 +1,6 @@
 import { ai } from "@kn/plugin-ai";
 import { bitable } from "@kn/plugin-bitable";
 import { blockReference } from "@kn/plugin-block-reference";
-import { chart } from "@kn/chart-plugin";
 import { comment } from "@kn/plugin-comment";
 import { stickyNote } from "@kn/plugin-sticky-note";
 import { theme } from "@kn/plugin-theme";
@@ -19,7 +18,6 @@ export const bundledPlugins = [
   ai,
   bitable,
   blockReference,
-  chart,
   comment,
   stickyNote,
   theme,

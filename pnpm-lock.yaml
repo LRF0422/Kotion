@@ -179,9 +179,6 @@ importers:
       '@electron/rebuild':
         specifier: ^4.2.1
         version: 4.2.1
-      '@kn/chart-plugin':
-        specifier: workspace:*
-        version: link:../../packages/plugin-chart
       '@kn/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -361,9 +358,6 @@ importers:
 
   apps/vite:
     dependencies:
-      '@kn/chart-plugin':
-        specifier: workspace:*
-        version: link:../../packages/plugin-chart
       '@kn/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -942,25 +936,6 @@ importers:
         version: 18.3.7(@types/react@18.3.28)
 
   packages/plugin-block-reference:
-    dependencies:
-      '@kn/common':
-        specifier: workspace:*
-        version: link:../common
-      '@kn/editor':
-        specifier: workspace:*
-        version: link:../editor
-      '@kn/icon':
-        specifier: workspace:*
-        version: link:../icon
-      '@kn/ui':
-        specifier: workspace:*
-        version: link:../ui
-    devDependencies:
-      '@kn/rollup-config':
-        specifier: workspace:*
-        version: link:../rollup-config
-
-  packages/plugin-chart:
     dependencies:
       '@kn/common':
         specifier: workspace:*
