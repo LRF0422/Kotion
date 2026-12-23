@@ -93,7 +93,7 @@ export const PluginDetailHero: React.FC<PluginDetailHeroProps> = ({
               )}
             </div>
 
-            <div className="w-full shrink-0 sm:w-44">
+            <div className="w-full max-w-44 shrink-0">
               {!installState.installed ? (
                 <div className="space-y-1.5">
                   <Button
@@ -117,7 +117,7 @@ export const PluginDetailHero: React.FC<PluginDetailHeroProps> = ({
                   )}
                 </div>
               ) : (
-                <div className="flex flex-col items-start gap-2 sm:items-end">
+                <div className="flex flex-col items-end gap-2">
                   <div
                     className={cn(
                       "inline-flex items-center gap-1.5 text-sm font-medium",
@@ -139,7 +139,7 @@ export const PluginDetailHero: React.FC<PluginDetailHeroProps> = ({
                     {t(`pluginHub.detail.${statusKey}`)}
                   </div>
                   {statusKey !== "active" && (
-                    <p className="text-left text-xs leading-5 text-muted-foreground sm:text-right">
+                    <p className="text-right text-xs leading-5 text-muted-foreground">
                       {statusKey === "incompatible"
                         ? incompatibility?.apiVersion &&
                           incompatibility.hostApiVersion
@@ -175,7 +175,7 @@ export const PluginDetailHero: React.FC<PluginDetailHeroProps> = ({
             </div>
           </div>
 
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
+          <p className="mt-3 max-w-2xl break-words text-sm leading-6 text-muted-foreground">
             {plugin.description || t("pluginHub.detail.unavailable")}
           </p>
 
