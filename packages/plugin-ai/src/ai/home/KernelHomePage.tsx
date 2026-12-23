@@ -9,7 +9,7 @@ import {
     useResponsive,
     useUiStyle,
 } from '@kn/ui'
-import { AtSign, PanelLeft, Plus } from '@kn/icon'
+import { AtSign, ListTree, MessageSquare, PanelLeft, Plus } from '@kn/icon'
 import {
     agentStreamBudgetSnapshot,
     agentTargetKey,
@@ -159,6 +159,7 @@ export const KernelHomePage: React.FC = () => {
 
     // ─── Shared preferences ──────────────────────────────────────────
     const [chatMode, setChatMode] = useState<ChatMode>('agent')
+    const [aiView, setAiView] = useState<'chat' | 'trajectory'>('chat')
     const [selectedModel, setSelectedModel] = useModelPreference()
     const [modelParams, setModelParams] = useState<ChatModelParams>(() => readModelParams())
     const handleModelParamsChange = useCallback((params: ChatModelParams) => {
@@ -380,13 +381,6 @@ export const KernelHomePage: React.FC = () => {
     const activePageTitle = sessionPageTitle(activeSession)
     const activeStatus = runStatus[activeSessionId] ?? 'idle'
     const hasActiveMessages = (messageCounts[activeSessionId] ?? 0) > 0
-    // A finished turn may have rewritten the open-task snapshot of ANY open
-    // conversation, not only the focused one: key the task index on the whole
-    // run-status map so the badge never goes stale in the background.
-    const tasksRefreshKey = useMemo(
-        () => openSessionIds.map(id => `${id}:${runStatus[id] ?? 'idle'}`).join('|'),
-        [openSessionIds, runStatus],
-    )
     // Only conversations mounted HERE can report a live status. A row whose tab
     // was closed (or evicted by the open-tab ceiling) must show no marker
     // rather than a stale "running" light nobody can clear.
@@ -557,6 +551,60 @@ export const KernelHomePage: React.FC = () => {
                             </span>
                         )}
                     </div>
+                    <div
+                        role="group"
+                        aria-label={t('ai.trajectory.viewSwitch', { defaultValue: '视图' })}
+                        className="flex shrink-0 items-center rounded-md border border-border/60 bg-muted/30 p-0.5"
+                    >
+                        {isMobile ? (
+                            <button
+                                type="button"
+                                onClick={() => setAiView(prev => prev === 'chat' ? 'trajectory' : 'chat')}
+                                aria-label={aiView === 'chat'
+                                    ? t('ai.trajectory.switchToTrajectory', { defaultValue: '切换到轨迹视图' })
+                                    : t('ai.trajectory.switchToChat', { defaultValue: '切换到对话视图' })}
+                                title={aiView === 'chat'
+                                    ? t('ai.trajectory.switchToTrajectory', { defaultValue: '切换到轨迹视图' })
+                                    : t('ai.trajectory.switchToChat', { defaultValue: '切换到对话视图' })}
+                                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                            >
+                                {aiView === 'chat'
+                                    ? <ListTree className="h-3.5 w-3.5" />
+                                    : <MessageSquare className="h-3.5 w-3.5" />}
+                            </button>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => setAiView('chat')}
+                                    aria-pressed={aiView === 'chat'}
+                                    className={cn(
+                                        'flex h-6 items-center gap-1 rounded px-1.5 text-[11px] transition-colors',
+                                        aiView === 'chat'
+                                            ? 'bg-background text-foreground shadow-sm'
+                                            : 'text-muted-foreground hover:text-foreground',
+                                    )}
+                                >
+                                    <MessageSquare className="h-3 w-3" />
+                                    <span>{t('ai.trajectory.viewChat', { defaultValue: '对话' })}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setAiView('trajectory')}
+                                    aria-pressed={aiView === 'trajectory'}
+                                    className={cn(
+                                        'flex h-6 items-center gap-1 rounded px-1.5 text-[11px] transition-colors',
+                                        aiView === 'trajectory'
+                                            ? 'bg-background text-foreground shadow-sm'
+                                            : 'text-muted-foreground hover:text-foreground',
+                                    )}
+                                >
+                                    <ListTree className="h-3 w-3" />
+                                    <span>{t('ai.trajectory.viewTrajectory', { defaultValue: '轨迹' })}</span>
+                                </button>
+                            </>
+                        )}
+                    </div>
                     <ArtifactsShelf
                         artifacts={activeArtifacts}
                         activeKey={shelfActiveKey}
@@ -574,7 +622,6 @@ export const KernelHomePage: React.FC = () => {
                         onAudit={handleAuditSession}
                         onClear={handleClear}
                         showHistory={false}
-                        tasksRefreshKey={tasksRefreshKey}
                         queuedCount={queuedCount}
                     />
                 </div>
@@ -602,6 +649,7 @@ export const KernelHomePage: React.FC = () => {
                             onArtifacts={handleArtifacts}
                             controlsRef={controlsRef}
                             onOpenSession={handleSelectSession}
+                            viewMode={aiView}
                         />
                     </div>
                 ))}

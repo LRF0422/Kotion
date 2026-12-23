@@ -70,12 +70,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     queuedCount = 0,
 }) => {
     const chatContext = useChatContext()
-    // The cross-session task list is refreshed when an open tab's run state
-    // changes: a turn that just finished may have rewritten its snapshot.
-    const tasksRefreshKey = React.useMemo(
-        () => tabs.map((tab) => `${tab.id}:${tab.status}`).join('|'),
-        [tabs],
-    )
     return (
         <div className="flex h-10 w-full items-center gap-1.5 border-b border-border/60 bg-background/90 px-2.5 backdrop-blur-md">
             <ChatTabs
@@ -97,7 +91,6 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
                 onAudit={onAudit}
                 onClear={onClear}
                 onClose={() => chatContext?.toggleChat()}
-                tasksRefreshKey={tasksRefreshKey}
                 queuedCount={queuedCount}
             />
         </div>

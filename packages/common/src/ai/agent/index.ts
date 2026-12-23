@@ -226,7 +226,6 @@ export type {
     AgentProfileEvidence,
     AgentProfileTrait,
     AgentSessionGroup,
-    AgentSessionTask,
     AgentSkillInput,
     AgentToolCallInfo,
     AgentTodoItem,

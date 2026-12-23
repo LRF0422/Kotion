@@ -35,6 +35,7 @@ import { useUserChoiceBridge } from "../menu/use-user-choice-bridge"
 import { useModelVisionSupport } from "../components/model-catalog"
 import type { ExecutionStep, Message } from "../menu/chat-types"
 import { MessageBubble } from "../menu/MessageBubble"
+import { TrajectoryView } from "./trajectory/TrajectoryView"
 import { useSessionTranscript } from "../menu/use-session-transcript"
 import type { ChatPanelControls } from "../menu/use-session-actions"
 import type { ChatTabStatus } from "../menu/chat/ChatTabs"
@@ -72,6 +73,8 @@ export interface KernelConversationProps {
     controlsRef: MutableRefObject<Map<string, ChatPanelControls>>
     /** Open a delegated child session as the focused conversation. */
     onOpenSession?: (sessionId: string) => void
+    /** Whether this conversation pane shows the transcript or the read-only inspector. */
+    viewMode: 'chat' | 'trajectory'
 }
 
 /**
@@ -103,6 +106,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
     onArtifacts,
     controlsRef,
     onOpenSession,
+    viewMode,
     visible,
 }) => {
     const { t } = useTranslation()
@@ -339,6 +343,14 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         state.answerStepId, state.grounding, state.reasoning, state.steps, state.subRuns, state.text,
         state.todos, currentSteps,
     ])
+    // The inspector follows the same ordering as the transcript: a mid-run
+    // steer sits after the live answer until the run folds it into history.
+    const trajectoryMessages = useMemo(() => {
+        if (!isActive) return visibleMessages
+        const steered = visibleMessages.filter(message => message.steered)
+        const settled = visibleMessages.filter(message => !message.steered)
+        return [...settled, liveMessage, ...steered]
+    }, [visibleMessages, liveMessage, isActive])
 
     // Current-run rows. Kept separate from the settled history so a streaming
     // live message never rebuilds the old rows' elements.
@@ -670,7 +682,9 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
             {/* Only the rows in and near the viewport mount. The virtualised
                 scroller follows the tail while the reader is at the bottom and
                 keeps the readable max-w-3xl column per row. */}
-            {transcriptItems.length > 0 ? (
+            {viewMode === 'trajectory' ? (
+                <TrajectoryView messages={trajectoryMessages} loading={loadingTranscript} />
+            ) : transcriptItems.length > 0 ? (
                 <VirtualizedConversation
                     data={transcriptItems}
                     computeItemKey={(_index, item) => item.key}

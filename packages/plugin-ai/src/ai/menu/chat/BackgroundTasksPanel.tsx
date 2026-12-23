@@ -576,9 +576,9 @@ export interface BackgroundTasksPanelProps {
 /**
  * Header entry point for the background-task board (see the file header).
  *
- * Mirrors {@link SessionTasksPanel}: a desktop popover, a mobile bottom sheet,
- * one shared body. Unlike that panel it needs no fetch — the registry it reads
- * lives in this JS context and notifies through `useSyncExternalStore`.
+ * Mirrors the other header panels: a desktop popover, a mobile bottom sheet,
+ * one shared body. It needs no fetch — the registry it reads lives in this JS
+ * context and notifies through `useSyncExternalStore`.
  */
 export const BackgroundTasksPanel: React.FC<BackgroundTasksPanelProps> = ({
     sessions,

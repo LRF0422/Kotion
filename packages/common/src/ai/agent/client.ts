@@ -46,7 +46,6 @@ import type {
     AgentProfileEvidence,
     AgentProfileTrait,
     AgentSessionGroup,
-    AgentSessionTask,
     CreateMemoryInput,
     CreateRunInput,
     ImportAgentChatSessionInput,
@@ -769,19 +768,6 @@ export class AgentClient {
     /** Delete a group; its sessions become ungrouped on the backend too. */
     async deleteSessionGroup(groupId: string): Promise<void> {
         await this.request('/session-groups/' + encodeURIComponent(groupId), { method: 'DELETE' })
-    }
-
-    /**
-     * Unfinished task-list items across ALL of the caller's chat sessions, most
-     * recently updated first. The engine persists each session's latest
-     * `update_todos` snapshot separately from the transcript, so these rows
-     * survive leaving the conversation (see docs/AGENT_SESSION_TASKS.md).
-     */
-    async listOpenSessionTasks(limit = 200): Promise<AgentSessionTask[]> {
-        const data = await this.request<{ items?: AgentSessionTask[] }>(
-            '/session-tasks?limit=' + encodeURIComponent(String(limit)),
-        )
-        return Array.isArray(data?.items) ? data!.items! : []
     }
 
     /**

@@ -216,19 +216,7 @@ export const ai = new AiPlugin({
                             }
                         },
                         "tasks": {
-                            "title": "Unfinished tasks",
-                            "button": "Unfinished tasks",
-                            "badge": "{{count}} unfinished",
-                            "empty": "No unfinished tasks",
-                            "emptyHint": "Task lists the agent leaves open are collected here, across all your chats.",
-                            "loading": "Loading tasks…",
-                            "loadFailed": "Couldn't load unfinished tasks",
-                            "retry": "Retry",
-                            "refresh": "Refresh",
-                            "jump": "Open the chat",
-                            "untitledSession": "Untitled chat",
-                            "inProgress": "In progress",
-                            "pending": "Not started"
+                            "untitledSession": "Untitled chat"
                         },
                         "backgroundTasks": {
                             "title": "Background tasks",
@@ -424,6 +412,81 @@ export const ai = new AiPlugin({
                         "retry": "Retry",
                         "userChoiceLabel": "Your choice: ",
                         "userChoiceWaiting": "Waiting for your selection…"
+                    },
+                    "trajectory": {
+                        "viewChat": "Chat",
+                        "viewTrajectory": "Trajectory",
+                        "switchToTrajectory": "Switch to trajectory view",
+                        "switchToChat": "Switch to chat view",
+                        "viewSwitch": "View",
+                        "stats": {
+                            "turns": "Turns",
+                            "calls": "Tool calls",
+                            "subcalls": "Sub-calls",
+                            "tokens": "Tokens",
+                            "errors": "Errors"
+                        },
+                        "kinds": {
+                            "user": "User",
+                            "reasoning": "Thinking",
+                            "assistant": "Assistant",
+                            "tool": "Tool",
+                            "subagent": "Subcall",
+                            "error": "Error"
+                        },
+                        "titles": {
+                            "user": "User input",
+                            "reasoning": "Thinking",
+                            "assistant": "Assistant",
+                            "subagent": "Sub-agent",
+                            "error": "Error"
+                        },
+                        "finalAnswer": "Final answer",
+                        "searchPlaceholder": "Search events…",
+                        "eventCount": "{{count}} events",
+                        "filteredCount": "{{shown}} / {{total}}",
+                        "clearSearch": "Clear search",
+                        "empty": "No trajectory yet",
+                        "emptyHint": "Send a message to see thinking, tool calls and answers here.",
+                        "noMatches": "No matching events",
+                        "turn": "Turn {{index}}",
+                        "imageCount": "{{count}} images",
+                        "detail": {
+                            "title": "Event details",
+                            "summary": "Summary",
+                            "preview": "Preview",
+                            "raw": "Raw",
+                            "status": "Status",
+                            "tool": "Tool",
+                            "duration": "Duration",
+                            "step": "Step",
+                            "arguments": "Arguments",
+                            "result": "Result",
+                            "error": "Error",
+                            "reasoning": "Reasoning",
+                            "content": "Content",
+                            "images": "Images",
+                            "task": "Task",
+                            "childSteps": "Child steps",
+                            "usage": "Token usage",
+                            "usageInput": "Input",
+                            "usageOutput": "Output",
+                            "usageCached": "Cached",
+                            "approval": "Approval",
+                            "approvalPending": "Pending",
+                            "approvalAllowed": "Approved",
+                            "approvalDenied": "Denied",
+                            "noDetail": "Nothing to show",
+                            "emptySelection": "Select an event to see details",
+                            "truncated": "… truncated ({{total}} characters total)",
+                            "unknownError": "Unknown error",
+                            "close": "Close details",
+                            "statusRunning": "Running",
+                            "statusSuccess": "Success",
+                            "statusError": "Failed",
+                            "statusCancelled": "Cancelled",
+                            "statusInfo": "Info"
+                        }
                     }
                 }
             }
@@ -554,19 +617,7 @@ export const ai = new AiPlugin({
                             }
                         },
                         "tasks": {
-                            "title": "未完成任务",
-                            "button": "未完成任务",
-                            "badge": "{{count}} 项未完成",
-                            "empty": "没有未完成任务",
-                            "emptyHint": "智能体留下的未完成任务会汇总在这里，跨会话也能找回。",
-                            "loading": "正在加载任务…",
-                            "loadFailed": "未完成任务加载失败",
-                            "retry": "重试",
-                            "refresh": "刷新",
-                            "jump": "打开所在会话",
-                            "untitledSession": "未命名对话",
-                            "inProgress": "进行中",
-                            "pending": "未开始"
+                            "untitledSession": "未命名对话"
                         },
                         "backgroundTasks": {
                             "title": "后台任务",
@@ -756,6 +807,81 @@ export const ai = new AiPlugin({
                         "retry": "重试",
                         "userChoiceLabel": "你的选择：",
                         "userChoiceWaiting": "等待你的选择…"
+                    },
+                    "trajectory": {
+                        "viewChat": "对话",
+                        "viewTrajectory": "轨迹",
+                        "switchToTrajectory": "切换到轨迹视图",
+                        "switchToChat": "切换到对话视图",
+                        "viewSwitch": "视图",
+                        "stats": {
+                            "turns": "轮次",
+                            "calls": "工具调用",
+                            "subcalls": "子调用",
+                            "tokens": "Token",
+                            "errors": "错误"
+                        },
+                        "kinds": {
+                            "user": "用户",
+                            "reasoning": "思考",
+                            "assistant": "回复",
+                            "tool": "工具",
+                            "subagent": "子调用",
+                            "error": "错误"
+                        },
+                        "titles": {
+                            "user": "用户输入",
+                            "reasoning": "思考过程",
+                            "assistant": "助手回复",
+                            "subagent": "子 Agent",
+                            "error": "错误"
+                        },
+                        "finalAnswer": "最终回答",
+                        "searchPlaceholder": "搜索事件…",
+                        "eventCount": "{{count}} 条事件",
+                        "filteredCount": "{{shown}} / {{total}}",
+                        "clearSearch": "清除搜索",
+                        "empty": "还没有轨迹",
+                        "emptyHint": "发送一条消息后，这里会展示思考、工具调用和回答过程。",
+                        "noMatches": "没有匹配的事件",
+                        "turn": "第 {{index}} 轮",
+                        "imageCount": "{{count}} 张图片",
+                        "detail": {
+                            "title": "事件详情",
+                            "summary": "摘要",
+                            "preview": "预览",
+                            "raw": "原始",
+                            "status": "状态",
+                            "tool": "工具",
+                            "duration": "耗时",
+                            "step": "步骤",
+                            "arguments": "参数",
+                            "result": "结果",
+                            "error": "错误",
+                            "reasoning": "思考",
+                            "content": "内容",
+                            "images": "图片",
+                            "task": "任务",
+                            "childSteps": "子步骤",
+                            "usage": "Token 用量",
+                            "usageInput": "输入",
+                            "usageOutput": "输出",
+                            "usageCached": "缓存",
+                            "approval": "审批",
+                            "approvalPending": "等待审批",
+                            "approvalAllowed": "已允许",
+                            "approvalDenied": "已拒绝",
+                            "noDetail": "没有可展示的内容",
+                            "emptySelection": "选择左侧事件查看详情",
+                            "truncated": "… 已截断（共 {{total}} 字符）",
+                            "unknownError": "未知错误",
+                            "close": "关闭详情",
+                            "statusRunning": "运行中",
+                            "statusSuccess": "成功",
+                            "statusError": "失败",
+                            "statusCancelled": "已取消",
+                            "statusInfo": "信息"
+                        }
                     }
                 }
             }

@@ -9,7 +9,6 @@ import {
     TooltipTrigger,
 } from '@kn/ui'
 import { SessionSwitcher } from './SessionSwitcher'
-import { SessionTasksPanel } from './SessionTasksPanel'
 import { BackgroundTasksPanel } from './BackgroundTasksPanel'
 import { FormRequestsPanel } from './FormRequestsPanel'
 import type { ChatSessionMeta } from '../chat-sessions'
@@ -41,12 +40,6 @@ export interface ChatHeaderActionsProps {
      */
     showHistory?: boolean
     /**
-     * Refetch trigger for the cross-conversation task index. Derived from the
-     * visible conversations' run states (e.g. "a turn just finished, its task
-     * snapshot may have changed").
-     */
-    tasksRefreshKey: string
-    /**
      * How many conversations are waiting for a stream slot. The engine caps
      * concurrent live streams (browser connections), and a queued run attaches
      * later from its durable event log — so this is a "will start shortly"
@@ -57,7 +50,7 @@ export interface ChatHeaderActionsProps {
 
 /**
  * The chat header's trailing action cluster, shared by both chat surfaces:
- * queued-run notice, background tasks, unfinished tasks, history, clear, close.
+ * queued-run notice, background tasks, history, clear, close.
  *
  * Extracted from {@link ChatHeader} so the `/ai` page (which dropped the tab
  * strip for a left conversation column) and the side dock use the SAME controls
@@ -76,7 +69,6 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
     onClear,
     onClose,
     showHistory = true,
-    tasksRefreshKey,
     queuedCount = 0,
 }) => {
     const { t } = useTranslation()
@@ -112,7 +104,6 @@ export const ChatHeaderActions: React.FC<ChatHeaderActionsProps> = ({
                         survive a conversation switch, and can be filled from
                         here even after the asking run stopped waiting. */}
                     <FormRequestsPanel sessions={sessions} onOpenSession={onSwitch} />
-                    <SessionTasksPanel onOpenSession={onSwitch} refreshKey={tasksRefreshKey} />
                     {showHistory && (
                         <SessionSwitcher
                             variant="icon"
