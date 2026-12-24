@@ -84,8 +84,13 @@
       单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
 - [ ] 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束（当前无本地 Provider 配置时仍回退代理）
 - [ ] Anthropic Messages 协议尚未适配（当前仅 OpenAI-compatible 厂商）
-- [ ] Memory / Profile / Goal / Team 仍走 `/knowledge-agent`；服务端派生的长期记忆、
-      画像、会话摘要尚未注入本地 per-turn context（本地只注入客户端 `contextNote`）。
+- [x] 本地 Memory / Profile：`LocalAgentMemory` 把长期记忆存 `app.memory`、画像 trait
+      与 consent 存 `app.profile`；`HostedAgentClient` 覆盖 `/memory` 与 `/profile` API，
+      设置面板、starter suggestions、原生 `remember/recall_memory/forget_memory` 都走本地。
+      root run 的 per-turn context 注入本地长期记忆（user/space/page，top 5）与已同意画像
+      （confidence ≥ 55，top 6，最多 600 字符）。
+- [ ] Goal / Team 仍走 `/knowledge-agent`；会话摘要（thread summary）尚未本地化；
+      画像目前只有用户手写 trait，没有本地抽取模型。
 - [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
 

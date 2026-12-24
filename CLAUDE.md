@@ -152,10 +152,14 @@ pnpm clean:packages         # Clean all dist directories
   `finalizeRun` 把 run model log 投影回会话（`__context__*` 块对 UI 不可见）；
   delegated child 的 `systemPrompt` 冻结为子会话首条 system 消息。run/session 大值分块存
   `__large/`，绕开单值 2 MiB 限制。
-  - 仍走 `/knowledge-agent`：Memory / Profile / Goal / Team，以及服务端派生的长期记忆、
-    画像、会话摘要（本地 per-turn context 目前只有客户端 `contextNote`）。
+  - per-turn context 现在包含客户端 `contextNote`、本地长期记忆（user/space/page，top 5）
+    与已同意画像（confidence ≥ 55，top 6，最多 600 字符）。
   - chat session 的 UI 索引仍有一份 localStorage 首屏缓存，SQLite 是权威。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的 Memory/Profile/Goal/Team，以及
+- **AI 记忆 / 画像**：`LocalAgentMemory`（`ai/host/local-agent-memory.ts`）把长期记忆存
+  `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
+  `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生
+  `remember/recall_memory/forget_memory` 都走本地。画像目前只有用户手写 trait，没有本地抽取。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、Goal / Team、会话摘要，以及
   Anthropic Messages 协议适配，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；

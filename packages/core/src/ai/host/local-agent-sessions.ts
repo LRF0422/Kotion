@@ -493,7 +493,13 @@ export class LocalAgentSessions {
         input: AgentChatMessage[],
         contextNote?: string,
         systemPrompt?: string,
-        stable?: { skills?: AgentSkillInput[]; deferredTools?: AgentToolSpec[]; toolNames?: string[] },
+        stable?: {
+            skills?: AgentSkillInput[];
+            deferredTools?: AgentToolSpec[];
+            toolNames?: string[];
+            memoryLines?: string[];
+            profileLines?: string[];
+        },
     ): Promise<AgentChatMessage[]> {
         return this.serialize(`history/${conversationId}`, async () => {
             const now = this.now();
@@ -519,13 +525,21 @@ export class LocalAgentSessions {
             const stableBodies = stableContextBodies(stable?.skills, stable?.deferredTools, stable?.toolNames);
             pushContext(messages, times, "__context_stable__", stableBodies.skills, now);
             pushContext(messages, times, "__context_tools__", stableBodies.tools, now);
-            pushContext(
-                messages,
-                times,
-                "__context__",
-                contextNote ? `【本次运行的上下文】\n${contextNote.trim()}` : null,
-                now,
-            );
+            const perTurnParts: string[] = [];
+            if (contextNote?.trim()) {
+                perTurnParts.push(`【本次运行的上下文】\n${contextNote.trim()}`);
+            }
+            if (stable?.memoryLines?.length) {
+                perTurnParts.push(
+                    "【关于用户的长期记忆】" + stable.memoryLines.filter((line) => line.trim()).map((line) => `\n- ${line.trim()}`).join(""),
+                );
+            }
+            if (stable?.profileLines?.length) {
+                perTurnParts.push(
+                    "【用户画像（低敏感，仅供参考）】" + stable.profileLines.filter((line) => line.trim()).map((line) => `\n- ${line.trim()}`).join(""),
+                );
+            }
+            pushContext(messages, times, "__context__", perTurnParts.length ? perTurnParts.join("\n\n") : null, now);
 
             if (!hadHistory) {
                 for (const message of input) {

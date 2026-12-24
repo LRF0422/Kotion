@@ -1,10 +1,11 @@
-import { AgentClient, useTranslation } from "@kn/common";
+import { AgentClient, createConfiguredAgentClient, useTranslation } from "@kn/common";
 import type { AgentProfileEvidence, AgentProfileTrait } from "@kn/common";
 import { Badge, Button, Input, Switch, toast } from "@kn/ui";
 import React, { useCallback, useEffect, useState } from "react";
 import { SettingsPanel, SettingsRow, SettingsSection } from "./primitives";
 
-const client = new AgentClient();
+let clientInstance: AgentClient | null = null;
+const client = (): AgentClient => (clientInstance ??= createConfiguredAgentClient() ?? new AgentClient());
 
 /**
  * Ordered fallback until the backend reports its allowlisted dimensions.
@@ -54,7 +55,7 @@ export const MyProfile: React.FC = () => {
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            const profile = await client.getProfile();
+            const profile = await client().getProfile();
             setConsent(profile.consent);
             setTraits(profile.traits || []);
             if (profile.dimensions && profile.dimensions.length > 0) {
@@ -74,7 +75,7 @@ export const MyProfile: React.FC = () => {
     const toggleConsent = async (enabled: boolean) => {
         setBusy(true);
         try {
-            await client.setProfileConsent(enabled);
+            await client().setProfileConsent(enabled);
             setConsent(enabled);
             if (!enabled) {
                 setTraits([]);
@@ -95,7 +96,7 @@ export const MyProfile: React.FC = () => {
         if (!value) return;
         setBusy(true);
         try {
-            const trait = await client.addProfileTrait(newDimension, value);
+            const trait = await client().addProfileTrait(newDimension, value);
             setTraits((prev) => prev.filter((x) => x.traitId !== trait.traitId).concat(trait));
             setNewValue("");
         } catch {
@@ -115,7 +116,7 @@ export const MyProfile: React.FC = () => {
         if (!value) return;
         setBusy(true);
         try {
-            const updated = await client.updateProfileTrait(trait.traitId, trait.dimension, value);
+            const updated = await client().updateProfileTrait(trait.traitId, trait.dimension, value);
             setTraits((prev) => prev.map((x) => (x.traitId === trait.traitId ? updated : x)));
             setEditingId(null);
         } catch {
@@ -128,7 +129,7 @@ export const MyProfile: React.FC = () => {
     const removeTrait = async (trait: AgentProfileTrait) => {
         setBusy(true);
         try {
-            await client.deleteProfileTrait(trait.traitId);
+            await client().deleteProfileTrait(trait.traitId);
             setTraits((prev) => prev.filter((x) => x.traitId !== trait.traitId));
         } catch {
             toast.error(t("settings.profile.saveFailed"));
@@ -147,7 +148,7 @@ export const MyProfile: React.FC = () => {
             return;
         }
         try {
-            const rows = await client.listProfileEvidence(trait.traitId);
+            const rows = await client().listProfileEvidence(trait.traitId);
             setEvidence((prev) => ({ ...prev, [trait.traitId]: rows }));
         } catch {
             toast.error(t("settings.profile.loadFailed"));
@@ -158,7 +159,7 @@ export const MyProfile: React.FC = () => {
         if (!window.confirm(t("settings.profile.resetConfirm"))) return;
         setBusy(true);
         try {
-            await client.resetProfile();
+            await client().resetProfile();
             setTraits([]);
             setEvidence({});
             toast.success(t("settings.profile.resetDone"));

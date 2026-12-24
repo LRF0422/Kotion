@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AgentClient } from '@kn/common'
+import { AgentClient, createConfiguredAgentClient } from '@kn/common'
 import type { AgentProfileTrait, ChatMode, MemoryItem } from '@kn/common'
 import {
     buildStarterSuggestions,
@@ -17,7 +17,8 @@ import {
  * must open instantly even when none of this is available.
  */
 
-const client = new AgentClient()
+let clientInstance: AgentClient | null = null
+const client = (): AgentClient => (clientInstance ??= createConfiguredAgentClient() ?? new AgentClient())
 
 const CACHE_TTL_MS = 60_000
 const MEMORY_FETCH_LIMIT = 60
@@ -37,8 +38,8 @@ async function fetchSignals(query: string): Promise<StarterSignals> {
     // Independent calls: a missing profile (or a failed memory request) must
     // not take the other signal down with it.
     const [memories, profile] = await Promise.allSettled([
-        client.listMemory({ scope: '*', query: query || undefined, limit: MEMORY_FETCH_LIMIT }),
-        client.getProfile(),
+        client().listMemory({ scope: '*', query: query || undefined, limit: MEMORY_FETCH_LIMIT }),
+        client().getProfile(),
     ])
     return {
         memories: memories.status === 'fulfilled' ? memories.value : [],

@@ -19,8 +19,15 @@ import {
     type AgentEvent,
     type AgentHostStateApi,
     type AgentLlmClient,
+    type AgentProfile,
+    type AgentProfileEvidence,
+    type AgentProfileTrait,
     type AgentPromptBuilder,
     type AgentSessionGroup,
+    type CreateMemoryInput,
+    type ListMemoryParams,
+    type MemoryItem,
+    type MemoryListPage,
     type ImportAgentChatSessionInput,
     type SaveAgentChatSessionInput,
     type SaveAgentSessionGroupInput,
@@ -31,6 +38,7 @@ import {
 } from '@kn/common'
 import { callAgentTeamTool, createAgentWebPort } from './api-transport'
 import type { LocalAgentSessions } from './local-agent-sessions'
+import type { LocalAgentMemory } from './local-agent-memory'
 
 export interface HostedAgentClientOptions {
     state: AgentHostStateApi
@@ -42,15 +50,19 @@ export interface HostedAgentClientOptions {
     heartbeatMs?: number
     /** Local chat/session storage; when present the server session API is not used. */
     sessions?: LocalAgentSessions
+    /** Local long-term memory and profile store. */
+    memory?: LocalAgentMemory
 }
 
 export class HostedAgentClient extends AgentClient {
     private readonly manager: AgentRunManager
     private readonly sessions?: LocalAgentSessions
+    private readonly memory?: LocalAgentMemory
 
     constructor(options: HostedAgentClientOptions) {
         super()
         this.sessions = options.sessions
+        this.memory = options.memory
         const hostId = options.hostId ?? resolveHostId()
         const deviceId = options.deviceId ?? resolveDeviceId()
         this.manager = new AgentRunManager({
@@ -144,6 +156,70 @@ export class HostedAgentClient extends AgentClient {
     async deleteSessionGroup(groupId: string): Promise<void> {
         if (!this.sessions) return super.deleteSessionGroup(groupId)
         await this.sessions.deleteSessionGroup(groupId)
+    }
+
+    // ------------------------------------------------------------------
+    // long-term memory / profile (local-first: replaces /memory and /profile)
+    // ------------------------------------------------------------------
+
+    async listMemoryPage(params: ListMemoryParams = {}): Promise<MemoryListPage> {
+        if (!this.memory) return super.listMemoryPage(params)
+        return this.memory.listMemoryPage(params)
+    }
+
+    async createMemory(input: CreateMemoryInput): Promise<MemoryItem> {
+        if (!this.memory) return super.createMemory(input)
+        return this.memory.createMemory(input)
+    }
+
+    async purgeMemory(): Promise<number> {
+        if (!this.memory) return super.purgeMemory()
+        return this.memory.purgeMemory()
+    }
+
+    async deleteMemory(memoryId: string): Promise<void> {
+        if (!this.memory) return super.deleteMemory(memoryId)
+        await this.memory.deleteMemory(memoryId)
+    }
+
+    async getProfile(): Promise<AgentProfile> {
+        if (!this.memory) return super.getProfile()
+        return this.memory.getProfile()
+    }
+
+    async listProfileEvidence(traitId: string): Promise<AgentProfileEvidence[]> {
+        if (!this.memory) return super.listProfileEvidence(traitId)
+        return this.memory.listProfileEvidence(traitId)
+    }
+
+    async addProfileTrait(dimension: string, value: string): Promise<AgentProfileTrait> {
+        if (!this.memory) return super.addProfileTrait(dimension, value)
+        return this.memory.addProfileTrait(dimension, value)
+    }
+
+    async updateProfileTrait(traitId: string, dimension: string, value: string): Promise<AgentProfileTrait> {
+        if (!this.memory) return super.updateProfileTrait(traitId, dimension, value)
+        return this.memory.updateProfileTrait(traitId, dimension, value)
+    }
+
+    async deleteProfileTrait(traitId: string): Promise<void> {
+        if (!this.memory) return super.deleteProfileTrait(traitId)
+        await this.memory.deleteProfileTrait(traitId)
+    }
+
+    async resetProfile(): Promise<void> {
+        if (!this.memory) return super.resetProfile()
+        await this.memory.resetProfile()
+    }
+
+    async getProfileConsent(): Promise<boolean> {
+        if (!this.memory) return super.getProfileConsent()
+        return this.memory.getProfileConsent()
+    }
+
+    async setProfileConsent(enabled: boolean): Promise<void> {
+        if (!this.memory) return super.setProfileConsent(enabled)
+        await this.memory.setProfileConsent(enabled)
     }
 
     // ------------------------------------------------------------------

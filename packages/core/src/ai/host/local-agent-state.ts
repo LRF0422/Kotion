@@ -14,6 +14,7 @@
  */
 import type { LocalAgentSessions } from "./local-agent-sessions";
 import { getLargeValue, setLargeValue } from "./large-value";
+import type { LocalAgentMemory } from "./local-agent-memory";
 import {
     AGENT_HOST_ERRORS,
     AgentStateError,
@@ -77,12 +78,17 @@ export class LocalAgentState implements AgentHostStateApi {
     private readonly storage: StorageService;
     private readonly now: () => number;
     private readonly sessions?: LocalAgentSessions;
+    private readonly memory?: LocalAgentMemory;
     private readonly chains = new Map<string, Promise<void>>();
 
-    constructor(storage: StorageService, options: { now?: () => number; sessions?: LocalAgentSessions } = {}) {
+    constructor(
+        storage: StorageService,
+        options: { now?: () => number; sessions?: LocalAgentSessions; memory?: LocalAgentMemory } = {},
+    ) {
         this.storage = storage;
         this.now = options.now ?? (() => Date.now());
         this.sessions = options.sessions;
+        this.memory = options.memory;
     }
 
     /** Serialise mutations for one run (and the create-idempotency keys). */
@@ -163,6 +169,24 @@ export class LocalAgentState implements AgentHostStateApi {
                     });
                 }
             }
+            const rootRun = !request.parentRunId;
+            // Memory/profile injection is a root-run context, like the server's
+            // MemoryInjector/ProfileInjector. A retrieval failure must never block
+            // chat, so it fails open to no lines.
+            let memoryLines: string[] = [];
+            let profileLines: string[] = [];
+            if (rootRun && this.memory) {
+                try {
+                    const injection = await this.memory.buildInjection({
+                        spaceId: request.spaceId,
+                        pageId: request.pageId,
+                    });
+                    memoryLines = injection.memoryLines;
+                    profileLines = injection.profileLines;
+                } catch (error) {
+                    console.warn("[agent] memory injection failed", error);
+                }
+            }
             const messages = this.sessions
                 ? await this.sessions.prepareHistory(
                       request.conversationId,
@@ -173,6 +197,8 @@ export class LocalAgentState implements AgentHostStateApi {
                           skills: request.skills,
                           deferredTools: request.deferredTools,
                           toolNames: (request.tools ?? []).map((tool) => tool.name),
+                          memoryLines,
+                          profileLines,
                       },
                   )
                 : request.messages;

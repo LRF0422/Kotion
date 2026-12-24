@@ -1,4 +1,4 @@
-import { AgentClient, useTranslation } from "@kn/common";
+import { AgentClient, createConfiguredAgentClient, useTranslation } from "@kn/common";
 import type { MemoryItem } from "@kn/common";
 import { Badge, Button, Input, toast } from "@kn/ui";
 import { RefreshCw, Search, Trash2 } from "@kn/icon";
@@ -15,7 +15,8 @@ import {
 } from "../memory-utils";
 import { SettingsPanel, SettingsRow, SettingsSection } from "./primitives";
 
-const client = new AgentClient();
+let clientInstance: AgentClient | null = null;
+const client = (): AgentClient => (clientInstance ??= createConfiguredAgentClient() ?? new AgentClient());
 
 /** One backend page; "加载更多" appends the next one. */
 const PAGE_SIZE = 20;
@@ -92,7 +93,7 @@ export const MyMemory: React.FC = () => {
                 setLoading(true);
             }
             try {
-                const page = await client.listMemoryPage({
+                const page = await client().listMemoryPage({
                     scope: "*",
                     query: activeQuery || undefined,
                     type: typeFilter === "all" ? undefined : typeFilter,
@@ -126,7 +127,7 @@ export const MyMemory: React.FC = () => {
         if (!content) return;
         setBusy(true);
         try {
-            await client.createMemory({ content, type: newType, scope: "user" });
+            await client().createMemory({ content, type: newType, scope: "user" });
             setNewContent("");
             toast.success(t("settings.memory.added"));
             // Reload instead of unshifting locally: the server owns the order and
@@ -143,7 +144,7 @@ export const MyMemory: React.FC = () => {
         if (!window.confirm(t("settings.memory.deleteConfirm"))) return;
         setBusy(true);
         try {
-            await client.deleteMemory(item.memoryId);
+            await client().deleteMemory(item.memoryId);
             applyItems(itemsRef.current.filter((row) => row.memoryId !== item.memoryId));
             setTotal((prev) => Math.max(0, prev - 1));
             toast.success(t("settings.memory.deleted"));
@@ -158,7 +159,7 @@ export const MyMemory: React.FC = () => {
         if (!window.confirm(t("settings.memory.purgeConfirm"))) return;
         setBusy(true);
         try {
-            const removed = await client.purgeMemory();
+            const removed = await client().purgeMemory();
             applyItems([]);
             setTotal(0);
             toast.success(t("settings.memory.purgeDone", { n: removed }));
