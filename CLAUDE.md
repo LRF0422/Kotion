@@ -11,7 +11,6 @@ Knowledge Repo is a monorepo-based knowledge management platform with a plugin a
 ```bash
 # Development
 pnpm dev                    # Start all apps in dev mode (Turborepo)
-pnpm app:dev                # Start main web app only
 pnpm desktop:dev            # Start Electron desktop app
 pnpm room-server:dev        # Start collaboration WebSocket server (port 1234)
 
@@ -33,8 +32,7 @@ pnpm clean:packages         # Clean all dist directories
 
 ### Monorepo Structure
 
-- **apps/vite/** - Main React web application (Vite + React 18)
-- **apps/desktop/** - Electron desktop app using electron-vite
+- **apps/desktop/** - Electron desktop app using electron-vite (**the product**; the web app was removed)
 - **apps/landing-page/** - Next.js marketing site
 - **packages/core/** - Application core with plugin system
 - **packages/editor/** - Tiptap 3.x rich text editor integration
@@ -121,29 +119,29 @@ pnpm clean:packages         # Clean all dist directories
 
 ### Local-first 领域数据（Space / Page / Block）
 
-桌面端把 **Space / Page / Block / 页面文档** 也落在同一个 SQLite（schema v2/v3），
-渲染端通过 `spacePageService` 端口读写，**端口本身没有变**。
-**本地库是唯一权威，云端同步是可选能力（默认关闭）**：
+桌面端把 **Space / Page / Block / 页面文档** 存进**自己的 SQLite 文件**
+`<storage root>/domain.db`（独立 `user_version`，schema v1–v3；KV 在 `app.db` /
+`plugins/*.db`，互不影响），渲染端通过 `spacePageService` 端口读写（端口没有变）。
+**本地库是唯一权威：不登录、不联网也能完整使用，领域数据不上云**：
 
-- 本地模式（默认）：读只查本地库（没有就是没有，不发请求），写落本地 + outbox，
-  `createPage/createSpace` 也用本地 id；不登录/不联网也能完整使用；
-- 云同步开启后：后台 `SyncEngine` 推送 outbox（`claimOutbox` 取件）+ 拉取云端更新，
-  断网照常改名/移动/收藏/新建页面；关闭同步不清空 outbox，再次开启时按序补推；
-- 开关与门槛：`LocalFirstSyncControl`（核心服务 `localFirst`）+
-  `LocalFirstSyncPolicyBridge`（默认「登录 + 付费方案 tier > 0」，即会员门槛；放宽改一行）；
-  UI 在**设置 → 工作空间 → 本地数据与同步**。
-- 主进程实现 `apps/desktop/src/main/domain/`（能力组 `spacepage.*`，与 `storage.*`
-  共用连接与数据库文件）；渲染端装配在
-  `packages/core/src/domain/space-page/local-first/`；
-- Web 端、或本地库打不开时（第一次 `LOCAL_STORE_UNAVAILABLE` 后整体切换）自动退回纯 HTTP 的
-  `createSpacePageService()`，行为与改造前一致；账号/组织切换会清掉本地缓存与队列（数据库是
-  每台机器一份，不是每个账号一份）。
+- App 注册 `createLocalFirstSpacePageService({ localOnly: true, isSyncEnabled: () => false })`：
+  读只查本地库，写只落本地、**不写 outbox**，`createPage/createSpace` 用本地 id；
+- **不登录也能启动**：`Layout` 用 `pluginManager.init([])` 装载内置插件，不再查服务端安装列表，
+  也不再把没有 token 的用户重定向到 `/login`；
+- **本地页面不连接协作房间**：编辑器按 `service.localFirst` 渲染、跳过 WebSocket provider，
+  始终走整文档 reconcile；`createPage` 会种下一条本地文档（rev 1），reconcile 落本地并返回
+  本地 rev；`applyPageOperations` 在本地模式下返回 `stale` 促使编辑器改走 reconcile（本地库
+  没有服务端 op reducer）；
+- **设置 → 工作空间 → 本地数据**只展示本地库信息；同步开关与会员门槛已从应用路径移除
+  （`LocalFirstSyncControl` / `SyncEngine` 代码仍在，但不再装配给应用）；
+- Web 端已移除；本地库不可用时（第一次 `LOCAL_STORE_UNAVAILABLE`）整体退回纯 HTTP 的
+  `createSpacePageService()`；
+- **尚未本地化**：模板/评论/标签/成员/邀请/分享等命名空间当前仍委托云端服务，文件与
+  AI 的会话/模型调用也仍走云端——这些是后续阶段。
 
-要点：**dirty 行不被干净的 upsert 覆盖**（且只在该实体最后一条排队项 ack 后清 dirty）；
-**临时 id 换绑是原子的且按主键逐行更新**（行、父子引用、块、文档、outbox payload 与 coalesce key）；
-**树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**，
-拉取不会清除；**outbox 用 `claimOutbox` 取件（pending → inflight）**，推送期间的合并型编辑会另起
-一条而不是覆盖在途 payload。
+要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
+**树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；
+本地模式下 outbox 不增长。
 
 详细语义、离线矩阵、限制与测试见 **[docs/LOCAL_FIRST.md](docs/LOCAL_FIRST.md)**；
 改动契约时 `packages/common/src/domain/space-page/local-store.ts`、
