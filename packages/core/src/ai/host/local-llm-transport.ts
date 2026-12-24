@@ -757,19 +757,16 @@ async function* streamLocal(
     if (!sawFinish) yield { type: "finish", reason: finishReason ?? "stop" };
 }
 
-/** Direct provider when configured; the legacy proxy only when nothing is configured. */
+/** Direct provider only: the desktop never falls back to the server LLM proxy. */
 export function createLocalFirstAgentLlmClient(): AgentLlmClient {
-    let proxy: AgentLlmClient | undefined;
     return {
         async *stream(request: LlmStreamRequest, signal?: AbortSignal): AsyncGenerator<LlmStreamEvent> {
             const config = await loadLocalAiRuntimeConfig();
             if (config.providers.length === 0) {
-                if (!proxy) {
-                    const { createAgentLlmClient } = await import("./llm-transport");
-                    proxy = createAgentLlmClient();
-                }
-                yield* proxy.stream(request, signal);
-                return;
+                throw new LlmProxyError(
+                    "LOCAL_AI_NOT_CONFIGURED",
+                    "尚未配置模型供应商。请在 设置 → 账号 → AI 模型 中添加 Provider 和 API Key。",
+                );
             }
             yield* streamLocal(config.providers, config.defaultProviderId, request, signal);
         },

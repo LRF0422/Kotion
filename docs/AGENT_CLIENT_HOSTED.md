@@ -7,6 +7,11 @@
 > [AGENT_STATE_PERSISTENCE.md](AGENT_STATE_PERSISTENCE.md)、
 > [AGENT_TEAM.md](AGENT_TEAM.md)、[AGENT_GOALS.md](AGENT_GOALS.md)、
 > [SUPER_AGENT_ROADMAP.md](SUPER_AGENT_ROADMAP.md)、[PACKAGE_BOUNDARIES.md](PACKAGE_BOUNDARIES.md)。
+>
+> **本地优先改造后（2026-12）**：桌面端模型调用已改为**客户端直连厂商**（OpenAI-compatible /
+> Anthropic Messages，见 `packages/core/src/ai/host/local-llm-transport.ts` 与
+> [LOCAL_FIRST_REWRITE.md](../LOCAL_FIRST_REWRITE.md)），不再调用 `/llm/stream`。本文中
+> D1 的后端无状态 LLM 代理描述保留为历史/可选云设计，后端代理代码与相关计费闸门待后续清理。
 
 ---
 
@@ -680,7 +685,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/engine/run-manager.check.ts` | 24 项适配器级集成自检：创建→流→工具→resume→换 host 恢复→取消 |
 | `packages/common/src/ai/host/engine/native-tools.ts` | 引擎内联工具：todos/scratchpad/run_state/memory/web/plan + `delegate` / `wait_for_children`（子 run） |
 | `packages/core/src/ai/host/api-transport.ts` | 状态 API 的 HTTP 实现（映射 `AgentStateError`） |
-| `packages/core/src/ai/host/llm-transport.ts` | `/llm/stream` 的 SSE 客户端（解平台 `{code,success,data}` 信封） |
+| `packages/core/src/ai/host/local-llm-transport.ts` | 客户端直连 Provider 的流式客户端（OpenAI-compatible / Anthropic Messages；不再使用 `/llm/stream`） |
 | `packages/core/src/ai/host/api-transport.ts` | 状态 API + 无状态 web 能力（`/tools/web_search|web_fetch`） |
 | `backend/.../core/web/WebToolsController.java` | 无状态出网能力端点（服务端 key / CORS） |
 | `packages/core/src/ai/host/run-host.ts` | 客户端 run 宿主：create/claim/attach/submit/tick/detach（拒绝 `host=server`） |

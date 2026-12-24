@@ -145,8 +145,8 @@ pnpm clean:packages         # Clean all dist directories
 - **AI 模型直连**：`packages/core/src/ai/local-ai-config.ts` + `ai/host/local-llm-transport.ts`
   在 设置 → 账号 → AI 模型 配置 Provider 后直接流式调用厂商；支持 OpenAI-compatible
   `/chat/completions` 与 Anthropic Messages `/v1/messages`（Claude），设置面板可选协议。
-  API Key 走 `storage.secret*`（系统钥匙串），不可用时才明文落本地。无本地 Provider 配置时
-  仍回退旧的 LLM 代理。
+  API Key 走 `storage.secret*`（系统钥匙串），不可用时才明文落本地。未配置 Provider 时
+  直接给出本地错误，不再回退后端 LLM 代理；模型目录也只来自本地 Provider。
 - **AI 会话**：`LocalAgentSessions`（`ai/host/local-agent-sessions.ts`）把会话元数据、
   canonical model log、UI 投影、会话分组存 `app.agent`。`HostedAgentClient` 覆盖 session
   方法，`createRun` 本地拼装历史（模型日志 + 当前轮 + 稳定技能/延迟工具目录 + context），
@@ -381,7 +381,8 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 ## 客户端宿主化 / 存算分离（P0 契约）
 
 agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skills` 迁到客户端执行；
-后端只保留**状态存储** + **无状态 LLM 流式代理** + 出网能力端点（web_search/web_fetch）。
+后端保留**状态存储** + 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
+不再调用后端的无状态 LLM 流式代理（代理代码待清理/仅可能供可选云模块使用）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）

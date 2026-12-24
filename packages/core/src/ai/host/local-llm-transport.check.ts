@@ -6,6 +6,7 @@
 import {
     loadLocalAiConfig,
     loadLocalAiRuntimeConfig,
+    loadLocalModelCatalog,
     saveLocalAiConfig,
 } from "../local-ai-config";
 import { createLocalFirstAgentLlmClient } from "./local-llm-transport";
@@ -70,6 +71,12 @@ async function main(): Promise<void> {
     const config = await loadLocalAiConfig();
     check("provider metadata is stored locally", config.providers.length === 1 && config.providers[0].id === "deepseek");
     check("legacy providers default to the OpenAI protocol", config.providers[0].protocol === "openai", config.providers[0].protocol);
+    const catalog = await loadLocalModelCatalog();
+    check(
+        "configured providers feed the local model catalog",
+        catalog.some((model) => model.id === "deepseek-chat"),
+        catalog,
+    );
     const runtime = await loadLocalAiRuntimeConfig();
     check("the API key is available to the runtime", runtime.providers[0].apiKey === "sk-test");
     check("model ids are normalized", runtime.providers[0].models[0].id === "deepseek-chat");
@@ -279,6 +286,26 @@ async function main(): Promise<void> {
         missingKey = error;
     }
     check("a missing API key fails with a local code", missingKey?.code === "LOCAL_AI_KEY_MISSING", missingKey?.code);
+
+    console.log("\nNo provider configured");
+    await saveLocalAiConfig({ providers: [] }, {});
+    check("an empty provider list yields an empty local catalog", (await loadLocalModelCatalog()).length === 0);
+    let notConfigured: any;
+    try {
+        for await (const _event of createLocalFirstAgentLlmClient().stream({
+            model: "deepseek-chat",
+            messages: [{ role: "user", content: "hi" }],
+        } as any)) {
+            // no events expected
+        }
+    } catch (error) {
+        notConfigured = error;
+    }
+    check(
+        "no provider fails locally instead of calling the server proxy",
+        notConfigured?.code === "LOCAL_AI_NOT_CONFIGURED",
+        notConfigured?.code,
+    );
 
     console.log("\n" + pass + " passed, " + fail + " failed");
     if (fail > 0) process.exit(1);

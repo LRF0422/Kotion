@@ -274,10 +274,10 @@ export function localProviderMessagesUrl(provider: Pick<LocalAiProvider, "baseUr
     return `${clean}/v1/messages`;
 }
 
-/** Model catalog for the picker; undefined means "not configured, use fallback". */
-export async function loadLocalModelCatalog(): Promise<ModelInfo[] | undefined> {
+/** Model catalog for the picker. An empty list means "not configured". */
+export async function loadLocalModelCatalog(): Promise<ModelInfo[]> {
     const config = await loadLocalAiConfig();
-    if (config.providers.length === 0) return undefined;
+    if (config.providers.length === 0) return [];
     const models: ModelInfo[] = [];
     for (const provider of config.providers) {
         for (const model of provider.models) {
@@ -292,7 +292,7 @@ export async function loadLocalModelCatalog(): Promise<ModelInfo[] | undefined> 
             });
         }
     }
-    return models.length > 0 ? models : undefined;
+    return models;
 }
 
 /** Register the local catalog with the shared model picker. */

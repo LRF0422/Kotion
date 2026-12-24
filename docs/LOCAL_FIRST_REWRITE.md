@@ -83,7 +83,9 @@
       冻结在该子会话的 model log 里。
 - [x] 超大 run/session 值按 UTF-8 安全分块存 `__large/...`，绕开 `StorageService`
       单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
-- [ ] 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束（当前无本地 Provider 配置时仍回退代理）
+- [x] 桌面端不再回退后端 LLM 流式代理：未配置 Provider 时直接给出本地错误；
+      模型目录只来自本地 Provider（空列表，不再请求 `/api/v1/models`）。
+      后端 LLM 代理代码保留待后续清理/仅可能供可选云模块使用。
 - [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
       thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
       stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
@@ -105,7 +107,7 @@
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
       审批卡片跨刷新恢复和本地 journal 的离线判断不再依赖服务端。
 - [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
-- 保留后端 LLM 代理代码仅用于可选云模块或删除
+- 保留后端 LLM 代理代码仅用于可选云模块或后续清理
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、
 > `packages/common/src/core/desktop/files.ts`（能力契约）、
