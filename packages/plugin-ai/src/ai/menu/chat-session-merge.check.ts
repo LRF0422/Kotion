@@ -12,7 +12,7 @@ import {
  *  - the newer metadata write wins (either side);
  *  - a GROUP MOVE never advances `updatedAt`, so on equal timestamps the local
  *    group assignment wins — otherwise reloading would undo the move;
- *  - a session/group that only exists locally (offline work) survives;
+ *  - a session/group that only exists in memory (a just-created action) survives;
  *  - groups come back in display order.
  */
 
@@ -48,7 +48,7 @@ assert.equal(moved.find(item => item.id === 'moved')?.groupId, 'work')
 const ungroupedLocally = mergeSessionMeta([session('moved', 50, 'work')], [session('moved', 50)])
 assert.equal(ungroupedLocally.find(item => item.id === 'moved')?.groupId, undefined)
 
-// 3. Local-only rows survive (offline-created session / group).
+// 3. In-memory-only rows survive (a session / group created before hydrate).
 const union = mergeSessionMeta([session('remote', 1)], [session('local', 2, 'g1')])
 assert.deepEqual(union.map(item => item.id).sort(), ['local', 'remote'])
 
@@ -78,7 +78,7 @@ const both = mergeSessionMeta(
 assert.equal(both?.groupId, 'new')
 assert.equal(both?.archivedAt, 20)
 
-// 3d. Server-owned tree/agent fields must not be wiped by a newer local copy
+// 3d. Engine-owned tree/agent fields must not be wiped by newer in-memory metadata
 //     (e.g. a local rename while the server just materialized a member session).
 const newerLocal = mergeSessionMeta(
     [{
@@ -111,7 +111,7 @@ assert.equal(sameSessionClientFields(session('a', 1, 'g1'), session('a', 1)), fa
 assert.equal(sameSessionClientFields(session('a', 1, undefined, 9), session('a', 1, undefined, 9)), true)
 assert.equal(sameSessionClientFields(session('a', 1, undefined, 9), session('a', 1)), false)
 
-// 4. Groups: remote order, local-only kept, newer local rename wins.
+// 4. Groups: engine order, in-memory-only kept, newer in-memory rename wins.
 const groups = mergeGroupMeta(
     [group('b', 1, 10, 100), group('a', 0, 5, 50)],
     [group('c', 2, 20, 5), group('a', 0, 5, 60)],

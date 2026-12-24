@@ -12,7 +12,8 @@ import type { ChatSessionGroup, ChatSessionMeta, ChatTargetPage } from './chat-s
  * - the engine owns the transcript and writes it on run create / terminal;
  * - the client only writes UI metadata (title, @-page bindings) and may clear
  *   or import a transcript explicitly;
- * - if the backend is unreachable the hook falls back to the local cache.
+ * - if the backend is unreachable the hook keeps its in-memory view; the
+ *   session store itself is the durable authority, not a localStorage mirror.
  *
  * `available` flips false after a hard failure so the hook stops retrying on
  * every change; a successful request resets it.
@@ -162,23 +163,6 @@ export async function upsertRemoteSessionGroup(group: ChatSessionGroup): Promise
 export async function deleteRemoteSessionGroup(groupId: string): Promise<void> {
     await client().deleteSessionGroup(groupId)
     groupsAvailable = true
-}
-
-/**
- * One-time migration upload accepted only when the engine has no richer
- * transcript. Returns whether the backend actually imported it, so the caller
- * can drop the local migration copy once the engine owns the history.
- */
-export async function importRemoteSession(meta: ChatSessionMeta, messages: Message[]): Promise<boolean> {
-    const imported = await client().importChatSession(meta.id, {
-        title: meta.title,
-        targetPage: meta.targetPage ?? null,
-        boundPage: meta.boundPage ?? null,
-        messages,
-        createdAt: meta.createdAt,
-    })
-    available = true
-    return imported
 }
 
 /** Explicit user command: reset the engine-owned transcript. */

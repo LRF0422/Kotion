@@ -126,7 +126,6 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
     } = useSessionTranscript({
         sessionId,
         boundPageTitle: session?.targetPage?.title,
-        meta: session,
     })
 
     // A session-list audit action may leave a ready-to-send prompt for this

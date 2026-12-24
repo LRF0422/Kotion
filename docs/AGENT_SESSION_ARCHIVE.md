@@ -1,5 +1,9 @@
 # AI 会话归档（Session Archive）
 
+> **2026-12 本地优先更新**：桌面端会话/归档元数据由 `LocalAgentSessions`（`app.agent`）承载，
+> localStorage 中的会话索引缓存已移除；只有折叠等视图偏好仍在 localStorage。本文的
+> MySQL `agent_chat_session` / 服务端 PUT 描述保留为 historical（旧客户端/旧数据）。
+
 ## 一句话
 
 会话可以「归档」而不删除：归档后从主列表（分组 + 时间分组）收起，进入侧栏底部的**已归档**区，
@@ -22,9 +26,8 @@
 
 | 层 | 载体 | 谁写 |
 |----|------|------|
-| 归档状态 | MySQL `agent_chat_session.archived_at`（V49，NULL = 活跃） | 客户端 UI（既有会话 PUT） |
-| 本机缓存 | localStorage `kn-ai-chat-sessions-index` 的元数据（`archivedAt`） | 浏览器 |
-| 折叠状态 | localStorage `kn-ai-chat-session-archived-collapsed` | 浏览器，仅本机 |
+| 归档状态 | `LocalAgentSessions`（`app.agent`）的会话元数据；服务端 legacy 列为 `agent_chat_session.archived_at` | 本地引擎/客户端 UI |
+| 视图偏好 | localStorage 中活动会话 id、打开 tab、折叠状态 | 浏览器/渲染进程，仅本机 |
 
 - `archivedAt` 是 epoch millis：NULL / 0 / 缺失 = 活跃，时间戳 = 归档。
 - **归档不推进 `updatedAt` / `update_time`**：该列决定「今天 / 昨天 / 更早」的时间分组，
@@ -32,7 +35,7 @@
 - **归档不改变分组归属**：`groupId` 原样保留，恢复后回到原分组；只是已归档行不提供「移入分组」操作。
 - **归档不是删除**：transcript、标题、@-page 绑定、工作目标、未完成任务都保留；
   删除仍然走原来的 `DELETE /sessions/{id}`（同时清会话记忆与任务行）。
-- 本机缓存给活跃和已归档**各自一份额度**（50 活跃 + 100 归档），归档不会把活跃会话挤出启动缓存。
+- 会话索引不再有 localStorage 额度；本地引擎按会话存储，归档不会挤掉活跃会话。
 
 ## REST API
 
@@ -102,7 +105,7 @@ cd backend/knowledgecloud && mvn -o -pl knowledge-service/knowledge-agent-skills
 
 前端：
 
-- `packages/plugin-ai/src/ai/menu/chat-sessions.ts` — `ChatSessionMeta.archivedAt`、localStorage 额度、折叠状态
+- `packages/plugin-ai/src/ai/menu/chat-sessions.ts` — `ChatSessionMeta.archivedAt` 类型与折叠/视图状态
 - `packages/plugin-ai/src/ai/menu/chat/session-list.ts` — `isSessionArchived` / `splitArchivedSessions`（纯函数）
 - `packages/plugin-ai/src/ai/menu/chat/session-list.check.ts` — 归档拆分 / 排序 / 坏时间戳自测
 - `packages/plugin-ai/src/ai/menu/chat-session-merge.ts` — 相等时间戳下归档字段的 tie-break

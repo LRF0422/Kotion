@@ -10,17 +10,11 @@ import {
     MAX_GROUPS,
     MAX_GROUP_NAME_LENGTH,
     MAX_OPEN_TABS,
-    deleteSessionMessages,
     deriveTitle,
     generateGroupId,
     generateSessionId,
     getActiveId,
-    loadGroups,
-    loadIndex,
     loadOpenTabs,
-    migrateLegacy,
-    saveGroups,
-    saveIndex,
     saveOpenTabs,
     setActiveId,
     sortGroups,
@@ -96,7 +90,7 @@ export interface UseChatSessionsResult {
     renameSession: (id: string, title: string) => void
     /** Auto-title / touch one session from its own transcript activity. */
     noteSessionMessages: (id: string, messages: Message[]) => void
-    /** Reset one session's transcript (engine copy, local cache, title). */
+    /** Reset one session's transcript (engine copy + title). */
     clearSessionMessages: (id: string) => void
     /** Patch one session's metadata (bound page, working target). */
     patchSession: (id: string, patch: Partial<ChatSessionMeta>) => void
@@ -141,9 +135,9 @@ function pickActiveSessionId(sessions: ChatSessionMeta[], current: string): stri
 }
 
 /**
- * Union of backend and local-cache metadata. The tie-breaks (a group move is a
- * metadata-only write, a local-only group is offline work) live in
- * `chat-session-merge.ts` and are pinned by its own check.
+ * Union of the engine list and the in-memory metadata (actions taken before the
+ * first hydrate). The tie-breaks live in `chat-session-merge.ts` and are pinned
+ * by its own check.
  */
 function mergeSessions(remote: ChatSessionMeta[], local: ChatSessionMeta[]): ChatSessionMeta[] {
     return mergeSessionMeta(remote, local).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
@@ -156,8 +150,8 @@ function mergeSessions(remote: ChatSessionMeta[], local: ChatSessionMeta[]): Cha
  * It owns three things and nothing else:
  *  - the conversation index (metadata: title, page bindings, working target);
  *  - which conversations have an open tab, and which one is focused;
- *  - persistence of both (a localStorage index for boot, the engine for the
- *    authoritative list).
+ *  - view state (active id / open tabs) in localStorage; the engine owns the
+ *    session list, folders and transcripts.
  *
  * The TRANSCRIPT is deliberately not here any more: with tabs, every open
  * conversation stays mounted, so each of them owns its own transcript through
@@ -171,27 +165,10 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     const isSessionRunningRef = useRef(options.isSessionRunning)
     isSessionRunningRef.current = options.isSessionRunning
 
-    // ── Lazy one-shot local seed (migration + ensure one session + one tab) ──
-    const initial = useRef<{ sessions: ChatSessionMeta[]; activeId: string; tabs: string[] } | null>(null)
-    if (initial.current === null) {
-        migrateLegacy()
-        let index = loadIndex()
-        let activeId = pickActiveSessionId(index, getActiveId() || '')
-        if (!activeId) {
-            activeId = generateSessionId()
-            index = [createMeta(activeId), ...index]
-            saveIndex(index)
-        }
-        setActiveId(activeId)
-        const tabs = loadOpenTabs().filter(id => index.some(s => s.id === id))
-        if (!tabs.includes(activeId)) tabs.unshift(activeId)
-        initial.current = { sessions: index, activeId, tabs }
-    }
-
-    const [sessions, setSessions] = useState<ChatSessionMeta[]>(initial.current.sessions)
-    const [activeSessionId, setActiveSessionIdState] = useState<string>(initial.current.activeId)
-    const [openSessionIds, setOpenSessionIds] = useState<string[]>(initial.current.tabs)
-    const [groups, setGroups] = useState<ChatSessionGroup[]>(() => loadGroups())
+    const [sessions, setSessions] = useState<ChatSessionMeta[]>([])
+    const [activeSessionId, setActiveSessionIdState] = useState('')
+    const [openSessionIds, setOpenSessionIds] = useState<string[]>([])
+    const [groups, setGroups] = useState<ChatSessionGroup[]>([])
 
     const sessionsRef = useRef(sessions)
     sessionsRef.current = sessions
@@ -253,14 +230,13 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
      * `syncRemote: false` keeps a change LOCAL — used for recency bumps only.
      * The engine already advances the server's `updateTime` on every transcript
      * write, so pushing our clock back would add a metadata PUT per turn and
-     * could overwrite a newer server-side title/binding with the local copy.
+     * could overwrite a newer engine title/binding with the in-memory copy.
      */
     const updateMeta = useCallback(
         (id: string, patch: (session: ChatSessionMeta) => ChatSessionMeta, options?: { syncRemote?: boolean }) => {
             const prev = sessionsRef.current
             const next = prev.map(session => (session.id === id ? patch(session) : session))
             sessionsRef.current = next
-            saveIndex(next)
             setSessions(next)
             if (options?.syncRemote === false) return
             const updated = next.find(session => session.id === id)
@@ -277,12 +253,12 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             try {
                 remote = await listAllRemoteSessions()
             } catch {
-                // Keep the local index: the transcript read is a different
+                // Keep the in-memory view: the transcript read is a different
                 // endpoint and may succeed even when the list call failed.
                 markSessionApiUnavailable()
             }
-            const merged = mergeSessions(remote, loadIndex())
-            let nextActive = pickActiveSessionId(merged, getActiveId() || '')
+            const merged = mergeSessions(remote, sessionsRef.current)
+            let nextActive = pickActiveSessionId(merged, activeIdRef.current || getActiveId() || '')
             if (!nextActive) {
                 const fresh = createMeta(generateSessionId())
                 merged.push(fresh)
@@ -291,26 +267,27 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             sessionsRef.current = merged
             setSessions(merged)
             focus(nextActive)
-            saveIndex(merged)
 
             // Restore the open tabs against the merged list: a tab whose
             // conversation no longer exists anywhere is dropped rather than
             // reopening an empty ghost.
-            const restored = tabsRef.current.filter(id => merged.some(s => s.id === id))
+            const currentTabs = [...new Set([...tabsRef.current, ...loadOpenTabs()])]
+            const restored = currentTabs.filter(id => merged.some(s => s.id === id))
             if (!restored.includes(nextActive)) restored.unshift(nextActive)
             commitTabs(restored)
 
-            // Push local-only / newer metadata so the server list matches.
+            // Push in-memory-only / newer metadata so the engine list matches.
             const remoteById = new Map(remote.map(s => [s.id, s]))
             for (const meta of merged) {
+                if (!isSessionApiAvailable()) break
                 const known = remoteById.get(meta.id)
                 if (known) {
                     const remoteIsNewer = (meta.updatedAt || 0) < (known.updatedAt || 0)
                     // Client-owned fields do not advance `updatedAt`, so an
                     // equal-timestamp row can still be a local change that has
-                    // never reached the server (a failed PUT, an offline move or
+                    // never reached the engine (a pending PUT, a move or
                     // archive). Compare them too — otherwise that change keeps
-                    // winning locally and never syncs.
+                    // winning in memory and never syncs.
                     const sameClientFields = sameSessionClientFields(meta, known)
                     if (remoteIsNewer || ((meta.updatedAt || 0) === (known.updatedAt || 0) && sameClientFields)) {
                         continue
@@ -327,14 +304,13 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             } catch {
                 markSessionGroupApiUnavailable()
             }
-            const mergedGroups = mergeGroupMeta(remoteGroups, loadGroups())
+            const mergedGroups = mergeGroupMeta(remoteGroups, groupsRef.current)
             groupsRef.current = mergedGroups
             setGroups(mergedGroups)
-            saveGroups(mergedGroups)
 
-            // Upload groups this device created while offline / before the
-            // endpoint existed. Names and positions are client-owned, so the
-            // local copy is authoritative for a group the server never saw.
+            // Upload groups created in memory before the load completed. Names
+            // and positions are client-owned, so the in-memory copy is
+            // authoritative for a group the engine never saw.
             const remoteGroupIds = new Set(remoteGroups.map(group => group.id))
             for (const group of mergedGroups) {
                 if (remoteGroupIds.has(group.id)) continue
@@ -357,10 +333,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         const reloadSessions = () => {
             void listAllRemoteSessions()
                 .then(remote => {
-                    const merged = mergeSessions(remote, loadIndex())
-                    sessionsRef.current = merged
-                    setSessions(merged)
-                    saveIndex(merged)
+                    sessionsRef.current = remote
+                    setSessions(remote)
                 })
                 .catch(() => markSessionApiUnavailable())
         }
@@ -370,10 +344,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         const reloadGroups = () => {
             void listRemoteSessionGroups()
                 .then(remoteGroups => {
-                    const mergedGroups = mergeGroupMeta(remoteGroups, loadGroups())
-                    groupsRef.current = mergedGroups
-                    setGroups(mergedGroups)
-                    saveGroups(mergedGroups)
+                    groupsRef.current = remoteGroups
+                    setGroups(remoteGroups)
                 })
                 .catch(() => markSessionGroupApiUnavailable())
         }
@@ -413,7 +385,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
         if (title && title.trim()) meta.title = title.trim()
         const next = [meta, ...sessionsRef.current]
         sessionsRef.current = next
-        saveIndex(next)
         setSessions(next)
         openTab(id)
         focus(id)
@@ -458,7 +429,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             const fresh = createMeta(generateSessionId())
             const merged = [fresh, ...sessionsRef.current]
             sessionsRef.current = merged
-            saveIndex(merged)
             setSessions(merged)
             focus(fresh.id)
             commitTabs([fresh.id])
@@ -476,13 +446,11 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
 
     const deleteSession = useCallback((id: string) => {
         if (!id) return
-        deleteSessionMessages(id)
         // Destructive ops are never pre-empted by a stale availability flag.
         void deleteRemoteSession(id).catch(() => markSessionApiUnavailable())
 
         const remaining = sessionsRef.current.filter(session => session.id !== id)
         sessionsRef.current = remaining
-        saveIndex(remaining)
         setSessions(remaining)
 
         const tabs = tabsRef.current
@@ -496,7 +464,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
                 const fresh = createMeta(generateSessionId())
                 const merged = [fresh, ...remaining]
                 sessionsRef.current = merged
-                saveIndex(merged)
                 setSessions(merged)
                 focus(fresh.id)
                 commitTabs([fresh.id])
@@ -594,7 +561,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     }, [updateMeta])
 
     const clearSessionMessages = useCallback((id: string) => {
-        deleteSessionMessages(id)
         void clearRemoteSession(id).catch(() => markSessionApiUnavailable())
         updateMeta(id, session => ({
             ...session,
@@ -612,7 +578,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
     const commitGroups = useCallback((next: ChatSessionGroup[]) => {
         const ordered = sortGroups(next).slice(0, MAX_GROUPS)
         groupsRef.current = ordered
-        saveGroups(ordered)
         setGroups(ordered)
     }, [])
 
@@ -666,7 +631,6 @@ export function useChatSessions(options: UseChatSessionsOptions = {}): UseChatSe
             const next = sessionsRef.current.map(session =>
                 session.groupId === id ? withoutGroup(session) : session)
             sessionsRef.current = next
-            saveIndex(next)
             setSessions(next)
         }
         void deleteRemoteSessionGroup(id).catch(() => markSessionGroupApiUnavailable())

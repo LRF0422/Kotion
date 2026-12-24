@@ -162,7 +162,8 @@ pnpm clean:packages         # Clean all dist directories
     chunk-aware 读取），刷新后的活动 run 发现、接管与 orphan recovery 不再打 `/threads`、`/runs`。
   - 内联 AI（translate/polish 等 `noTools` run）通过配置好的宿主客户端走本地 run/本地 LLM；
     这类运行不建 chat session、不注入 root 记忆。
-  - chat session 的 UI 索引仍有一份 localStorage 首屏缓存，SQLite 是权威。
+  - 会话索引、分组、transcript 全部由 `LocalAgentSessions` 承载；localStorage 只保留
+    活动会话 id、打开的 tab、折叠状态等视图偏好。
 - **AI 工具调用账本**：`LocalAgentToolCalls`（`ai/host/local-agent-tool-calls.ts`）把
   started / 重试 / completed / failed / uncertain / approval request / decision 存 `app.agent`；
   `HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，审批卡片跨刷新恢复、中断判断都走本地。
@@ -204,7 +205,9 @@ pnpm clean:packages         # Clean all dist directories
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
   实体/mapper 与 `Goal*Test` 也已删除；桌面端本地画像与本地目标为唯一实现。
-- **尚未本地化**：chat session 的 localStorage 首屏缓存清理。
+- **仍留在 localStorage 的同步状态**：Agent SDK 的 `agentcore:run:*` / `agentcore:tool-results:*`
+  句柄/日志因同步接口暂未迁到 SQLite；权威的 run 状态仍由 `LocalAgentState` 保存。详见
+  **[docs/STORAGE.md](docs/STORAGE.md)** 的后续项。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

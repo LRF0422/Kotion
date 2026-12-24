@@ -27,8 +27,9 @@
  *    journals are a *synchronous* interface (`AgentRunStore`) with a TTL; they
  *    need a write-behind adapter before they can move, which is a separate
  *    change.
- *  - `kn-ai-chat-sessions-index` and friends are imported as a seed, but the
- *    panel keeps reading its synchronous cache until that consumer migrates.
+ *  - AI session metadata/transcripts now live in LocalAgentSessions (the agent
+ *    client's `app.agent` store); the pre-engine localStorage cache keys are
+ *    intentionally not imported.
  */
 
 import { logger, storageKey, type StorageService } from '@kn/common'
@@ -63,34 +64,6 @@ export const LEGACY_STORAGE_IMPORTS: LegacyStorageImport[] = [
         key: 'projects',
         parse: 'json',
         note: 'plugin studio project list (paths the user opened)',
-    },
-    {
-        legacyKey: 'kn-ai-chat-sessions-index',
-        namespace: 'plugin.ai',
-        key: 'chat-sessions-index',
-        parse: 'json',
-        note: 'AI panel session metadata cache',
-    },
-    {
-        legacyKey: 'kn-ai-chat-active-session',
-        namespace: 'plugin.ai',
-        key: 'chat-active-session',
-        parse: 'raw',
-        note: 'last opened AI chat session',
-    },
-    {
-        legacyKey: 'kn-ai-chat-messages',
-        namespace: 'plugin.ai',
-        key: 'legacy-chat-messages',
-        parse: 'json',
-        note: 'pre-engine single-session transcript (import source)',
-    },
-    {
-        legacyKey: 'agent-conversation-id',
-        namespace: 'plugin.ai',
-        key: 'legacy-conversation-id',
-        parse: 'raw',
-        note: 'pre-engine conversation id, used by the one-time importer',
     },
     {
         legacyKey: 'kn_chat_model',

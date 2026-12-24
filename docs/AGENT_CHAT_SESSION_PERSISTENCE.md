@@ -1,5 +1,11 @@
 # AI 会话持久化：引擎拥有的会话日志
 
+> **2026-12 本地优先更新**：桌面端会话索引、分组和 transcript 已由
+> `LocalAgentSessions`（`app.agent`）承载，客户端 localStorage 索引/迁移 transcript
+> 已移除（localStorage 只留 active/open-tab/折叠等视图偏好）。本文的 `agent_chat_session`、
+> `SessionTranscriptProjector`、`/sessions/{id}/import` 等描述保留为服务端 legacy
+> （旧客户端/旧数据）记录。
+
 ## 一句话
 
 客户端不再回传历史、不再写库。引擎维护**规范消息日志（model log）**作为模型上下文的唯一来源，
@@ -10,7 +16,7 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 | 事实来源 | `agent_run_checkpoint`（每 run 模型可见对话）+ `agent_run_event`（append-only 事件） | AgentLoop | 可重放、可恢复的 run 日志 |
 | 规范会话日志 | `agent_chat_session.model_messages_json`（`{m: ChatMessage, t: 时间}` 数组） | `SessionTranscriptProjector` | 模型上下文唯一来源 |
 | UI 投影 | `agent_chat_session.messages_json`（UI `Message[]`） | `SessionTranscriptProjector`（由 model log 纯推导） | 展示读模型 |
-| 客户端 | 内存 messages + localStorage 索引 | 前端 | 乐观回显 + 一次性迁移 |
+| 客户端 | 内存 messages（由 `LocalAgentSessions` 投影） | 前端 | 本地优先桌面只读本地会话 |
 
 ## 关键改动（打破原设计）
 
@@ -93,8 +99,9 @@ UI transcript 只是它的**纯投影**（可重建缓存）。这是对 DSH 分
 ## 迁移
 
 - 旧的 `messages_json` UI 投影（V26/V27 时代）：当规范日志为空时，`fromUi` 从 UI 投影重建规范日志（一次性）。
-- 升级前的 localStorage 全量历史：首次加载时若本地更长，客户端调 `POST /sessions/{id}/import` 上传一次，
-  后端只接受“比现有投影更长”的导入，之后引擎拥有。
+- 升级前的 localStorage 全量历史：本地优先桌面已移除 localStorage 索引/迁移 transcript
+  的读取与写入；服务端 legacy `/sessions/{id}/import` 仍保留给旧客户端。旧 pre-engine
+  localStorage 聊天不再自动导入，需要时从旧版本导出。
 - 清空对话走 `DELETE /sessions/{id}/transcript`，同时清本地迁移副本；下一次只带新消息，不会把旧历史种子带回来。
 
 ## REST API

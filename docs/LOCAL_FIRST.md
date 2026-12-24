@@ -18,6 +18,8 @@
 > **插件配置与 bundle**也走本地：`StorageServicePluginConfigStorage` 存脱敏配置到
 > `app.plugin-config`，凭据经 `storage.secret*`（safeStorage）加密；本地安装的 bundle 存
 > `app.plugin-bundles`（大值分块），重启恢复、离线加载。
+> **AI 会话索引/分组/transcript**全部在 `LocalAgentSessions`（`app.agent`）；localStorage 只留
+> 活动会话 id、打开 tab、折叠状态等视图偏好。
 
 ## 一句话
 

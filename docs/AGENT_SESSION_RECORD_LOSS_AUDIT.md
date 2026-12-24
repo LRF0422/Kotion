@@ -1,5 +1,9 @@
 # Agent 会话记录丢失审计
 
+> **2026-12 本地优先更新**：桌面端会话索引/分组/transcript 已改由
+> `LocalAgentSessions`（`app.agent`）承载，localStorage 索引缓存已移除。本文记录了此前
+> 服务端会话日志/列表链路的一次审计与修复；其中「本地缓存上限」等描述为历史记录。
+
 - 日期：2026-12-23
 - 范围：`packages/common/src/ai/host/**`、`packages/core/src/ai/**`、`packages/plugin-ai/src/ai/**`、
   `backend/knowledgecloud/knowledge-service/knowledge-agent-skills/**` 的会话投影、run 终结、

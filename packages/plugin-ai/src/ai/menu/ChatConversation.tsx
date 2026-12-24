@@ -213,7 +213,6 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     } = useSessionTranscript({
         sessionId,
         boundPageTitle: session?.targetPage?.title,
-        meta: session,
     })
 
     // Every SETTLED transcript change is reported to the container: it needs the

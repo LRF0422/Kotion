@@ -1,8 +1,9 @@
 /**
- * Merge rules between the backend session index and the browser's local cache.
+ * Merge rules between the engine session index and the panel's in-memory
+ * metadata (used while hydrating a freshly mounted panel).
  *
  * These live outside the React hook because the tie-breaks decide whether the
- * user's own action survives a reload, and that is worth pinning with a plain
+ * user's own action survives hydration, and that is worth pinning with a plain
  * node check (`chat-session-merge.check.ts`) instead of a browser test.
  *
  * Structural input types only: `ChatSessionMeta` / `ChatSessionGroup` match them
@@ -34,10 +35,10 @@ export interface MergeSessionMeta {
 }
 
 /**
- * The session tree and agent identity are written by the server. A local copy
- * can be newer for title/recency yet stale for these fields (e.g. a member
- * session was just materialized on the server), so keep the remote values
- * whenever the server speaks the upgraded contract.
+ * The session tree and agent identity are written by the engine. The in-memory
+ * copy can be newer for title/recency yet stale for these fields (e.g. a member
+ * session was just materialized), so keep the engine values whenever it speaks
+ * the upgraded contract.
  */
 function withRemoteAgentFields<T extends MergeSessionMeta>(chosen: T, remote: T | undefined): T {
     if (!remote) return chosen
@@ -77,8 +78,8 @@ export function compareGroups(a: MergeGroupMeta, b: MergeGroupMeta): number {
  * Whether two copies agree on the CLIENT-OWNED, timestamp-neutral fields.
  *
  * These fields do not advance `updatedAt`, so "equal timestamps" alone is not
- * proof that the two copies agree — and a hydrate must re-upload a local copy
- * whose archive/group change never reached the server (offline, failed PUT).
+ * proof that the two copies agree — and a hydrate must re-upload an in-memory
+ * copy whose archive/group PUT has not been observed yet.
  */
 export function sameSessionClientFields(a: MergeSessionMeta, b: MergeSessionMeta): boolean {
     return (a.groupId ?? '') === (b.groupId ?? '')
@@ -88,8 +89,8 @@ export function sameSessionClientFields(a: MergeSessionMeta, b: MergeSessionMeta
 /**
  * Union of remote and local SESSION metadata.
  *
- * The backend list is authoritative on recency, but the local copy still wins
- * two cases:
+ * The engine list is authoritative on recency, but the in-memory copy still
+ * wins two cases:
  *  - it is strictly newer (a metadata PUT that has not been observed yet);
  *  - the timestamps are EQUAL and a client-owned, timestamp-neutral field
  *    differs (`groupId`, `archivedAt`). Moving a chat into a folder and
@@ -130,8 +131,8 @@ export function mergeSessionMeta<T extends MergeSessionMeta>(remote: T[], local:
 /**
  * Union of remote and local GROUP metadata, in display order.
  *
- * Groups are created offline first, so a local-only group must survive the merge
- * (the hook uploads it afterwards). For the same id the newer write wins, and an
+ * Groups are created in memory first, so an in-memory-only group must survive
+ * the merge (the hook uploads it afterwards). For the same id the newer write wins, and an
  * exact tie keeps the backend copy — unlike sessions there is no client-only
  * field to protect.
  */

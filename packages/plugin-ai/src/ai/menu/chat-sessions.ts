@@ -3,35 +3,22 @@ import type { AgentArtifact } from '@kn/common'
 import type { Message } from './chat-types'
 
 /**
- * LOCAL INDEX + pre-migration transcript cache for the AI side-panel chat
- * sessions.
+ * View-only preferences for the AI side-panel chat sessions.
  *
- * The durable source of truth is the backend (`/api/agent/v1/sessions`, see
- * chat-session-api.ts). This module keeps a synchronous localStorage copy of
- * session METADATA so the panel can render its session list instantly on boot.
- * The transcript itself is engine-owned and never written here; the legacy
- * `kn-ai-chat-session:*` blobs (if any survive from the pre-engine era) are
- * read once as an import source and dropped after a successful import.
+ * Session metadata, folders and transcripts are owned by the local agent
+ * sessions store (`LocalAgentSessions`, SQLite). This module only keeps the
+ * per-device view state that does not belong in the conversation store:
+ * the active conversation id, open tabs and folder-collapse preferences.
  */
 // ─── Storage keys ───────────────────────────────────────────────────
-const INDEX_KEY = 'kn-ai-chat-sessions-index'
 const ACTIVE_KEY = 'kn-ai-chat-active-session'
 const OPEN_TABS_KEY = 'kn-ai-chat-open-tabs'
-const SESSION_MSG_PREFIX = 'kn-ai-chat-session:'
-/** User-created conversation folders (the sidebar's grouped view). */
-const GROUPS_KEY = 'kn-ai-chat-session-groups'
 /** Folded group ids — a per-device view preference, never synced. */
 const COLLAPSED_GROUPS_KEY = 'kn-ai-chat-session-group-collapsed'
 /** Folded "archived" section — same kind of view preference. */
 const ARCHIVED_COLLAPSED_KEY = 'kn-ai-chat-session-archived-collapsed'
 /** Folded parent conversations in the session tree — per-device view state. */
 const COLLAPSED_SESSIONS_KEY = 'kn-ai-chat-session-tree-collapsed'
-
-// Legacy keys (single-session era) — migrated on first load.
-const LEGACY_MESSAGES_KEY = 'kn-ai-chat-messages'
-const LEGACY_SESSION_KEY = 'agent-session-id'
-const LEGACY_SESSION_TS_KEY = 'agent-session-timestamp'
-const LEGACY_CONVERSATION_KEY = 'agent-conversation-id'
 
 /**
  * One-shot composer prompts for conversations that were just created by an
@@ -53,20 +40,6 @@ export function takeSessionPrompt(sessionId: string): string | null {
 }
 
 // ─── Limits ────────────────────────────────────────────────────────
-/** Cap applied only when seeding the pre-migration import copy. */
-export const MAX_MESSAGES_PER_SESSION = 100
-/**
- * Cap on ACTIVE conversations kept in the boot cache. The remote index is now
- * paginated, so this only bounds the synchronous boot snapshot; it must not
- * become the visible-history ceiling of a long-lived account.
- */
-export const MAX_SESSIONS = 200
-/**
- * Cap on ARCHIVED conversations kept in the boot cache. Archived rows are out
- * of the way but must survive an offline reload (and a restore), so they get
- * their own budget instead of competing with the active list.
- */
-export const MAX_ARCHIVED_SESSIONS = 200
 /**
  * Ceiling on OPEN tabs. Every open tab keeps its own live agent run, so this is
  * also a ceiling on concurrent streams the panel will drive. Kept at the
@@ -191,55 +164,10 @@ export function generateGroupId(): string {
 }
 
 /** Coerce a stored number (the cache may hold strings from older builds). */
-function toNumber(value: unknown, fallback: number): number {
-    if (typeof value === 'number' && Number.isFinite(value)) return value
-    if (typeof value === 'string') {
-        const parsed = Number(value)
-        if (Number.isFinite(parsed)) return parsed
-    }
-    return fallback
-}
-
-/**
- * Normalise a group list so a corrupt / hand-edited cache cannot break the
- * sidebar: ids are unique, names are trimmed and non-empty, positions are
- * numbers, and the result is in display order.
- */
-export function normalizeGroups(groups: unknown): ChatSessionGroup[] {
-    if (!Array.isArray(groups)) return []
-    const seen = new Set<string>()
-    const out: ChatSessionGroup[] = []
-    for (const raw of groups) {
-        if (!raw || typeof raw !== 'object') continue
-        const item = raw as Record<string, unknown>
-        const id = typeof item.id === 'string' ? item.id.trim() : ''
-        if (!id || seen.has(id)) continue
-        const name = typeof item.name === 'string' ? item.name.trim() : ''
-        if (!name) continue
-        seen.add(id)
-        out.push({
-            id,
-            name: name.slice(0, MAX_GROUP_NAME_LENGTH),
-            sortIndex: toNumber(item.sortIndex, out.length),
-            createdAt: toNumber(item.createdAt, 0),
-            updatedAt: toNumber(item.updatedAt, 0),
-        })
-    }
-    return sortGroups(out).slice(0, MAX_GROUPS)
-}
-
 /** Display order: explicit position first, creation order as the tie-break. */
 export function sortGroups<T extends { sortIndex: number; createdAt: number; id: string }>(groups: T[]): T[] {
     return [...groups].sort((a, b) =>
         a.sortIndex - b.sortIndex || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
-}
-
-export function loadGroups(): ChatSessionGroup[] {
-    return normalizeGroups(safeParse<unknown>(localStorage.getItem(GROUPS_KEY), []))
-}
-
-export function saveGroups(groups: ChatSessionGroup[]): void {
-    safeWrite(GROUPS_KEY, JSON.stringify(normalizeGroups(groups)))
 }
 
 /** Folded group ids (view state; a group id that no longer exists is ignored). */
@@ -297,23 +225,7 @@ export function deriveTitle(messages: Message[]): string {
     return trimmed.length > 30 ? `${trimmed.slice(0, 30)}…` : trimmed
 }
 
-// ─── Index / active session ────────────────────────────────────────
-export function loadIndex(): ChatSessionMeta[] {
-    const arr = safeParse<ChatSessionMeta[]>(localStorage.getItem(INDEX_KEY), [])
-    if (!Array.isArray(arr)) return []
-    // Keep most recently updated first.
-    return [...arr].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-}
-
-export function saveIndex(list: ChatSessionMeta[]): void {
-    const sorted = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    // Active and archived rows have separate budgets: archiving a chat must not
-    // push an active conversation out of the boot cache (and vice versa).
-    const active = sorted.filter(session => !session.archivedAt).slice(0, MAX_SESSIONS)
-    const archived = sorted.filter(session => !!session.archivedAt).slice(0, MAX_ARCHIVED_SESSIONS)
-    safeWrite(INDEX_KEY, JSON.stringify([...active, ...archived]))
-}
-
+// ─── Active session (view state) ───────────────────────────────────
 export function getActiveId(): string | null {
     try { return localStorage.getItem(ACTIVE_KEY) } catch { return null }
 }
@@ -376,62 +288,4 @@ export function stripLegacyBoundPagePrefix(messages: Message[], title?: string):
         return { ...message, content: message.content.slice(needle.length) }
     })
     return changed ? next : messages
-}
-
-// ─── Per-session messages ──────────────────────────────────────────
-export function loadSessionMessages(sessionId: string): Message[] {
-    if (!sessionId) return []
-    const arr = safeParse<Message[]>(
-        localStorage.getItem(SESSION_MSG_PREFIX + sessionId),
-        [],
-    )
-    return Array.isArray(arr) ? arr : []
-}
-
-/** Seed the one-time pre-migration copy (never called for live messages). */
-export function saveSessionMessages(sessionId: string, messages: Message[]): void {
-    if (!sessionId) return
-    const toSave = messages.slice(-MAX_MESSAGES_PER_SESSION)
-    safeWrite(SESSION_MSG_PREFIX + sessionId, JSON.stringify(toSave))
-}
-
-export function deleteSessionMessages(sessionId: string): void {
-    if (!sessionId) return
-    safeRemove(SESSION_MSG_PREFIX + sessionId)
-}
-
-// ─── Legacy migration ──────────────────────────────────────────────
-/**
- * One-time migration from the single-session era.
- * If a multi-session index already exists, this is a no-op.
- */
-export function migrateLegacy(): void {
-    // If the new index is already populated, migration already happened.
-    const existing = safeParse<ChatSessionMeta[]>(localStorage.getItem(INDEX_KEY), [])
-    if (Array.isArray(existing) && existing.length > 0) return
-
-    const legacyRaw = localStorage.getItem(LEGACY_MESSAGES_KEY)
-    if (!legacyRaw) return
-
-    const legacyMsgs = safeParse<Message[]>(legacyRaw, [])
-
-    // Clean legacy keys regardless so we don't re-run migration.
-    safeRemove(LEGACY_MESSAGES_KEY)
-    safeRemove(LEGACY_SESSION_KEY)
-    safeRemove(LEGACY_SESSION_TS_KEY)
-    safeRemove(LEGACY_CONVERSATION_KEY)
-
-    if (!Array.isArray(legacyMsgs) || legacyMsgs.length === 0) return
-
-    const id = generateSessionId()
-    const now = Date.now()
-    const meta: ChatSessionMeta = {
-        id,
-        title: deriveTitle(legacyMsgs),
-        createdAt: now,
-        updatedAt: now,
-    }
-    saveSessionMessages(id, legacyMsgs)
-    saveIndex([meta])
-    setActiveId(id)
 }
