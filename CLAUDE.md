@@ -169,7 +169,10 @@ pnpm clean:packages         # Clean all dist directories
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生
   `remember/recall_memory/forget_memory` 都走本地。画像目前只有用户手写 trait，没有本地抽取。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、Goal / Team、会话摘要，是后续阶段。
+- **可选云模块**：未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member /
+  AgentAutomation，页面分享、空间成员 tab 与团队空间成员面板隐藏；登录后恢复。本地工作区始终
+  不需要登录，成员/邀请/分享 API 仍委派 remote（尚未拆成独立 cloud service）。
+- **尚未本地化**：Goal / Team、会话摘要，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

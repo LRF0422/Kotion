@@ -4,6 +4,7 @@ import {
     UpdatePasswordBody,
     UpdateProfileBody,
     clearContextSensitiveClientState,
+    getAccessToken,
     notifyContextChanged,
     signOut,
     useApi,
@@ -68,6 +69,30 @@ export const MyAccount: React.FC = () => {
     useEffect(() => () => {
         if (avatarPreview) URL.revokeObjectURL(avatarPreview);
     }, [avatarPreview]);
+
+    const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
+    if (!signedIn) {
+        const target = window.location.pathname === "/login" || window.location.pathname === "/sign-up"
+            ? "/"
+            : window.location.pathname + window.location.search;
+        return (
+            <SettingsPanel>
+                <SettingsSection>
+                    <div className="flex flex-col items-start gap-3 p-4 md:flex-row md:items-center md:justify-between">
+                        <p className="text-sm text-muted-foreground">
+                            {t(
+                                "settings.account.signedOutHint",
+                                "本地工作区数据保存在本机，不会上传云端。需要账号、会员或协作时再登录。",
+                            )}
+                        </p>
+                        <Button onClick={() => { window.location.href = "/login?redirect=" + encodeURIComponent(target); }}>
+                            {t("settings.account.signIn", "登录 / 注册")}
+                        </Button>
+                    </div>
+                </SettingsSection>
+            </SettingsPanel>
+        );
+    }
 
     const resetDraft = () => {
         setFormData({

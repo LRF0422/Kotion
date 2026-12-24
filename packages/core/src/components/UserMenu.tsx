@@ -3,6 +3,7 @@ import {
     ENTITLEMENT_CODES,
     GlobalState,
     clearContextSensitiveClientState,
+    getAccessToken,
     getRefreshToken,
     notifyContextChanged,
     signOut,
@@ -14,7 +15,7 @@ import {
     useTranslation,
     useUploadFile,
 } from "@kn/common";
-import { ChevronRight, Clock, Crown, LayoutDashboard, Loader2, LogOut, Settings, UserRoundPlus } from "@kn/icon";
+import { ChevronRight, Clock, Crown, LayoutDashboard, Loader2, LogIn, LogOut, Settings, UserRoundPlus } from "@kn/icon";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -48,6 +49,13 @@ export interface UserMenuProps {
     /** Invoked before an action navigates away, so a host drawer can close. */
     onNavigate?: () => void;
 }
+
+const loginUrl = (): string => {
+    if (typeof window === "undefined") return "/login";
+    const path = window.location.pathname || "/";
+    const target = path === "/login" || path === "/sign-up" ? "/" : path + window.location.search;
+    return "/login?redirect=" + encodeURIComponent(target);
+};
 
 const MENU_ITEM_CLASS =
     "flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm [&_svg]:h-4 [&_svg]:w-4";
@@ -105,8 +113,13 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
         };
     }, [menuOpen, userInfo?.account, userInfo?.email]);
 
-    const displayName = userInfo?.name || userInfo?.realName || userInfo?.account || "";
-    const accountLine = userInfo?.account || userInfo?.email || "";
+    const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
+    const displayName = signedIn
+        ? userInfo?.name || userInfo?.realName || userInfo?.account || ""
+        : t("userMenu.localWorkspace");
+    const accountLine = signedIn
+        ? userInfo?.account || userInfo?.email || ""
+        : t("userMenu.notSignedIn");
     const initials = (displayName || userInfo?.account || "U").slice(0, 2).toUpperCase();
 
     const signInLabel = useMemo(() => {
@@ -170,6 +183,11 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
         }
         openSettings("Member");
     }, [entitlementsLoading, hasFeature, openSettings, t]);
+
+    const handleSignIn = useCallback(() => {
+        onNavigate?.();
+        window.location.href = loginUrl();
+    }, [onNavigate]);
 
     const handleUpgrade = useCallback(() => {
         // The dropdown closes on select; wait a tick before opening the dialog
@@ -247,7 +265,9 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                                     <span className="truncate text-sm font-semibold text-foreground">
                                         {displayName}
                                     </span>
-                                    <PlanBadge className="h-4 shrink-0 px-1.5 text-[10px] font-normal" />
+                                    {signedIn && (
+                                        <PlanBadge className="h-4 shrink-0 px-1.5 text-[10px] font-normal" />
+                                    )}
                                 </div>
                                 {accountLine && (
                                     <div className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -260,7 +280,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                                 <AvatarFallback className="text-xs font-medium">{initials}</AvatarFallback>
                             </Avatar>
                         </div>
-                        {signInLabel && (
+                        {signedIn && signInLabel && (
                             <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                                 <Clock className="h-3 w-3 shrink-0" />
                                 <span className="truncate">{signInLabel}</span>
@@ -268,6 +288,13 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                         )}
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator className="my-1" />
+                    {!signedIn && (
+                        <DropdownMenuItem onSelect={handleSignIn} className={MENU_ITEM_CLASS}>
+                            <LogIn className="text-muted-foreground" />
+                            <span>{t("userMenu.signIn")}</span>
+                        </DropdownMenuItem>
+                    )}
+                    {signedIn && (
                     <DropdownMenuItem
                         onSelect={handlePlanAction}
                         className={cn(
@@ -282,6 +309,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                         </span>
                         <ChevronRight className="h-3.5 w-3.5 opacity-60" />
                     </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                         onSelect={() => void handlePersonalSpace()}
                         disabled={openingPersonalSpace}
@@ -294,29 +322,35 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                         )}
                         <span>{t("userMenu.personalSpace")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem
-                        onSelect={handleInviteCollaborators}
-                        disabled={entitlementsLoading}
-                        className={MENU_ITEM_CLASS}
-                    >
-                        <UserRoundPlus className="text-muted-foreground" />
-                        <span>{t("userMenu.inviteCollaborators")}</span>
-                    </DropdownMenuItem>
+                    {signedIn && (
+                        <DropdownMenuItem
+                            onSelect={handleInviteCollaborators}
+                            disabled={entitlementsLoading}
+                            className={MENU_ITEM_CLASS}
+                        >
+                            <UserRoundPlus className="text-muted-foreground" />
+                            <span>{t("userMenu.inviteCollaborators")}</span>
+                        </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem onSelect={() => openSettings()} className={MENU_ITEM_CLASS}>
                         <Settings className="text-muted-foreground" />
                         <span>{t("userMenu.settings")}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator className="my-1" />
-                    <DropdownMenuItem
-                        onSelect={() => window.setTimeout(() => setConfirmLogoutOpen(true), 0)}
-                        className={cn(
-                            MENU_ITEM_CLASS,
-                            "text-destructive focus:bg-destructive/10 focus:text-destructive",
-                        )}
-                    >
-                        <LogOut />
-                        <span>{t("userMenu.logout")}</span>
-                    </DropdownMenuItem>
+                    {signedIn && (
+                        <>
+                            <DropdownMenuSeparator className="my-1" />
+                            <DropdownMenuItem
+                                onSelect={() => window.setTimeout(() => setConfirmLogoutOpen(true), 0)}
+                                className={cn(
+                                    MENU_ITEM_CLASS,
+                                    "text-destructive focus:bg-destructive/10 focus:text-destructive",
+                                )}
+                            >
+                                <LogOut />
+                                <span>{t("userMenu.logout")}</span>
+                            </DropdownMenuItem>
+                        </>
+                    )}
                 </DropdownMenuContent>
             </DropdownMenu>
 

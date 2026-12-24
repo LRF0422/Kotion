@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+    getAccessToken,
     hasPermission,
     isPageInTrashError,
     type PageRecord,
@@ -165,13 +166,17 @@ const ComponentPageFrame: React.FC<ComponentPageFrameProps> = ({
                     />
                 </div>
                 <div className="flex shrink-0 items-center gap-1 px-1">
-                    <SharePanel pageTitle={savedTitle}>
-                        <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-muted-foreground hover:text-foreground">
-                            <UserPlus className="h-3.5 w-3.5" />
-                            <span className="hidden text-xs sm:inline">{t('editor.share', 'Share')}</span>
-                        </Button>
-                    </SharePanel>
-                    <Separator orientation="vertical" className="h-5" />
+                    {Boolean(getAccessToken()) && (
+                        <>
+                            <SharePanel pageTitle={savedTitle}>
+                                <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-muted-foreground hover:text-foreground">
+                                    <UserPlus className="h-3.5 w-3.5" />
+                                    <span className="hidden text-xs sm:inline">{t('editor.share', 'Share')}</span>
+                                </Button>
+                            </SharePanel>
+                            <Separator orientation="vertical" className="h-5" />
+                        </>
+                    )}
                     <Button
                         variant="ghost"
                         size="icon"

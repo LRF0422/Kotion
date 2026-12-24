@@ -9,6 +9,7 @@ import {
     LayoutDashboard, TrendingUp, FolderOpen, MessageSquare
 } from "@kn/icon";
 import {
+    getAccessToken,
     useSpacePageService, useNavigator, useTranslation, useSafeState, useParams,
     type Space, type SpaceMember, type PageSummary, type ResolvedPageType
 } from "@kn/common";
@@ -23,6 +24,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
     const navigator = useNavigator()
     const params = useParams()
     const spacePageService = useSpacePageService()
+    const signedIn = Boolean(getAccessToken())
 
     const spaceId = props.spaceId || params.id
 
@@ -47,13 +49,17 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
 
     // Fetch space members
     useEffect(() => {
-        if (!spaceId) return
+        if (!spaceId || !signedIn) {
+            setMembers([])
+            setLoadingMembers(false)
+            return
+        }
         setLoadingMembers(true)
         spacePageService.members.listSpaceMembers(String(spaceId))
             .then(setMembers)
             .catch(() => setMembers([]))
             .finally(() => setLoadingMembers(false))
-    }, [spaceId, spacePageService])
+    }, [spaceId, spacePageService, signedIn])
 
     // Fetch recent pages for this space
     useEffect(() => {
@@ -172,15 +178,17 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                             {t('teamSpace.newPage', 'New Page')}
                         </Button>
                     </CreatePageTypeMenu>
-                    <Button variant="outline" size="sm" onClick={handleNavigateMembers} className="gap-1.5">
-                        <UserPlus className="h-4 w-4" />
-                        {t('teamSpace.inviteMember', 'Invite Member')}
-                    </Button>
+                    {signedIn && (
+                        <Button variant="outline" size="sm" onClick={handleNavigateMembers} className="gap-1.5">
+                            <UserPlus className="h-4 w-4" />
+                            {t('teamSpace.inviteMember', 'Invite Member')}
+                        </Button>
+                    )}
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className={cn("grid grid-cols-1 gap-6", signedIn && "lg:grid-cols-3")}>
                     {/* Main Content Area - takes 2 cols */}
-                    <div className="lg:col-span-2">
+                    <div className={cn(signedIn && "lg:col-span-2")}>
                         <Tabs defaultValue="overview" className="w-full">
                             <TabsList className="mb-3">
                                 <TabsTrigger value="overview" className="gap-1.5">
@@ -205,7 +213,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                             <TabsContent value="overview">
                                 <div className="space-y-4">
                                     {/* Statistics Cards */}
-                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                                    <div className={cn("grid grid-cols-2 gap-3", signedIn ? "md:grid-cols-4" : "md:grid-cols-3")}>
                                         <Card className="border-border/60">
                                             <CardContent className="pt-4 pb-3 px-4">
                                                 <div className="flex items-center gap-2.5">
@@ -219,6 +227,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                                                 </div>
                                             </CardContent>
                                         </Card>
+                                        {signedIn && (
                                         <Card className="border-border/60">
                                             <CardContent className="pt-4 pb-3 px-4">
                                                 <div className="flex items-center gap-2.5">
@@ -232,6 +241,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                                                 </div>
                                             </CardContent>
                                         </Card>
+                                        )}
                                         <Card className="border-border/60">
                                             <CardContent className="pt-4 pb-3 px-4">
                                                 <div className="flex items-center gap-2.5">
@@ -421,7 +431,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                         </Tabs>
                     </div>
 
-                    {/* Members Panel */}
+                    {signedIn && (
                     <Card>
                         <CardHeader className="flex flex-row items-center justify-between pb-3">
                             <CardTitle className="text-base font-semibold flex items-center gap-2">
@@ -497,6 +507,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
                             )}
                         </CardContent>
                     </Card>
+                    )}
                 </div>
             </div>
         </div>

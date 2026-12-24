@@ -25,6 +25,7 @@ import {
     useSelector,
     AppContext,
     PluginSettingsConfig,
+    getAccessToken,
     getTourRegistry,
     event,
     START_TOUR,
@@ -92,6 +93,7 @@ export interface SettingDlgProps {
 
 export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ children, open: controlledOpen, onOpenChange, initialKey, agentFocusId }) => {
     const { userInfo } = useSelector((state: GlobalState) => state);
+    const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
     // 首屏就落在深链面板上：`SettingsHost` 是「按需挂载 + 直接 open」，
     // 若等 effect 再切 tab，会先闪一帧「我的账号」。
     const [currentKey, setCurrentKey] = useSafeState<string>(initialKey || "MyAccount");
@@ -151,21 +153,32 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 id: "account",
                 label: t("settings.nav.account"),
                 items: [
-                    { id: "MyAccount", label: t("settings.nav.myAccount"), icon: <UserCircle />, contentKey: "MyAccount" },
-                    { id: "Subscription", label: t("settings.nav.subscription"), icon: <Gem />, contentKey: "Subscription", tone: "brand" },
+                    {
+                        id: "MyAccount",
+                        label: signedIn ? t("settings.nav.myAccount") : t("settings.nav.signIn"),
+                        icon: <UserCircle />,
+                        contentKey: "MyAccount",
+                    },
+                    ...(signedIn
+                        ? [{ id: "Subscription", label: t("settings.nav.subscription"), icon: <Gem />, contentKey: "Subscription", tone: "brand" as const }]
+                        : []),
                     { id: "MySetting", label: t("settings.nav.preferences"), icon: <Settings />, contentKey: "MySetting" },
                     { id: "AIModels", label: t("settings.nav.aiModels"), icon: <Bot />, contentKey: "AIModels" },
                     { id: "MyProfile", label: t("settings.nav.profile"), icon: <Sparkles />, contentKey: "MyProfile" },
                     { id: "MyMemory", label: t("settings.nav.memory"), icon: <Brain />, contentKey: "MyMemory" },
                     { id: "MyAgents", label: t("settings.nav.agents"), icon: <Bot />, contentKey: "MyAgents" },
-                    { id: "AgentAutomation", label: t("settings.nav.automation", "Agent 自动化"), icon: <Workflow />, contentKey: "AgentAutomation" },
+                    ...(signedIn
+                        ? [{ id: "AgentAutomation", label: t("settings.nav.automation", "Agent 自动化"), icon: <Workflow />, contentKey: "AgentAutomation" }]
+                        : []),
                 ],
             },
             {
                 id: "workspace",
                 label: t("settings.nav.workspace"),
                 items: [
-                    { id: "Member", label: t("settings.nav.members"), icon: <UserCog />, contentKey: "Member" },
+                    ...(signedIn
+                        ? [{ id: "Member", label: t("settings.nav.members"), icon: <UserCog />, contentKey: "Member" }]
+                        : []),
                     { id: "LocalData", label: t("settings.nav.localData"), icon: <HardDrive />, contentKey: "LocalData" },
                 ],
             },
@@ -191,7 +204,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
         });
 
         return groups;
-    }, [pluginSettings, t]);
+    }, [pluginSettings, signedIn, t]);
 
     // 当前内容的标题/描述（用于内容区头部与移动端详情头）。
     const meta = useMemo(() => {
@@ -204,9 +217,20 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     : plugin.description,
             };
         }
+        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member" || currentKey === "AgentAutomation")) {
+            return {
+                title: t("settings.account.signedOutTitle"),
+                description: t("settings.account.signedOutDesc"),
+            };
+        }
         switch (currentKey) {
             case "MyAccount":
-                return { title: t("settings.account.title"), description: t("settings.account.desc") };
+                return signedIn
+                    ? { title: t("settings.account.title"), description: t("settings.account.desc") }
+                    : {
+                          title: t("settings.account.signedOutTitle"),
+                          description: t("settings.account.signedOutDesc"),
+                      };
             case "Subscription":
                 return { title: t("settings.subscription.title"), description: t("settings.subscription.desc") };
             case "MySetting":
@@ -234,7 +258,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
             default:
                 return { title: t("settings.title"), description: "" };
         }
-    }, [currentKey, pluginSettings, t]);
+    }, [currentKey, pluginSettings, signedIn, t]);
 
     const renderContentBody = () => {
         const plugin = pluginSettings.find((p) => p.key === currentKey);
@@ -245,6 +269,9 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     <Component pluginKey={plugin.key} />
                 </Suspense>
             );
+        }
+        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member" || currentKey === "AgentAutomation")) {
+            return <MyAccount />;
         }
         switch (currentKey) {
             case "Subscription":
@@ -296,14 +323,18 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 <Avatar className="h-8 w-8">
                     <AvatarImage src={usePath(userInfo?.avatar as string)} />
                     <AvatarFallback className="bg-muted text-xs font-medium">
-                        {userInfo?.account?.slice(0, 2).toUpperCase()}
+                        {signedIn ? userInfo?.account?.slice(0, 2).toUpperCase() : "本"}
                     </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-foreground">{userInfo?.name}</div>
-                    <div className="truncate text-xs text-muted-foreground">{userInfo?.account}</div>
+                    <div className="truncate text-sm font-medium text-foreground">
+                        {signedIn ? userInfo?.name : t("userMenu.localWorkspace")}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                        {signedIn ? userInfo?.account : t("userMenu.notSignedIn")}
+                    </div>
                 </div>
-                <PlanBadge className="shrink-0 px-1.5 text-[10px] font-normal" />
+                {signedIn && <PlanBadge className="shrink-0 px-1.5 text-[10px] font-normal" />}
             </button>
 
             {navGroups.map((group) => (

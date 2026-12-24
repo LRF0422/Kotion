@@ -1070,16 +1070,19 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
                             </>
                         )}
 
-                        {/* Share Button — hidden for invitation guests: sharing is a
-                            space-membership action this token-scoped client cannot take. */}
-                        {!props.guestMode && <SharePanel pageTitle={page?.title}>
-                            <Button variant="ghost" size="sm" className="h-7 px-2 gap-1 text-muted-foreground hover:text-foreground">
-                                <UserPlus className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline text-xs">Share</span>
-                            </Button>
-                        </SharePanel>}
-
-                        <Separator orientation="vertical" className="h-5" />
+                        {/* Share Button — cloud-only: hidden for invitation guests and
+                            the signed-out local workspace. */}
+                        {!props.guestMode && Boolean(getAccessToken()) && (
+                            <>
+                                <SharePanel pageTitle={page?.title}>
+                                    <Button variant="ghost" size="sm" className="h-7 px-2 gap-1 text-muted-foreground hover:text-foreground">
+                                        <UserPlus className="h-3.5 w-3.5" />
+                                        <span className="hidden sm:inline text-xs">Share</span>
+                                    </Button>
+                                </SharePanel>
+                                <Separator orientation="vertical" className="h-5" />
+                            </>
+                        )}
                     </>
                 )}
 

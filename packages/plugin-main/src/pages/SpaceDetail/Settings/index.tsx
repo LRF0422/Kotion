@@ -1,5 +1,5 @@
-import { Tabs, TabsContent, TabsList, TabsTrigger, Skeleton, Card, CardContent } from "@kn/ui";
-import { type Space, useSafeState, useSpacePageService } from "@kn/common";
+import { Tabs, TabsContent, TabsList, TabsTrigger, Skeleton, Card, CardContent, cn } from "@kn/ui";
+import { getAccessToken, type Space, useSafeState, useSpacePageService } from "@kn/common";
 import React, { createContext, useEffect } from "react";
 import { useParams } from "@kn/common";
 import { Basic } from "./Basic";
@@ -21,6 +21,7 @@ export const SpaceSettings: React.FC = () => {
     const params = useParams()
     const { t } = useTranslation()
     const service = useSpacePageService()
+    const signedIn = Boolean(getAccessToken())
 
     useEffect(() => {
         if (!params.id) return
@@ -75,7 +76,7 @@ export const SpaceSettings: React.FC = () => {
                 <Card className="max-w-6xl mx-auto border-none">
                     <CardContent className="p-5">
                         <Tabs defaultValue="basic" className="space-y-4">
-                            <TabsList className="grid w-full grid-cols-6 h-auto p-0.5">
+                            <TabsList className={cn("grid w-full h-auto p-0.5", signedIn ? "grid-cols-6" : "grid-cols-5")}>
                                 <TabsTrigger value="basic" className="flex items-center gap-1.5 py-2 text-xs">
                                     <FileText className="h-3.5 w-3.5" />
                                     <span className="hidden sm:inline">{t("space-settings.basic.tab")}</span>
@@ -84,10 +85,12 @@ export const SpaceSettings: React.FC = () => {
                                     <Shield className="h-3.5 w-3.5" />
                                     <span className="hidden sm:inline">{t("space-settings.page.tab")}</span>
                                 </TabsTrigger>
-                                <TabsTrigger value="member" className="flex items-center gap-1.5 py-2 text-xs">
-                                    <Users className="h-3.5 w-3.5" />
-                                    <span className="hidden sm:inline">{t("space-settings.member.tab")}</span>
-                                </TabsTrigger>
+                                {signedIn && (
+                                    <TabsTrigger value="member" className="flex items-center gap-1.5 py-2 text-xs">
+                                        <Users className="h-3.5 w-3.5" />
+                                        <span className="hidden sm:inline">{t("space-settings.member.tab")}</span>
+                                    </TabsTrigger>
+                                )}
                                 <TabsTrigger value="templates" className="flex items-center gap-1.5 py-2 text-xs">
                                     <LayoutTemplate className="h-3.5 w-3.5" />
                                     <span className="hidden sm:inline">{t("space-settings.templates.tab", "Templates")}</span>
@@ -107,9 +110,11 @@ export const SpaceSettings: React.FC = () => {
                             <TabsContent value="page" className="mt-4">
                                 <PageManagement />
                             </TabsContent>
-                            <TabsContent value="member" className="mt-4">
-                                <Members />
-                            </TabsContent>
+                            {signedIn && (
+                                <TabsContent value="member" className="mt-4">
+                                    <Members />
+                                </TabsContent>
+                            )}
                             <TabsContent value="templates" className="mt-4">
                                 {params.id && <SpaceTemplateLibrary spaceId={params.id} />}
                             </TabsContent>
