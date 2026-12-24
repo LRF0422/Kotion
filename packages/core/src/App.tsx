@@ -55,6 +55,7 @@ import { createSpacePageService } from "./domain/space-page";
 import { createLocalFirstSpacePageService } from "./domain/space-page/local-first";
 import { uploadTaskService } from "./services/upload/upload-task-service";
 import { fileService } from "./services/file/file-service";
+import { installLocalFileCenterApi } from "./services/file/local-file-api";
 import { createPluginMarketplaceService } from "./services/plugin-marketplace";
 import { createPluginDevHost } from "@kn/common";
 import { PluginPublisherHost } from "./components/Shop/PluginUploader/PluginPublisherHost"
@@ -311,6 +312,7 @@ export interface AppProps {
 
 let coreRuntimeRegistered = false
 const ensureCoreRuntimeRegistered = () => {
+    installLocalFileCenterApi()
     if (coreRuntimeRegistered) return
     // Agent SDK runtime: gateway path + JWT-aware fetch (see ai/agent/runtime).
     registerAgentRuntime()
@@ -367,6 +369,9 @@ export const App: React.FC<AppProps> = (props) => {
         // stay absent on the web, so plugins use useOptionalService("desktop").
         const desktop = createDesktopBridge()
         const storage = createAppStorage(desktop)
+        // With a local file store the resumable-upload service (a file-center
+        // protocol) has nothing to talk to; fileService writes blobs directly.
+        const localFiles = Boolean(desktop?.has('file.info'))
         // The rail's live entries (pinned pages today) are user state, not a plugin
         // declaration: they appear/disappear while the app runs. The host owns this
         // registry; the pinned-page service publishes its entries through it.
@@ -382,7 +387,7 @@ export const App: React.FC<AppProps> = (props) => {
             hostApiVersion: PLUGIN_API_VERSION,
             coreServices: {
                 spacePageService,
-                uploadTaskService,
+                ...(localFiles ? {} : { uploadTaskService }),
                 // File operations are host-owned: every plugin and the shell consume
                 // this, so the file-manager plugin is not required for them to work.
                 fileService,

@@ -286,6 +286,11 @@ export interface OfficePreviewHandle {
  * All plugins must use this interface for file operations instead of direct API calls
  */
 export interface FileService {
+    /**
+     * True when files live in the desktop's local store rather than the file
+     * center. Callers can skip network-only upload paths (resumable tasks).
+     */
+    readonly local?: boolean;
     upload: (options?: UploadOptions) => Promise<UploadedFile>;
     uploadFile: (file: File, options?: Omit<UploadOptions, 'mimeTypes' | 'multiple'>) => Promise<UploadedFile>;
     uploadFiles: (files: File[], options?: Omit<UploadOptions, 'mimeTypes' | 'multiple'>) => Promise<UploadedFile[]>;

@@ -51,6 +51,7 @@ export type DesktopCapabilityGroup =
     | 'secrets'
     | 'storage'
     | 'spacepage'
+    | 'file'
     | 'notification'
     | 'background'
     | 'task'
@@ -253,6 +254,12 @@ export const DESKTOP_CAPABILITY_GROUPS: readonly DesktopCapabilityGroupMeta[] = 
         title: '本地领域数据（Space / Page / Block）',
         summary: '桌面应用自己的 SQLite 领域库（domain.db）：空间/页面/块/文档与本地历史。核心由宿主的 spacePageService 使用，插件通常通过该服务读写，而不是直接调用这些能力。',
         typesAt: 'packages/common/src/core/desktop/space-page.ts',
+    },
+    {
+        id: 'file',
+        title: '本地文件',
+        summary: '桌面端自己的文件中心：文件/文件夹记录与 blob 都存本机（不经过 file-center 服务）。核心通过 fileService 使用，file-manager 插件通过本地 API 适配层使用。',
+        typesAt: 'packages/common/src/core/desktop/files.ts',
     },
     {
         id: 'notification',
@@ -878,6 +885,116 @@ export const DESKTOP_CAPABILITY_CATALOG = [
         name: 'spacepage.clear',
         group: 'spacepage',
         summary: '清空本地领域库（缓存与队列）。',
+        access: { via: 'invoke' },
+    },
+
+    /* ---- local file store (file.*) ------------------------------- */
+    {
+        name: 'file.info',
+        group: 'file',
+        summary: '本地文件库概况（文件/文件夹/回收站数量与总字节数）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.listChildren',
+        group: 'file',
+        summary: '列出某个文件夹（默认根目录）下的文件与文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.get',
+        group: 'file',
+        summary: '按 id 读取本地文件/文件夹记录。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.search',
+        group: 'file',
+        summary: '按名称搜索本地文件（排除回收站）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.createFolder',
+        group: 'file',
+        summary: '在本地文件库创建文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.save',
+        group: 'file',
+        summary: '保存一个上传的文件：写入 blob 并创建文件记录。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.read',
+        group: 'file',
+        summary: '读取本地文件 blob 字节。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.rename',
+        group: 'file',
+        summary: '重命名本地文件/文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.move',
+        group: 'file',
+        summary: '移动本地文件/文件夹到另一个文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.copy',
+        group: 'file',
+        summary: '复制本地文件/文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.trash',
+        group: 'file',
+        summary: '把本地文件/文件夹移入回收站。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.restore',
+        group: 'file',
+        summary: '从回收站恢复本地文件/文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.listTrash',
+        group: 'file',
+        summary: '列出回收站里的条目。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.purge',
+        group: 'file',
+        summary: '永久删除本地文件/文件夹（含 blob）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.emptyTrash',
+        group: 'file',
+        summary: '清空回收站，返回删除数量。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.toggleFavorite',
+        group: 'file',
+        summary: '切换或设置本地文件/文件夹的收藏状态。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.listFavorites',
+        group: 'file',
+        summary: '列出收藏的本地文件/文件夹。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'file.listRecent',
+        group: 'file',
+        summary: '列出最近访问/更新的本地文件。',
         access: { via: 'invoke' },
     },
 

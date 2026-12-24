@@ -47,16 +47,32 @@
 - [ ] 块搜索目前是 `LIKE` 子串匹配，不是 FTS（数据量上来以后再做 SQLite FTS）
 - [ ] 成员/邀请/分享仍是云端模块（不在本 P1 范围）
 
-### P2 文件本地化
-- 文件选择/上传/下载/缩略图/Office 预览改读本机文件系统（主进程存储 + 自定义协议或按需 blob）
-- 移除 file-center / OSS 依赖；附件路径写入页面文档时保持本机可解析
-- 相关：`packages/core/src/services/file`、`upload/`、file-manager 插件
+### P2 文件本地化（基本完成）
+- [x] 主进程本地文件库：独立 `files.db`（schema v1）+ `<storage root>/files/<id>` blob
+- [x] `file.*` 能力组（18 个）：浏览/搜索/建文件夹/保存/读取/重命名/移动/复制/回收站/恢复/清空/
+      永久删除/收藏/最近；目录递归操作与权限校验在存储层
+- [x] `knfile://files/<id>` 自定义协议（注册为 privileged、支持 Range/206），
+      `fileService.getDownloadUrl` / `getFileBlob` / `getFileAccessUrls` / `uploadFile` /
+      `uploadToFileCenter` 在本地模式直接读写本机文件
+- [x] 文件管理器插件无需改 UI：已在 `handleRequest` 层接入本地 API 拦截，把
+      `FILE_CENTER_APIS` 的浏览/搜索/重命名/移动/复制/回收站/收藏/最近映射到 `file.*`
+- [x] 本地模式不再注册 resumable `uploadTaskService`（上传直接落盘；`UploadTaskHost` 可选）；
+      file-manager 上传绕过远端任务队列
+- [x] 下载直接走本地协议，不再先请求 file-center
+- [ ] PDF/Office 缩略图仍没有本地生成（`getFileThumbnail` 暂返回原始字节）；预览本身走
+      `renderOfficePreview` 本地渲染
+- [ ] 旧文件中心数据不迁移（符合“全新开始”决策）
 
 ### P3 AI 本地化
 - 客户端直连 DeepSeek/Anthropic 等（用户本地 API Key，安全存储）
 - 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束
 - AI 会话、run、goal、team 状态落本地（当前走 `/knowledge-agent` 与客户端 tick + 服务端状态）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
+
+> 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、
+> `packages/common/src/core/desktop/files.ts`（能力契约）、
+> `packages/core/src/services/file/local-file-api.ts`（file-center API 适配）、
+> `packages/core/src/services/file/file-service.ts`（本地 blob 读写）。
 
 ### P4 插件本地化
 - 本地安装的插件 bundle 持久化（重启后仍加载）

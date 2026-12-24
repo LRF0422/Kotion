@@ -54,6 +54,17 @@ export class FileServiceImpl implements FileService {
             "https://kotion.top:888/api/knowledge-resource/oss/endpoint/download?fileName=";
     }
 
+    /** Desktop bridge when the host has a local file store. */
+    private localDesktop() {
+        const desktop = resolveOptionalService('desktop');
+        return desktop && desktop.has('file.info') ? desktop : undefined;
+    }
+
+    /** Files live on this device (no file-center network path). */
+    get local(): boolean {
+        return Boolean(this.localDesktop());
+    }
+
     /**
      * Open file picker and upload selected file
      */
@@ -82,6 +93,24 @@ export class FileServiceImpl implements FileService {
      * Note: this does NOT create a file-center record — use uploadToFileCenter for that.
      */
     async uploadFile(file: File, options?: Omit<UploadOptions, 'mimeTypes' | 'multiple'>): Promise<UploadedFile> {
+        const desktop = this.localDesktop();
+        if (desktop) {
+            // Local workspace: store the bytes on disk and return the record id as
+            // the object key, exactly where callers expect `name`/`path`.
+            const { record } = await desktop.invoke('file.save', {
+                name: file.name,
+                parentId: '0',
+                mimeType: file.type || 'application/octet-stream',
+                data: new Uint8Array(await file.arrayBuffer()),
+            });
+            return {
+                name: record.id,
+                originalName: file.name,
+                path: record.id,
+                size: file.size,
+                type: file.type,
+            };
+        }
         // Use core's OSS upload API for basic file upload
         const res = await useApi(CORE_APIS.UPLOAD_FILE, null, {
             file: file
@@ -110,8 +139,11 @@ export class FileServiceImpl implements FileService {
         if (!fileName) {
             return '';
         }
-        if (fileName.startsWith('http://') || fileName.startsWith('https://')) {
+        if (fileName.startsWith('http://') || fileName.startsWith('https://') || fileName.startsWith('knfile://')) {
             return fileName;
+        }
+        if (this.local) {
+            return `knfile://files/${encodeURIComponent(fileName)}`;
         }
         return this.downloadBaseUrl + fileName + '&Authorization=' + getAccessToken();
     }
@@ -121,6 +153,13 @@ export class FileServiceImpl implements FileService {
      * byte-range requests without exposing the application's access token.
      */
     async getFileAccessUrls(fileId: string): Promise<FileAccessUrls> {
+        const desktop = this.localDesktop();
+        if (desktop) {
+            const record = await desktop.invoke('file.get', { fileId });
+            if (!record) throw new Error(`file ${fileId} does not exist locally`);
+            const url = `knfile://files/${encodeURIComponent(record.id)}`;
+            return { previewUrl: url, downloadUrl: url, expiresAt: '2099-12-31T23:59:59.000Z' };
+        }
         const res = await useApi(FILE_CENTER_APIS.GET_FILE_ACCESS_URLS, { fileId });
         return res.data as FileAccessUrls;
     }
@@ -129,6 +168,14 @@ export class FileServiceImpl implements FileService {
      * Download a file-center record as an authenticated Blob.
      */
     async getFileBlob(fileId: string): Promise<Blob> {
+        const desktop = this.localDesktop();
+        if (desktop) {
+            const record = await desktop.invoke('file.get', { fileId });
+            const bytes = await desktop.invoke('file.read', { fileId });
+            return new Blob([bytes as BlobPart], {
+                type: record?.mimeType || 'application/octet-stream',
+            });
+        }
         const blob = await request({
             url: `/knowledge-file-center/file/${encodeURIComponent(fileId)}/download`,
             method: 'GET',
@@ -141,6 +188,9 @@ export class FileServiceImpl implements FileService {
      * Fetch the first-page thumbnail of a PDF record as a Blob.
      */
     async getFileThumbnail(fileId: string): Promise<Blob> {
+        // Local files have no server-generated first-page preview yet; the
+        // original bytes are the best available source for renderers/covers.
+        if (this.local) return this.getFileBlob(fileId);
         const blob = await request({
             url: `/knowledge-file-center/file/${encodeURIComponent(fileId)}/thumbnail`,
             method: 'GET',
@@ -361,6 +411,17 @@ export class FileServiceImpl implements FileService {
         repositoryKey?: string,
         options?: Omit<UploadOptions, 'mimeTypes' | 'multiple'>,
     ): Promise<any> {
+        const desktop = this.localDesktop();
+        if (desktop) {
+            options?.onProgress?.(1);
+            const { record } = await desktop.invoke('file.save', {
+                name: file.name,
+                parentId: parentId || '0',
+                mimeType: file.type || 'application/octet-stream',
+                data: new Uint8Array(await file.arrayBuffer()),
+            });
+            return record;
+        }
         const uploadTasks = resolveOptionalService('uploadTaskService');
         if (uploadTasks && !options?.forceLegacy) {
             const [taskId] = await uploadTasks.enqueue([{ file }], {

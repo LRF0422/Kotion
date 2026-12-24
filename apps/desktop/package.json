@@ -20,7 +20,8 @@
         "check:domain": "rm -rf .tmp-check/domain && tsc --noEmitOnError src/main/domain/store.check.ts --rootDir src/main --outDir .tmp-check/domain --module commonjs --target ES2020 --lib ES2020,DOM --types node --esModuleInterop --skipLibCheck --strict && node .tmp-check/domain/domain/store.check.js",
         "test:storage:electron": "ELECTRON_RUN_AS_NODE= electron src/main/storage/electron.smoke.cjs --no-sandbox --disable-gpu --user-data-dir=.tmp-check/electron-userdata",
         "test:capabilities:electron": "ELECTRON_RUN_AS_NODE= electron src/main/capabilities/electron.smoke.cjs --no-sandbox --disable-gpu",
-        "lint": "eslint . --ext .js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix"
+        "lint": "eslint . --ext .js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
+        "check:files": "rm -rf .tmp-check/files && tsc --noEmitOnError src/main/files/store.check.ts --rootDir src/main --outDir .tmp-check/files --module commonjs --target ES2020 --lib ES2020,DOM --types node --esModuleInterop --skipLibCheck --strict && node .tmp-check/files/files/store.check.js"
     },
     "devDependencies": {
         "@electron-toolkit/preload": "^3.0.1",

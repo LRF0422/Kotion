@@ -18,6 +18,7 @@ import type {
 
 export * from "./types";
 export * from "./use-api";
+export * from "./local-api";
 
 export const APIS = {
     LOGIN: {

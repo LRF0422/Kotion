@@ -159,6 +159,25 @@ const CAPABILITIES = [
   'spacepage.getState',
   'spacepage.setState',
   'spacepage.clear',
+  // Local file store (records + blobs on disk).
+  'file.info',
+  'file.listChildren',
+  'file.get',
+  'file.search',
+  'file.createFolder',
+  'file.save',
+  'file.read',
+  'file.rename',
+  'file.move',
+  'file.copy',
+  'file.trash',
+  'file.restore',
+  'file.listTrash',
+  'file.purge',
+  'file.emptyTrash',
+  'file.toggleFavorite',
+  'file.listFavorites',
+  'file.listRecent',
   // Plugin development (plugin-studio). These validate every path in the main
   // process against the same fs allowlist as the fs.* capabilities, and the
   // only process they can start is the bundled plugin dev-server.

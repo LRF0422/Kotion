@@ -1,6 +1,7 @@
 
 import request from "../utils/request"
 import type { ApiResponse } from "./types"
+import { resolveLocalApi } from "./local-api"
 
 export interface API<TData = any, TParam = any, TBody = any> {
     name?: string
@@ -100,7 +101,7 @@ const handleHttpRequest = (
     }
 }
 
-export const handleRequest = <TData = any, TParam = any, TBody = any>(
+export const handleRequest = async <TData = any, TParam = any, TBody = any>(
     api: API<TData, TParam, TBody>,
     param?: TParam,
     body?: TBody,
@@ -108,6 +109,8 @@ export const handleRequest = <TData = any, TParam = any, TBody = any>(
     /** Suppress the global error toast for expected failures. */
     silent?: boolean
 ): Promise<ApiResponse<TData>> => {
+    const local = await resolveLocalApi({ api, param, body, header, silent })
+    if (local !== undefined) return local as ApiResponse<TData>
     return handleHttpRequest(api, param, body, header, silent) as unknown as Promise<ApiResponse<TData>>
 }
 

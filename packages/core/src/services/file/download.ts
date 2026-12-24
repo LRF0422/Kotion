@@ -105,13 +105,23 @@ const sanitizeResponse = async (response: Response): Promise<Response> => {
 const openDownloadResponse = async (fileService: FileService, target: DownloadTarget): Promise<Response> => {
     const sources: Array<() => Promise<Response>> = [];
 
-    if (target.id) {
-        const path = FILE_CENTER_APIS.DOWNLOAD_FILE.url.replace(':fileId', encodeURIComponent(target.id));
-        sources.push(() => authorizedFetch(`${API_BASE_URL}${path}`));
-    }
-    if (target.path) {
-        const url = fileService.getDownloadUrl(target.path);
-        sources.push(() => fetch(url, { credentials: 'omit' }));
+    if (fileService.local) {
+        // Local workspace: bytes come from the desktop file store protocol, not
+        // from a file-center record on a server.
+        const localId = target.path || target.id;
+        if (localId) {
+            const url = fileService.getDownloadUrl(localId);
+            sources.push(() => fetch(url, { credentials: 'omit' }));
+        }
+    } else {
+        if (target.id) {
+            const path = FILE_CENTER_APIS.DOWNLOAD_FILE.url.replace(':fileId', encodeURIComponent(target.id));
+            sources.push(() => authorizedFetch(`${API_BASE_URL}${path}`));
+        }
+        if (target.path) {
+            const url = fileService.getDownloadUrl(target.path);
+            sources.push(() => fetch(url, { credentials: 'omit' }));
+        }
     }
 
     let lastError: unknown;

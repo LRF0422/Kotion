@@ -138,7 +138,9 @@ pnpm clean:packages         # Clean all dist directories
   `createSpacePageService()`；
 - **已本地化**：页面/块搜索、标签、评论、活动、模板、反向链接/空间图谱（文档保存时派生
   `blocks` 索引；页面树在 `localOnly` 下视为完整；新工作区自动创建个人空间）。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、文件、AI 的会话与模型调用仍走云端，
+- **文件**：本地 `files.db` + blob + `knfile://` 协议；fileService 与 file-manager 的
+  file-center API 都走本地适配（`file.*` 能力组）。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的会话与模型调用仍走云端，
   是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；

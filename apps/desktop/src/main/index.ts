@@ -43,6 +43,18 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       corsEnabled: true
     }
+  },
+  {
+    // Local file blobs (`knfile://files/<id>`): rendered by <img>/<video>/fetch
+    // from the local file store; never leaves the machine.
+    scheme: 'knfile',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
   }
 ])
 

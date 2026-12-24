@@ -1,11 +1,12 @@
 import React, { useEffect } from 'react';
-import { useUploadTaskService } from '@kn/common';
+import { useOptionalUploadTaskService } from '@kn/common';
 import { UploadTaskPanel } from './UploadTaskPanel';
 
 export const UploadTaskHost: React.FC = () => {
-    const service = useUploadTaskService();
+    const service = useOptionalUploadTaskService();
 
     useEffect(() => {
+        if (!service) return;
         const resumeWaiting = () => {
             service.getSnapshot().tasks.forEach((task) => {
                 if (task.status === 'CANCELLING') void service.cancel(task.id);
@@ -19,5 +20,8 @@ export const UploadTaskHost: React.FC = () => {
         return () => window.removeEventListener('online', resumeWaiting);
     }, [service]);
 
+    // Local-first uploads are direct file writes; there is no background task
+    // service to show a panel for.
+    if (!service) return null;
     return <UploadTaskPanel />;
 };

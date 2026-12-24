@@ -43,6 +43,9 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
     const [searchKeyword, setSearchKeyword] = useState('');
     const fileService = useFileService();
     const uploadTaskService = useOptionalUploadTaskService();
+    // Local file store: no resumable-upload server. Save directly to disk through
+    // `fileService.uploadToFileCenter` instead of creating remote upload tasks.
+    const localFileMode = fileService.local === true;
 
     // Navigation state
     const [breadcrumbPath, setBreadcrumbPath] = useState<BreadcrumbItem[]>([{
@@ -245,7 +248,7 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
     ): Promise<{ queued: number; uploaded: number; failed: number; taskIds: string[] }> => {
         if (!sources.length) return { queued: 0, uploaded: 0, failed: 0, taskIds: [] };
 
-        if (uploadTaskService) {
+        if (uploadTaskService && !localFileMode) {
             const taskIds = await uploadTaskService.enqueue(sources, destination);
             const enqueuedTasks = uploadTaskService.getSnapshot().tasks
                 .filter((task) => taskIds.includes(task.id));
@@ -271,7 +274,7 @@ export const useFileManager = ({ initialFolderId = '' }: UseFileManagerProps = {
             fileService.uploadToFileCenter?.(file, destination.parentId, destination.repositoryKey)));
         const uploaded = results.filter((result) => result.status === 'fulfilled').length;
         return { queued: 0, uploaded, failed: sources.length - uploaded, taskIds: [] };
-    }, [fileService, uploadTaskService]);
+    }, [fileService, uploadTaskService, localFileMode]);
 
     /** Queue files for direct, resumable multipart upload. */
     const uploadFile = useCallback(

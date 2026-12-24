@@ -18,6 +18,7 @@ import {
 import { classifyAddress, decideResolvedAddress, decideTarget } from './net-policy';
 import { getNetPolicy, setNetPolicy } from './net-policy-store';
 import { setupDomainHandlers } from './domain/index';
+import { setupFileHandlers } from './files/index';
 import {
   clearCredentials,
   isEncryptionAvailable,
@@ -265,6 +266,13 @@ export function setupIpcHandlers() {
   // never reaches the cloud for data it owns.
   const domainRuntime = setupDomainHandlers(storageRuntime.location);
   app.on('will-quit', () => domainRuntime.dispose());
+
+  // ==================== local file store (SQLite + blobs) ====================
+  // Its own database (`files.db`), kept apart from pages and KV. The capability
+  // handlers back `file.*`; the same module registers the `knfile://` protocol
+  // that serves blob bytes to media elements and fetch().
+  const fileRuntime = setupFileHandlers(storageRuntime.location);
+  app.on('will-quit', () => fileRuntime.dispose());
 
   // ==================== system ====================
   handle('system.info', () => ({

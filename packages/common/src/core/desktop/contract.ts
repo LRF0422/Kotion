@@ -15,6 +15,7 @@ import type { DesktopTaskSnapshot, DesktopTaskStartOptions, DesktopTaskReportOpt
 import type { SshCredentialMetadata, SshCredentialInput, SshCredentialMutationResult, SshExecOptions, SshExecResult, SshTransferOptions, SshTransferResult, SshGrant, SshForgetOptions, SshSftpPathOptions, SshSftpMkdirOptions, SshSftpRenameOptions, SshSftpRemoveOptions, SshSftpListOptions, SshSftpListResult, SshSftpStatResult, SshSftpMutationResult, SshShellOpenOptions, SshShellSession, SshShellWriteOptions, SshShellResizeOptions, SshShellTarget, SshTunnelOptions, SshTunnelSession, SshTunnelCloseOptions } from './ssh'
 import type { DesktopBridge } from './bridge'
 import type { StorageBatchOperation, StorageBatchResult, StorageEntry, StorageInfo, StorageListOptions, StorageListResult, StorageSetOptions } from '../../storage/types'
+import type { LocalFileInfo, LocalFileRecord, LocalFileSaveInput, LocalFileSaveResult } from './files'
 import type { DesktopSpacePageEnvelope } from './space-page'
 import type { Revision } from '../../domain/space-page/contracts'
 import type {
@@ -310,4 +311,27 @@ export interface DesktopCapabilityContract {
         result: DesktopSpacePageEnvelope<void>
     }
     'spacepage.clear': { params?: void; result: DesktopSpacePageEnvelope<void> }
+
+    /* ---- local file store (file.*) --------------------------------------- */
+    'file.info': { params?: void; result: LocalFileInfo }
+    'file.listChildren': { params?: { parentId?: string }; result: LocalFileRecord[] }
+    'file.get': { params: { fileId: string }; result: LocalFileRecord | null }
+    'file.search': { params: { keyword: string; folderId?: string }; result: LocalFileRecord[] }
+    'file.createFolder': { params: { name: string; parentId?: string }; result: LocalFileRecord }
+    'file.save': { params: LocalFileSaveInput; result: LocalFileSaveResult }
+    'file.read': { params: { fileId: string }; result: Uint8Array }
+    'file.rename': { params: { fileId: string; name: string }; result: LocalFileRecord }
+    'file.move': { params: { fileId: string; parentId: string }; result: LocalFileRecord }
+    'file.copy': { params: { fileId: string; parentId: string }; result: LocalFileRecord }
+    'file.trash': { params: { fileId: string }; result: LocalFileRecord[] }
+    'file.restore': { params: { fileId: string }; result: LocalFileRecord[] }
+    'file.listTrash': { params?: void; result: LocalFileRecord[] }
+    'file.purge': { params: { fileId: string }; result: void }
+    'file.emptyTrash': { params?: void; result: number }
+    'file.toggleFavorite': {
+        params: { fileId: string; favorite?: boolean }
+        result: LocalFileRecord
+    }
+    'file.listFavorites': { params?: void; result: LocalFileRecord[] }
+    'file.listRecent': { params?: { limit?: number }; result: LocalFileRecord[] }
 }

@@ -107,6 +107,16 @@ async function run() {
         external: ['electron', 'better-sqlite3'],
         logLevel: 'silent',
     })
+    await build({
+        entryPoints: [join(appRoot, 'src/main/files/index.ts')],
+        outfile: join(workDir, 'files.cjs'),
+        bundle: true,
+        format: 'cjs',
+        platform: 'node',
+        target: 'node20',
+        external: ['electron', 'better-sqlite3'],
+        logLevel: 'silent',
+    })
 
     const storageModule = require(join(workDir, 'storage.cjs'))
     const storageRoot = join(workDir, 'storage')
@@ -121,6 +131,9 @@ async function run() {
     const domainModule = require(join(workDir, 'domain.cjs'))
     const domain = domainModule.setupDomainHandlers(storageRoot)
     check('main: domain repository opened', domain.store !== null, domain.failure || '')
+    const fileModule = require(join(workDir, 'files.cjs'))
+    const fileRuntime = fileModule.setupFileHandlers(storageRoot, { log: () => {}, installProtocol: false })
+    check('main: local file store opened', fileRuntime.store !== null, fileRuntime.failure || '')
 
     const win = new BrowserWindow({
         show: false,
@@ -336,6 +349,41 @@ async function run() {
         JSON.stringify(badPageId),
     )
 
+    console.log('\nLocal file store')
+    check(
+        'preload: file capabilities are whitelisted',
+        ['file.save', 'file.read', 'file.listChildren', 'file.trash'].every((name) => capabilities.includes(name)),
+    )
+    const savedFile = await evaluate(
+        `window.knDesktop.invoke('file.save', {
+            name: 'smoke.txt',
+            mimeType: 'text/plain',
+            data: new TextEncoder().encode('hello local file'),
+        }).then((value) => JSON.parse(JSON.stringify(value)))`,
+    )
+    check(
+        'file.save returns a stored record',
+        savedFile && savedFile.record && String(savedFile.record.id).startsWith('file-') && savedFile.record.size === 16,
+        JSON.stringify(savedFile),
+    )
+    const readFile = await evaluate(
+        `window.knDesktop.invoke('file.read', { fileId: ${JSON.stringify(savedFile && savedFile.record && savedFile.record.id)} })
+            .then((value) => ({ text: new TextDecoder().decode(value), length: value.length }))`,
+    )
+    check('file.read returns the saved bytes', readFile && readFile.text === 'hello local file' && readFile.length === 16, JSON.stringify(readFile))
+    const fileList = await call('file.listChildren', { parentId: '0' })
+    check(
+        'file.listChildren returns the saved file',
+        fileList && fileList.some && fileList.some((item) => item.id === savedFile.record.id),
+        JSON.stringify(fileList),
+    )
+    const trashedFile = await call('file.trash', { fileId: savedFile.record.id })
+    check(
+        'file.trash moves the file to the trash',
+        Array.isArray(trashedFile) && trashedFile[0] && trashedFile[0].trashed === true,
+        JSON.stringify(trashedFile),
+    )
+
     console.log('\nPersistence')
     const db = new Database(appDbPath, { readonly: true })
     const journalMode = db.pragma('journal_mode', { simple: true })
@@ -377,6 +425,7 @@ async function run() {
     pluginDb.close()
 
     win.destroy()
+    fileRuntime.dispose()
     domain.dispose()
     runtime.dispose()
 }
