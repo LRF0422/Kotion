@@ -142,9 +142,12 @@ pnpm clean:packages         # Clean all dist directories
   file-center API 都走本地适配（`file.*` 能力组）。
 - **AI 运行账本**：`LocalAgentState`（`app.agent` 命名空间，桌面 SQLite）承载
   run/事件/lease/checkpoint/input；`HostedAgentClient` 有本地存储时不再把状态写到服务端。
-  LLM 调用、会话索引/转录、Memory/Goal/Team 仍走 `/knowledge-agent`，是后续阶段。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的模型调用与会话/记忆/目标/团队，
-  是后续阶段。
+- **AI 模型直连**：`packages/core/src/ai/local-ai-config.ts` + `ai/host/local-llm-transport.ts`
+  在 设置 → 账号 → AI 模型 配置 Provider（OpenAI-compatible）后直接流式调用厂商；
+  API Key 走 `storage.secret*`（系统钥匙串），不可用时才明文落本地。无本地 Provider 配置时
+  仍回退旧的 LLM 代理。会话索引/转录、Memory/Goal/Team 仍走 `/knowledge-agent`，待后续本地化。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的会话/记忆/目标/团队，以及
+  Anthropic Messages 协议适配，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

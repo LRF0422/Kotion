@@ -29,6 +29,20 @@ export interface ModelsResponse {
     data: ModelInfo[]
 }
 
+/** A host-installed catalog (local providers). Returns undefined to fall back. */
+export type ModelCatalogProvider = () => Promise<ModelInfo[] | undefined> | ModelInfo[] | undefined;
+
+let catalogProvider: ModelCatalogProvider | null = null;
+
+/**
+ * Install a local model catalog. The desktop app registers this from its local
+ * provider configuration; when it returns `undefined` (not configured yet),
+ * `fetchModels` keeps its historical backend fallback.
+ */
+export function setModelCatalogProvider(provider: ModelCatalogProvider | null): void {
+    catalogProvider = provider;
+}
+
 /**
  * Fetch available models from the backend /api/v1/models endpoint
  * (ModelController contract is unchanged: { object, data: [{ id, provider, ... }] }).
@@ -36,6 +50,14 @@ export interface ModelsResponse {
  * Falls back to an empty list on failure.
  */
 export async function fetchModels(): Promise<ModelInfo[]> {
+    if (catalogProvider) {
+        try {
+            const local = await catalogProvider();
+            if (local !== undefined) return local;
+        } catch (error) {
+            console.warn('[Models] Local model catalog failed; falling back:', error);
+        }
+    }
     try {
         const response = await authorizedFetch('/api/knowledge-agent/api/v1/models', {
             method: 'GET',

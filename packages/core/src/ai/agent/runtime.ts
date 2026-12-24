@@ -23,7 +23,8 @@ import {
 } from '@kn/common'
 import { RunLock, RunStore } from './browser-persistence'
 import { createAgentStateApi } from '../host/api-transport'
-import { createAgentLlmClient } from '../host/llm-transport'
+import { createLocalFirstAgentLlmClient } from '../host/local-llm-transport'
+import { installLocalModelCatalog } from '../local-ai-config'
 import { LocalAgentState } from '../host/local-agent-state'
 import { HostedAgentClient } from '../host/hosted-agent-client'
 
@@ -32,6 +33,7 @@ export const AGENT_API_BASE = '/api/knowledge-agent/api/agent/v1'
 
 /** Register the concrete transport once, at application startup. */
 export function registerAgentRuntime(): void {
+    installLocalModelCatalog()
     configureAgentTransport({
         // JWT-aware fetch: adds the auth header and handles session expiry.
         fetch: (input, init) => authorizedFetch(input, init),
@@ -62,7 +64,7 @@ export function registerAgentRuntime(): void {
             const storage = resolveStorage()
             hosted = new HostedAgentClient({
                 state: storage ? new LocalAgentState(storage) : createAgentStateApi(),
-                llm: createAgentLlmClient(),
+                llm: createLocalFirstAgentLlmClient(),
             })
         }
         return hosted

@@ -63,10 +63,19 @@
       `renderOfficePreview` 本地渲染
 - [ ] 旧文件中心数据不迁移（符合“全新开始”决策）
 
-### P3 AI 本地化
-- 客户端直连 DeepSeek/Anthropic 等（用户本地 API Key，安全存储）
-- 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束
-- AI 会话、run、goal、team 状态落本地（当前走 `/knowledge-agent` 与客户端 tick + 服务端状态）
+### P3 AI 本地化（进行中）
+- [x] 本地 agent run 账本：`LocalAgentState` 实现完整 `AgentHostStateApi`
+      （run/envelope、事件流、lease+fencing、batch 幂等、baseSeq CAS、checkpoint、
+      inputs、todos、create 幂等），落在 `StorageService` 的 `app.agent` 命名空间（桌面=SQLite）
+- [x] `HostedAgentClient` 在有本地存储时改用本地账本；无存储时才回退 HTTP 状态接口
+- [x] AI 客户端直连模型厂商：OpenAI-compatible `/chat/completions` 流式客户端
+      （文本/reasoning/tool_call/usage/finish 归一化）；Provider 配置存 `app.ai`，
+      API Key 优先存系统钥匙串（`storage.secret*`），仅在不可用时降级为本地 SQLite；
+      设置 → 账号 → AI 模型 可添加 Provider / Base URL / Key / 模型 ID
+- [x] 本地模型目录：配置了 Provider 后 `fetchModels` 使用本地模型列表（否则保留旧后端回退）
+- [ ] 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束（当前无本地 Provider 配置时仍回退代理）
+- [ ] Anthropic Messages 协议尚未适配（当前仅 OpenAI-compatible 厂商）
+- [ ] AI 会话索引/转录、Memory、Goal、Team 仍走 `/knowledge-agent`（待本地化）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、

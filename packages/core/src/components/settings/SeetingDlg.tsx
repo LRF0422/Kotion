@@ -34,6 +34,7 @@ import { useUploadFile, useTranslation, usePluginSettings } from "@kn/common";
 import { MyAccount } from "./components/MyAccount";
 import { MySetting } from "./components/MySetting";
 import { LocalData } from "./components/LocalData";
+import { AIProviderSettings } from "./components/AIProviderSettings";
 import { MyProfile } from "./components/MyProfile";
 import { MyMemory } from "./components/MyMemory";
 import { AgentAutomation } from "./components/AgentAutomation";
@@ -153,6 +154,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     { id: "MyAccount", label: t("settings.nav.myAccount"), icon: <UserCircle />, contentKey: "MyAccount" },
                     { id: "Subscription", label: t("settings.nav.subscription"), icon: <Gem />, contentKey: "Subscription", tone: "brand" },
                     { id: "MySetting", label: t("settings.nav.preferences"), icon: <Settings />, contentKey: "MySetting" },
+                    { id: "AIModels", label: t("settings.nav.aiModels"), icon: <Bot />, contentKey: "AIModels" },
                     { id: "MyProfile", label: t("settings.nav.profile"), icon: <Sparkles />, contentKey: "MyProfile" },
                     { id: "MyMemory", label: t("settings.nav.memory"), icon: <Brain />, contentKey: "MyMemory" },
                     { id: "MyAgents", label: t("settings.nav.agents"), icon: <Bot />, contentKey: "MyAgents" },
@@ -209,6 +211,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return { title: t("settings.subscription.title"), description: t("settings.subscription.desc") };
             case "MySetting":
                 return { title: t("settings.preferences.title"), description: t("settings.preferences.desc") };
+            case "AIModels":
+                return { title: t("settings.aiModels.title"), description: t("settings.aiModels.desc") };
             case "Member":
                 return { title: t("settings.members.title"), description: t("settings.members.desc") };
             case "MyAgents":
@@ -247,6 +251,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return <SubscriptionPanel />;
             case "MySetting":
                 return <MySetting />;
+            case "AIModels":
+                return <AIProviderSettings />;
             case "Member":
                 return <Member />;
             case "MyAgents":
