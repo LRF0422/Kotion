@@ -1,0 +1,70 @@
+# Local-first 重构路线（feat/local-first-rewrite）
+
+## 产品决策（2026-12）
+
+- **只做桌面端 Electron**；Web 端（`apps/vite`）已移除。
+- 本地工作区：**不登录、不联网、所有数据存本机 SQLite**，不向云端同步。
+- **账号 / 会员**保留，但只是可选云端模块；不登录也能完整使用本地工作区。
+- **多人协作**（成员、邀请、分享、实时房间）保留为**可选纯云端模块**，不驱动本地工作区。
+- AI：客户端直连模型厂商（用户自带 Key），不再经过后端 LLM 代理。
+- 全新开始，不做旧云端数据导入。
+- 插件：不再依赖服务端插件市场/安装列表，改为本地安装。
+
+## 已完成
+
+1. 并入 `feat/localfirst-sqlite` 的领域数据层：
+   - 独立 `domain.db`（schema v1–v3），与 KV 的 `app.db` / `plugins/*.db` 隔离；
+   - `spacepage.*` 能力组、`SpacePageLocalStore`、本地优先 `SpacePageService`。
+2. 应用装配为本地唯一权威：
+   - `createLocalFirstSpacePageService({ localOnly: true, isSyncEnabled: () => false })`；
+   - 本地模式不写 outbox；同步开关与会员门槛从应用路径移除；
+   - 不登录启动：`pluginManager.init([])`，不再查服务端安装列表，不再重定向 `/login`；
+   - 账号/组织变化不再清空本地库（本地库属于设备，不属于账号）。
+3. 文档本地持久化：
+   - 新建页面时种下本地文档（rev 1）；
+   - 本地页面编辑器不连接协作房间，始终整文档 reconcile；
+   - reconcile 写本地并返回本地 rev；`applyPageOperations` 在本地模式返回 `stale`，促使编辑器走 reconcile；
+   - 本地历史/检查点与版本面板走 `page_history`。
+4. 移除 Web 端及随它而生的脚本/依赖（`apps/vite`、`report-web-bundle-size` 等）。
+5. 测试：`pnpm --filter @kn/core check:local-first`（152 项）、
+   `pnpm --filter @kn/common check:desktop-capabilities`、`check:storage`、`check:space-page`。
+
+## 待办（按优先级）
+
+### P1 空间/页面域的剩余命名空间本地化
+- [ ] templates（页面/空间模板）→ 本地表或本地 JSON 存储
+- [ ] tags（页面标签）→ 从 `pages.data.tags` 派生 + 本地写
+- [ ] comments（页面评论/回复/reaction/resolve）→ 本地表
+- [ ] activity（空间活动）→ 本地写入活动流或派生
+- [ ] relations：backlinks / space graph / block search 从本地 blocks 计算
+- [ ] 知识库搜索（全局/块搜索）改为本地 SQL 搜索 / FTS
+- 这些完成后，本地服务不再需要把命名空间委托给 `remote`。
+
+### P2 文件本地化
+- 文件选择/上传/下载/缩略图/Office 预览改读本机文件系统（主进程存储 + 自定义协议或按需 blob）
+- 移除 file-center / OSS 依赖；附件路径写入页面文档时保持本机可解析
+- 相关：`packages/core/src/services/file`、`upload/`、file-manager 插件
+
+### P3 AI 本地化
+- 客户端直连 DeepSeek/Anthropic 等（用户本地 API Key，安全存储）
+- 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束
+- AI 会话、run、goal、team 状态落本地（当前走 `/knowledge-agent` 与客户端 tick + 服务端状态）
+- 保留后端 LLM 代理代码仅用于可选云模块或删除
+
+### P4 插件本地化
+- 本地安装的插件 bundle 持久化（重启后仍加载）
+- 插件配置改用 `StorageService`（SQLite），不再 API-first；敏感字段走加密
+- 移除插件市场/Shop 的服务端依赖与 UI，或降级为可选云社区
+- `pluginMarketplace` 服务、`/plugin-hub` 路由、发布/审核相关后端调用清理
+
+### P5 可选云模块
+- 把成员/邀请/分享/协作/评论等多人功能从本地服务拆成独立的云端服务与入口
+- 登录/会员只影响云模块；本地工作区始终无需登录
+- 云模块的数据不落到本地 `domain.db`，避免两套权威混用
+- 可选云同步（如果以后需要）作为独立同步器，不放在本地数据路径里
+
+### P6 后端清理与验证
+- 删除不再被桌面端调用的后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
+- 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
+- 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
+- 测试：`check:local-first`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
