@@ -1,0 +1,471 @@
+/**
+ * Local `AgentHostStateApi` — the run ledger lives in the desktop database.
+ *
+ * Previously every run, event, lease and checkpoint was POSTed to the agent
+ * service. With the client as the product, the same contract is implemented on
+ * the device through the durable `StorageService` (SQLite on Electron): one
+ * namespace (`app.agent`) holds run metadata and one entry per event, keyed by
+ * a zero-padded sequence so replay order is lexicographic.
+ *
+ * The semantics match the server contract the engine was written against:
+ * leases/fences, baseSeq CAS, idempotent event batches, terminal absorption and
+ * monotonic checkpoints. The browser is the only host in a local workspace, so
+ * one write queue per run serialises state mutations inside the process.
+ */
+import {
+    AGENT_HOST_ERRORS,
+    AgentStateError,
+    appStorageNamespace,
+    type AgentActiveRun,
+    type AgentEvent,
+    type AgentEventAppendRequest,
+    type AgentEventAppendResult,
+    type AgentFence,
+    type AgentFinalizeProjection,
+    type AgentFinalizeResult,
+    type AgentHeartbeatResult,
+    type AgentHostStateApi,
+    type AgentRunCheckpoint,
+    type AgentRunClaimRequest,
+    type AgentRunClaimResult,
+    type AgentRunCreateRequest,
+    type AgentRunCreateResult,
+    type AgentRunEnvelope,
+    type AgentRunInput,
+    type AgentRunInputRecord,
+    type AgentRunLease,
+    type AgentRunStateSnapshot,
+    type AgentTodoItem,
+    type RunStatus,
+    type RunView,
+    type StorageService,
+} from "@kn/common";
+
+const NAMESPACE = appStorageNamespace("agent");
+const runKey = (runId: string): string => `run/${runId}`;
+const createKey = (clientRequestId: string): string => `create/${clientRequestId}`;
+const eventPrefix = (runId: string): string => `event/${runId}/`;
+const eventKey = (runId: string, seq: number): string => `${eventPrefix(runId)}${String(seq).padStart(10, "0")}`;
+
+interface StoredRun {
+    runId: string;
+    conversationId: string;
+    status: RunStatus;
+    envelope: AgentRunEnvelope;
+    lastSeq: number;
+    lease: AgentRunLease | null;
+    checkpoint: AgentRunCheckpoint | null;
+    inputs: AgentRunInputRecord[];
+    batches: Record<string, { firstSeq: number; lastSeq: number }>;
+    cancelRequested: boolean;
+    finalized: boolean;
+    finalProjection?: AgentFinalizeProjection;
+    todos: AgentTodoItem[];
+    createdAt: number;
+    updatedAt: number;
+}
+
+const TERMINAL: ReadonlySet<RunStatus> = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+const isTerminal = (status: RunStatus): boolean => TERMINAL.has(status);
+
+const newId = (prefix: string): string =>
+    `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+
+export class LocalAgentState implements AgentHostStateApi {
+    private readonly storage: StorageService;
+    private readonly now: () => number;
+    private readonly chains = new Map<string, Promise<void>>();
+
+    constructor(storage: StorageService, options: { now?: () => number } = {}) {
+        this.storage = storage;
+        this.now = options.now ?? (() => Date.now());
+    }
+
+    /** Serialise mutations for one run (and the create-idempotency keys). */
+    private serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+        const previous = this.chains.get(key) ?? Promise.resolve();
+        const result = previous.then(task);
+        this.chains.set(key, result.then(() => undefined, () => undefined));
+        return result;
+    }
+
+    private async readRun(runId: string): Promise<StoredRun | null> {
+        const entry = await this.storage.get<StoredRun>(NAMESPACE, runKey(runId));
+        return entry ? entry.value : null;
+    }
+
+    private async mustRun(runId: string): Promise<StoredRun> {
+        const run = await this.readRun(runId);
+        if (!run) throw new AgentStateError("RUN_NOT_FOUND", "no such run: " + runId, { status: 404 });
+        return run;
+    }
+
+    private async writeRun(run: StoredRun): Promise<void> {
+        run.updatedAt = this.now();
+        await this.storage.set(NAMESPACE, runKey(run.runId), run);
+    }
+
+    private assertFence(run: StoredRun, fence: AgentFence, requireLive: boolean): void {
+        const lease = run.lease;
+        if (!lease || lease.fencingToken !== fence.fencingToken || lease.hostId !== fence.hostId) {
+            throw new AgentStateError(AGENT_HOST_ERRORS.LEASE_LOST, "lease lost");
+        }
+        if (requireLive && this.now() >= lease.expiresAt) {
+            throw new AgentStateError(AGENT_HOST_ERRORS.LEASE_LOST, "lease expired");
+        }
+    }
+
+    private async readAllRuns(): Promise<StoredRun[]> {
+        const runs: StoredRun[] = [];
+        let cursor: string | null = null;
+        do {
+            const page: { entries: Array<{ value: StoredRun }>; cursor: string | null } =
+                await this.storage.list<StoredRun>({
+                    namespace: NAMESPACE,
+                    prefix: "run/",
+                    limit: 200,
+                    cursor,
+                });
+            for (const entry of page.entries) runs.push(entry.value);
+            cursor = page.cursor;
+        } while (cursor);
+        return runs;
+    }
+
+    async createRun(request: AgentRunCreateRequest): Promise<AgentRunCreateResult> {
+        return this.serialize("create/" + request.clientRequestId, async () => {
+            const existing = await this.storage.get<string>(NAMESPACE, createKey(request.clientRequestId));
+            if (existing) {
+                const run = await this.mustRun(existing.value);
+                return {
+                    runId: run.runId,
+                    conversationId: run.conversationId,
+                    status: run.status,
+                    host: run.envelope.host,
+                };
+            }
+            const runId = newId("run");
+            const now = this.now();
+            const envelope: AgentRunEnvelope = {
+                runId,
+                conversationId: request.conversationId,
+                ...(request.parentRunId ? { parentRunId: request.parentRunId } : {}),
+                host: request.host,
+                ...(request.model === undefined ? {} : { model: request.model }),
+                mode: request.mode ?? "execute",
+                ...(request.spaceId === undefined ? {} : { spaceId: request.spaceId }),
+                ...(request.pageId === undefined ? {} : { pageId: request.pageId }),
+                messages: request.messages,
+                toolCatalog: request.tools ?? [],
+                ...(request.deferredTools === undefined ? {} : { deferredTools: request.deferredTools }),
+                ...(request.skills === undefined ? {} : { skills: request.skills }),
+                ...(request.contextNote === undefined ? {} : { contextNote: request.contextNote }),
+                ...(request.instruction === undefined ? {} : { instruction: request.instruction }),
+                ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+                ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
+                ...(request.maxSteps === undefined ? {} : { maxSteps: request.maxSteps }),
+                ...(request.noTools === undefined ? {} : { noTools: request.noTools }),
+                createdAt: now,
+            };
+            const run: StoredRun = {
+                runId,
+                conversationId: request.conversationId,
+                status: "QUEUED",
+                envelope,
+                lastSeq: 0,
+                lease: null,
+                checkpoint: null,
+                inputs: [],
+                batches: {},
+                cancelRequested: false,
+                finalized: false,
+                todos: [],
+                createdAt: now,
+                updatedAt: now,
+            };
+            await this.storage.set(NAMESPACE, createKey(request.clientRequestId), runId);
+            await this.writeRun(run);
+            return { runId, conversationId: run.conversationId, status: run.status, host: envelope.host };
+        });
+    }
+
+    async claimRun(runId: string, request: AgentRunClaimRequest): Promise<AgentRunClaimResult> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            const now = this.now();
+            if (run.lease && now < run.lease.expiresAt && run.lease.hostId !== request.hostId) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.LEASE_HELD, "lease held", {
+                    lease: {
+                        hostId: run.lease.hostId,
+                        expiresAt: run.lease.expiresAt,
+                        fencingToken: run.lease.fencingToken,
+                    },
+                });
+            }
+            const ttlMs = request.ttlMs ?? 30_000;
+            run.lease = {
+                runId,
+                hostId: request.hostId,
+                ...(request.deviceId ? { deviceId: request.deviceId } : {}),
+                fencingToken: (run.lease?.fencingToken ?? 0) + 1,
+                ttlMs,
+                acquiredAt: now,
+                expiresAt: now + ttlMs,
+            };
+            await this.writeRun(run);
+            return {
+                protocolVersion: 1,
+                lease: run.lease,
+                envelope: run.envelope,
+                status: run.status,
+                lastSeq: run.lastSeq,
+                checkpoint: run.checkpoint,
+                pendingInputs: run.inputs.filter((input) => input.status === "pending"),
+            };
+        });
+    }
+
+    async heartbeat(runId: string, fence: AgentFence, ttlMs?: number): Promise<AgentHeartbeatResult> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, true);
+            const now = this.now();
+            const ttl = ttlMs ?? run.lease!.ttlMs;
+            run.lease = { ...run.lease!, expiresAt: now + ttl, ttlMs: ttl };
+            await this.writeRun(run);
+            return {
+                lease: run.lease,
+                cancelRequested: run.cancelRequested,
+                pendingInputCount: run.inputs.filter((input) => input.status === "pending").length,
+                terminal: isTerminal(run.status),
+            };
+        });
+    }
+
+    async releaseRun(runId: string, fence: AgentFence): Promise<void> {
+        await this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, false);
+            run.lease = null;
+            await this.writeRun(run);
+        });
+    }
+
+    async appendEvents(runId: string, request: AgentEventAppendRequest): Promise<AgentEventAppendResult> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, request, true);
+            if (isTerminal(run.status)) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.RUN_TERMINAL, "run is terminal");
+            }
+            const existing = run.batches[request.batchId];
+            if (existing) {
+                return {
+                    firstSeq: existing.firstSeq,
+                    lastSeq: existing.lastSeq,
+                    accepted: request.events.length,
+                    replayed: true,
+                };
+            }
+            if (request.baseSeq !== run.lastSeq) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.SEQ_CONFLICT, "seq conflict", {
+                    lastSeq: run.lastSeq,
+                });
+            }
+            const firstSeq = run.lastSeq + 1;
+            const events: AgentEvent[] = request.events.map((event, index) => ({
+                ...event,
+                seq: firstSeq + index,
+            })) as AgentEvent[];
+            // Write the events before advancing lastSeq: a crash can leave extra
+            // event rows (ignored because they exceed run.lastSeq), never a hole.
+            await this.storage.batch(
+                events.map((event) => ({
+                    type: "set" as const,
+                    namespace: NAMESPACE,
+                    key: eventKey(runId, event.seq),
+                    value: event,
+                })),
+            );
+            run.lastSeq = firstSeq + events.length - 1;
+            run.batches[request.batchId] = { firstSeq, lastSeq: run.lastSeq };
+            for (const event of events) {
+                if (event.type === "run.completed") run.status = "COMPLETED";
+                else if (event.type === "run.failed") run.status = "FAILED";
+                else if (event.type === "run.cancelled") run.status = "CANCELLED";
+                else if (event.type === "run.suspended") {
+                    run.status = event.reason === "waiting_tools" ? "WAITING_TOOLS" : "SUSPENDED";
+                } else if (event.type === "run.created" && run.status === "QUEUED") {
+                    // Claim is recorded by a lease; the first event does not change status.
+                }
+            }
+            await this.writeRun(run);
+            return { firstSeq, lastSeq: run.lastSeq, accepted: events.length };
+        });
+    }
+
+    async putCheckpoint(
+        runId: string,
+        fence: AgentFence,
+        checkpoint: Omit<AgentRunCheckpoint, "runId" | "updatedAt">,
+    ): Promise<void> {
+        await this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, true);
+            if (run.checkpoint && checkpoint.seq < run.checkpoint.seq) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.SEQ_CONFLICT, "checkpoint went backwards", {
+                    lastSeq: run.checkpoint.seq,
+                });
+            }
+            run.checkpoint = { ...checkpoint, runId, updatedAt: this.now() };
+            await this.writeRun(run);
+        });
+    }
+
+    async finalizeRun(
+        runId: string,
+        fence: AgentFence,
+        projection?: AgentFinalizeProjection,
+    ): Promise<AgentFinalizeResult> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, false);
+            if (projection) run.finalProjection = projection;
+            run.finalized = true;
+            await this.writeRun(run);
+            return { finalized: true, projected: true, status: run.status };
+        });
+    }
+
+    async getRunState(runId: string): Promise<AgentRunStateSnapshot> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            return {
+                run: this.toRunView(run),
+                status: run.status,
+                checkpoint: run.checkpoint,
+                pendingInputs: run.inputs.filter((input) => input.status === "pending"),
+                lease: run.lease,
+            };
+        });
+    }
+
+    private toRunView(run: StoredRun): RunView {
+        const state = (run.checkpoint?.state ?? {}) as {
+            usage?: { promptTokens?: number; completionTokens?: number; cachedPromptTokens?: number };
+            assistantText?: string;
+            pendingToolCalls?: RunView["pendingTools"];
+        };
+        const usage = state.usage;
+        return {
+            runId: run.runId,
+            conversationId: run.conversationId,
+            ...(run.envelope.parentRunId ? { parentRunId: run.envelope.parentRunId } : {}),
+            ...(run.envelope.model === undefined ? {} : { model: run.envelope.model }),
+            mode: run.envelope.mode,
+            status: run.status,
+            lastSeq: run.lastSeq,
+            replayThroughSeq: run.lastSeq,
+            promptTokens: usage?.promptTokens ?? 0,
+            completionTokens: usage?.completionTokens ?? 0,
+            cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
+            ...(typeof state.assistantText === "string" ? { assistantText: state.assistantText } : {}),
+            pendingTools: Array.isArray(state.pendingToolCalls) ? state.pendingToolCalls : [],
+            createTime: run.createdAt,
+            updateTime: run.updatedAt,
+        };
+    }
+
+    async readEvents(runId: string, afterSeq: number, limit = 500): Promise<AgentEvent[]> {
+        const run = await this.mustRun(runId);
+        const events: AgentEvent[] = [];
+        let cursor: string | null = null;
+        do {
+            const page: { entries: Array<{ value: AgentEvent }>; cursor: string | null } =
+                await this.storage.list<AgentEvent>({
+                    namespace: NAMESPACE,
+                    prefix: eventPrefix(runId),
+                    limit: 500,
+                    cursor,
+                });
+            for (const entry of page.entries) {
+                const event = entry.value;
+                if (event.seq <= afterSeq || event.seq > run.lastSeq) continue;
+                events.push(event);
+                if (events.length >= limit) return events;
+            }
+            cursor = page.cursor;
+        } while (cursor);
+        return events;
+    }
+
+    async listPendingInputs(runId: string): Promise<AgentRunInputRecord[]> {
+        const run = await this.mustRun(runId);
+        return run.inputs.filter((input) => input.status === "pending");
+    }
+
+    async ackInputs(runId: string, fence: AgentFence, inputIds: string[]): Promise<void> {
+        await this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, false);
+            for (const input of run.inputs) {
+                if (inputIds.includes(input.id)) {
+                    input.status = "consumed";
+                    input.consumedAt = this.now();
+                }
+            }
+            await this.writeRun(run);
+        });
+    }
+
+    async appendInput(runId: string, input: AgentRunInput, idempotencyKey: string): Promise<AgentRunInputRecord> {
+        return this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            const existing = run.inputs.find((item) => item.idempotencyKey === idempotencyKey);
+            if (existing) return existing;
+            const record: AgentRunInputRecord = {
+                id: newId("input"),
+                runId,
+                input,
+                idempotencyKey,
+                status: "pending",
+                createdAt: this.now(),
+            };
+            run.inputs.push(record);
+            await this.writeRun(run);
+            return record;
+        });
+    }
+
+    async cancelRun(runId: string, _reason?: string): Promise<void> {
+        await this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            run.cancelRequested = true;
+            await this.writeRun(run);
+        });
+    }
+
+    async syncTodos(runId: string, fence: AgentFence, items: AgentTodoItem[]): Promise<void> {
+        await this.serialize(runId, async () => {
+            const run = await this.mustRun(runId);
+            this.assertFence(run, fence, false);
+            run.todos = items;
+            await this.writeRun(run);
+        });
+    }
+
+    async listActiveRuns(): Promise<AgentActiveRun[]> {
+        const runs = await this.readAllRuns();
+        return runs
+            .filter((run) => !isTerminal(run.status))
+            .map((run) => ({
+                runId: run.runId,
+                conversationId: run.conversationId,
+                ...(run.envelope.parentRunId ? { parentRunId: run.envelope.parentRunId } : {}),
+                status: run.status,
+                host: run.envelope.host,
+                lastSeq: run.lastSeq,
+                updateTime: run.updatedAt,
+            }));
+    }
+}

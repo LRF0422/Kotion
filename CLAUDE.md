@@ -140,7 +140,10 @@ pnpm clean:packages         # Clean all dist directories
   `blocks` 索引；页面树在 `localOnly` 下视为完整；新工作区自动创建个人空间）。
 - **文件**：本地 `files.db` + blob + `knfile://` 协议；fileService 与 file-manager 的
   file-center API 都走本地适配（`file.*` 能力组）。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的会话与模型调用仍走云端，
+- **AI 运行账本**：`LocalAgentState`（`app.agent` 命名空间，桌面 SQLite）承载
+  run/事件/lease/checkpoint/input；`HostedAgentClient` 有本地存储时不再把状态写到服务端。
+  LLM 调用、会话索引/转录、Memory/Goal/Team 仍走 `/knowledge-agent`，是后续阶段。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的模型调用与会话/记忆/目标/团队，
   是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；

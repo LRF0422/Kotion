@@ -18,11 +18,13 @@ import {
     configureAgentStreamBudget,
     configureAgentTransport,
     createConfiguredAgentClient,
+    resolveStorage,
     type AgentPersistence,
 } from '@kn/common'
 import { RunLock, RunStore } from './browser-persistence'
 import { createAgentStateApi } from '../host/api-transport'
 import { createAgentLlmClient } from '../host/llm-transport'
+import { LocalAgentState } from '../host/local-agent-state'
 import { HostedAgentClient } from '../host/hosted-agent-client'
 
 /** Gateway route that fronts the knowledge-agent service. */
@@ -54,8 +56,12 @@ export function registerAgentRuntime(): void {
     // ready before the first client is constructed.
     configureAgentClientFactory(() => {
         if (!hosted) {
+            // The run ledger is local when the host has durable storage
+            // (Electron SQLite); only a build without storage falls back to the
+            // old HTTP state transport.
+            const storage = resolveStorage()
             hosted = new HostedAgentClient({
-                state: createAgentStateApi(),
+                state: storage ? new LocalAgentState(storage) : createAgentStateApi(),
                 llm: createAgentLlmClient(),
             })
         }
