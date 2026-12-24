@@ -159,7 +159,11 @@ pnpm clean:packages         # Clean all dist directories
   - 内联 AI（translate/polish 等 `noTools` run）通过配置好的宿主客户端走本地 run/本地 LLM；
     这类运行不建 chat session、不注入 root 记忆。
   - chat session 的 UI 索引仍有一份 localStorage 首屏缓存，SQLite 是权威。
-  - 前端工具调用账本仍先调 `/runs/{id}/tool-calls/*`，失败才回到本地 journal。
+- **AI 工具调用账本**：`LocalAgentToolCalls`（`ai/host/local-agent-tool-calls.ts`）把
+  started / 重试 / completed / failed / uncertain / approval request / decision 存 `app.agent`；
+  `HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，审批卡片跨刷新恢复、中断判断都走本地。
+  结果/参数/审批负载沿用后端上限（args 32 KB、result 16 KB、approval 16 KB），
+  避免单条记录撑爆存储；本地 journal 继续作为执行幂等与恢复的快速缓存。
 - **AI 记忆 / 画像**：`LocalAgentMemory`（`ai/host/local-agent-memory.ts`）把长期记忆存
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生

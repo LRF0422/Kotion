@@ -26,6 +26,11 @@ import {
     type AgentPromptBuilder,
     type AgentSessionGroup,
     type AgentActiveRunView,
+    type AgentToolApprovalInput,
+    type AgentToolCallCompleteInput,
+    type AgentToolCallStartInput,
+    type AgentToolCallView,
+    type AgentToolDecisionInput,
     type ThreadView,
     type CreateMemoryInput,
     type ListMemoryParams,
@@ -42,6 +47,7 @@ import {
 import { callAgentTeamTool, createAgentWebPort } from './api-transport'
 import type { LocalAgentSessions } from './local-agent-sessions'
 import type { LocalAgentMemory } from './local-agent-memory'
+import type { LocalAgentToolCalls } from './local-agent-tool-calls'
 
 export interface HostedAgentClientOptions {
     state: AgentHostStateApi
@@ -55,6 +61,8 @@ export interface HostedAgentClientOptions {
     sessions?: LocalAgentSessions
     /** Local long-term memory and profile store. */
     memory?: LocalAgentMemory
+    /** Local frontend tool-call ledger. */
+    toolCalls?: LocalAgentToolCalls
 }
 
 export class HostedAgentClient extends AgentClient {
@@ -62,12 +70,14 @@ export class HostedAgentClient extends AgentClient {
     private readonly state: AgentHostStateApi
     private readonly sessions?: LocalAgentSessions
     private readonly memory?: LocalAgentMemory
+    private readonly toolCalls?: LocalAgentToolCalls
 
     constructor(options: HostedAgentClientOptions) {
         super()
         this.state = options.state
         this.sessions = options.sessions
         this.memory = options.memory
+        this.toolCalls = options.toolCalls
         const hostId = options.hostId ?? resolveHostId()
         const deviceId = options.deviceId ?? resolveDeviceId()
         this.manager = new AgentRunManager({
@@ -225,6 +235,45 @@ export class HostedAgentClient extends AgentClient {
     async setProfileConsent(enabled: boolean): Promise<void> {
         if (!this.memory) return super.setProfileConsent(enabled)
         await this.memory.setProfileConsent(enabled)
+    }
+
+    // ------------------------------------------------------------------
+    // frontend tool-call ledger (local-first: replaces /tool-calls)
+    // ------------------------------------------------------------------
+
+    async startToolCall(runId: string, callId: string, input: AgentToolCallStartInput): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.startToolCall(runId, callId, input)
+        return this.toolCalls.startToolCall(runId, callId, input)
+    }
+
+    async completeToolCall(runId: string, callId: string, input: AgentToolCallCompleteInput): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.completeToolCall(runId, callId, input)
+        return this.toolCalls.completeToolCall(runId, callId, input)
+    }
+
+    async markToolCallUncertain(runId: string, callId: string): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.markToolCallUncertain(runId, callId)
+        return this.toolCalls.markToolCallUncertain(runId, callId)
+    }
+
+    async getToolCall(runId: string, callId: string): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.getToolCall(runId, callId)
+        return this.toolCalls.getToolCall(runId, callId)
+    }
+
+    async listToolCalls(runId: string, status?: string): Promise<AgentToolCallView[]> {
+        if (!this.toolCalls) return super.listToolCalls(runId, status)
+        return this.toolCalls.listToolCalls(runId, status)
+    }
+
+    async requestToolApproval(runId: string, callId: string, input: AgentToolApprovalInput): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.requestToolApproval(runId, callId, input)
+        return this.toolCalls.requestToolApproval(runId, callId, input)
+    }
+
+    async decideToolApproval(runId: string, callId: string, input: AgentToolDecisionInput): Promise<AgentToolCallView> {
+        if (!this.toolCalls) return super.decideToolApproval(runId, callId, input)
+        return this.toolCalls.decideToolApproval(runId, callId, input)
     }
 
     // ------------------------------------------------------------------

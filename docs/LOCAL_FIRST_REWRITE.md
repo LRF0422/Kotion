@@ -97,8 +97,10 @@
       活动 run 发现、接管和 orphan recovery 不再依赖 `/threads` 与 `/runs`。
 - [ ] Goal / Team 仍走 `/knowledge-agent`；会话摘要（thread summary）尚未本地化；
       画像目前只有用户手写 trait，没有本地抽取模型。
-- [ ] 前端工具调用账本仍先调用 `/runs/{id}/tool-calls/*`，失败才回退到本地 journal
-      （执行本身可离线，但审批/中断状态的跨刷新恢复还不完整）。
+- [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
+      completed / failed / uncertain / approval request / decision / list，含与后端一致
+      的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
+      审批卡片跨刷新恢复和本地 journal 的离线判断不再依赖服务端。
 - [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
 

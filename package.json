@@ -60,7 +60,7 @@
     "test:storage": "pnpm --filter @kn/common check:storage && pnpm --filter @kn/desktop check:storage && node apps/desktop/scripts/prepare-storage-deps.test.mjs",
     "test:net-policy": "pnpm --filter @kn/desktop check:net-policy",
     "test:desktop-capabilities": "pnpm --filter @kn/common check:desktop-capabilities",
-    "test:local-first": "pnpm --filter @kn/desktop check:domain && pnpm --filter @kn/desktop check:files && pnpm --filter @kn/core check:local-first && pnpm --filter @kn/core check:agent-state && pnpm --filter @kn/core check:agent-sessions && pnpm --filter @kn/core check:agent-memory && pnpm --filter @kn/core check:large-value && pnpm --filter @kn/core check:local-llm",
+    "test:local-first": "pnpm --filter @kn/desktop check:domain && pnpm --filter @kn/desktop check:files && pnpm --filter @kn/core check:local-first && pnpm --filter @kn/core check:agent-state && pnpm --filter @kn/core check:agent-sessions && pnpm --filter @kn/core check:agent-memory && pnpm --filter @kn/core check:agent-tool-calls && pnpm --filter @kn/core check:large-value && pnpm --filter @kn/core check:local-llm",
     "test:storage:electron": "pnpm --filter @kn/desktop test:storage:electron",
     "test:ssh": "node apps/desktop/src/main/ssh/ssh-pool.test.mjs && node apps/desktop/src/main/ssh/ssh.test.mjs && node apps/desktop/src/main/ssh/ssh-socks5.test.mjs && node apps/desktop/src/main/ssh/ssh-tunnel.test.mjs && node apps/desktop/scripts/prepare-ssh-deps.test.mjs",
     "test:plugin-dev:electron": "apps/desktop/node_modules/.bin/electron apps/desktop/src/main/plugin-dev/electron.smoke.mjs --no-sandbox",

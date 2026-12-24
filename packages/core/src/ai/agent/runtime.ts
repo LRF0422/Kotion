@@ -28,6 +28,7 @@ import { installLocalModelCatalog } from '../local-ai-config'
 import { LocalAgentState } from '../host/local-agent-state'
 import { LocalAgentSessions } from '../host/local-agent-sessions'
 import { LocalAgentMemory } from '../host/local-agent-memory'
+import { LocalAgentToolCalls } from '../host/local-agent-tool-calls'
 import { HostedAgentClient } from '../host/hosted-agent-client'
 
 /** Gateway route that fronts the knowledge-agent service. */
@@ -66,6 +67,7 @@ export function registerAgentRuntime(): void {
             const storage = resolveStorage()
             const sessions = storage ? new LocalAgentSessions(storage) : undefined
             const memory = storage ? new LocalAgentMemory(storage) : undefined
+            const toolCalls = storage ? new LocalAgentToolCalls(storage) : undefined
             hosted = new HostedAgentClient({
                 state: storage
                     ? new LocalAgentState(storage, {
@@ -76,6 +78,7 @@ export function registerAgentRuntime(): void {
                 llm: createLocalFirstAgentLlmClient(),
                 ...(sessions ? { sessions } : {}),
                 ...(memory ? { memory } : {}),
+                ...(toolCalls ? { toolCalls } : {}),
             })
         }
         return hosted
