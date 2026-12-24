@@ -349,9 +349,18 @@ export function Layout({ onPluginsReady }: LayoutProps) {
                 // degrades instead of blocking (unchanged behaviour).
                 const { plugins: runtimePlugins, invalidPlugins } = normalizeInstalledPlugins(installedPlugins)
                 const { failedPlugins, failures, incompatiblePlugins } = await pluginManager.init(runtimePlugins)
-                const allFailedPlugins = [...invalidPlugins, ...failedPlugins]
+                const restored = await pluginManager.restoreBundles()
+                const allFailedPlugins = [
+                    ...invalidPlugins,
+                    ...failedPlugins,
+                    ...restored.failed.map((entry) => entry.key),
+                ]
+                const allFailures = [...failures, ...restored.failed]
                 if (allFailedPlugins.length > 0) {
-                    logger.warn('Some viewer plugins failed on public share:', allFailedPlugins, failures)
+                    logger.warn('Some viewer plugins failed on public share:', allFailedPlugins, allFailures)
+                }
+                if (resolvePluginBootOutcome({ failedPlugins: allFailedPlugins.length }) === 'degraded') {
+                    reportPluginBootFailures(allFailedPlugins, allFailures)
                 }
                 if (incompatiblePlugins.length > 0) {
                     logger.warn('Some viewer plugins were skipped on public share because their API versions are incompatible:', incompatiblePlugins)
@@ -363,16 +372,35 @@ export function Layout({ onPluginsReady }: LayoutProps) {
             }
 
             // Local-first: the app boots with its bundled plugins. No account is
-            // required and no server "installed list" is consulted; locally
-            // installed plugin builds are kept by the plugin manager itself.
-            await pluginManager.init([])
+            // required and no server "installed list" is consulted; this
+            // runtime's locally installed bundles are restored from the durable
+            // bundle store after the host plugins are in place.
+            const boot = await pluginManager.init([])
+            const restored = await pluginManager.restoreBundles()
+            const allFailedPlugins = [
+                ...boot.failedPlugins,
+                ...restored.failed.map((entry) => entry.key),
+            ]
+            const allFailures = [...boot.failures, ...restored.failed]
+            if (resolvePluginBootOutcome({ failedPlugins: allFailedPlugins.length }) === 'degraded') {
+                reportPluginBootFailures(allFailedPlugins, allFailures)
+            }
             setPluginsLoaded(true)
             onPluginsReady(true)
             event.emit(PLUGIN_INIT_SUCCESS)
         } catch (error) {
             logger.error('Failed to load plugins:', error)
 
-            await pluginManager.init([])
+            const boot = await pluginManager.init([])
+            const restored = await pluginManager.restoreBundles()
+            const allFailedPlugins = [
+                ...boot.failedPlugins,
+                ...restored.failed.map((entry) => entry.key),
+            ]
+            const allFailures = [...boot.failures, ...restored.failed]
+            if (resolvePluginBootOutcome({ failedPlugins: allFailedPlugins.length }) === 'degraded') {
+                reportPluginBootFailures(allFailedPlugins, allFailures)
+            }
             setPluginsLoaded(true)
             onPluginsReady(true)
         }

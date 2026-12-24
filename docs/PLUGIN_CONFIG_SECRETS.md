@@ -24,7 +24,7 @@
 - 配置行永远只有脱敏投影；凭据以 JSON 密文存在主进程 safeStorage。
 - 需要密钥时 `PluginConfigStore.getSecrets()` 调用适配器的 `reveal()`，从本地密钥链解密。
 - 没有可用密钥链时，带凭据的保存会失败并提示，不会退化为明文写 SQLite。
-- 插件 bundle 本身尚未本地持久化；插件配置已按本地优先保存。
+- 插件 bundle 也持久化到 `app.plugin-bundles`（见 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md)）；插件配置已按本地优先保存。
 
 插件配置（`PluginConfigStore` / `wiki_plugin_config`）以前会把整份配置——包括
 `apiKey`、`personalAccessToken`、`accessSecret`、账号 `cookie`——**明文**写进

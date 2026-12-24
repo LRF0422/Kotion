@@ -15,6 +15,7 @@ import { ThemeProvider, Toaster, ResponsiveProvider, bootSplashReady } from "@kn
 import { store } from '@kn/common'
 import { logger } from '@kn/common'
 import { createAppStorage } from './storage/app-storage'
+import { LocalPluginBundleStore } from './storage/plugin-bundle-store'
 import { importLegacyLocalStorage } from './storage/legacy-local-storage'
 import { recordSignIn } from './auth/last-sign-in'
 import { Login } from "./components/Login";
@@ -391,6 +392,7 @@ export const App: React.FC<AppProps> = (props) => {
                 () => new common.StorageServicePluginConfigStorage(storage, desktop.secrets),
             )
         }
+        const bundleStore = desktop ? new LocalPluginBundleStore(storage) : undefined
         // With a local file store the resumable-upload service (a file-center
         // protocol) has nothing to talk to; fileService writes blobs directly.
         const localFiles = Boolean(desktop?.has('file.info'))
@@ -407,6 +409,7 @@ export const App: React.FC<AppProps> = (props) => {
             resolveUrl: (resourcePath: string) => usePath(resourcePath)
                 .replace('/oss/endpoint/download', '/oss/endpoint/public/plugin'),
             hostApiVersion: PLUGIN_API_VERSION,
+            ...(bundleStore ? { bundleStore } : {}),
             coreServices: {
                 spacePageService,
                 spaceCloudService,

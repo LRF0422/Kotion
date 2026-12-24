@@ -22,7 +22,12 @@ import {
 import type { PluginManagementEntry, PluginSource } from "./plugin-management";
 import { pluginScriptLoader, peekPluginRegistration } from "../utils/import-util";
 import { HotComponentRegistry } from "./plugin-hot-component";
-import type { PluginBundle, PluginInstallOutcome } from "./plugin-bundle";
+import type {
+    PluginBundle,
+    PluginBundleRestoreResult,
+    PluginBundleStore,
+    PluginInstallOutcome,
+} from "./plugin-bundle";
 import { logger } from "../utils/logger";
 import { event, PLUGIN_INCOMPATIBLE } from "../event";
 import { Editor } from "@tiptap/core";
@@ -378,6 +383,48 @@ export class KPlugin<T extends PluginConfig> {
 
 }
 
+const sriAlgorithm = (name: string): string | null => {
+    if (name === 'sha256') return 'SHA-256'
+    if (name === 'sha384') return 'SHA-384'
+    if (name === 'sha512') return 'SHA-512'
+    return null
+}
+
+const bytesToBase64 = (bytes: Uint8Array): string => {
+    let binary = ''
+    const chunk = 0x8000
+    for (let index = 0; index < bytes.length; index += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+    }
+    return btoa(binary)
+}
+
+/**
+ * Verify a downloaded bundle against its Subresource Integrity value.
+ *
+ * The browser already checked the executed script tag when SRI is present. This
+ * second check covers the copy we are about to persist, so the local-first
+ * store can never contain bytes that differ from the verified artifact.
+ */
+const matchesSubresourceIntegrity = async (bytes: Uint8Array, integrity: string): Promise<boolean> => {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) return false
+    for (const token of integrity.trim().split(/\s+/)) {
+        const match = /^(sha256|sha384|sha512)-([A-Za-z0-9+/=]+)$/.exec(token)
+        if (!match) continue
+        const algorithm = sriAlgorithm(match[1])
+        if (!algorithm) continue
+        try {
+            const digest = await subtle.digest(algorithm, bytes as BufferSource)
+            if (bytesToBase64(new Uint8Array(digest)) === match[2]) return true
+        } catch {
+            // An unsupported digest must not turn a successful install into a
+            // failure; it simply means we refuse to persist an unverified copy.
+        }
+    }
+    return false
+}
+
 export interface PluginManagerOptions {
     /** Maps a plugin's resourcePath to the (public, no-auth) download URL */
     resolveUrl: (resourcePath: string) => string
@@ -400,6 +447,11 @@ export interface PluginManagerOptions {
      * @default 15000
      */
     bootstrapTimeoutMs?: number
+    /**
+     * Durable store for locally installed bundles. When supplied, successful
+     * installs are persisted and `restoreBundles()` brings them back on boot.
+     */
+    bundleStore?: PluginBundleStore
 }
 
 export interface PluginApiIncompatibility {
@@ -480,7 +532,12 @@ const describePluginFailure = (error: unknown): string => {
 
 // The bundle/outcome contract lives in its own module: the core services and the
 // studio both describe bundles, and neither should have to import the registry.
-export type { PluginBundle, PluginInstallOutcome } from "./plugin-bundle";
+export type {
+    PluginBundle,
+    PluginBundleRestoreResult,
+    PluginBundleStore,
+    PluginInstallOutcome,
+} from "./plugin-bundle";
 /**
  * Install metadata for one active plugin.
  *
@@ -606,6 +663,8 @@ export class PluginManager {
      * silent hot-reload failure where the studio asked for a plugin by a name it
      * was not running under — became possible.
      */
+    private _bundleStore?: PluginBundleStore
+
     private _entries = new Map<string, ActivePlugin>()
     /** Instance → key, so a resolve pass does not have to scan for it. */
     private _keyByInstance = new WeakMap<KPlugin<any>, string>()
@@ -653,6 +712,7 @@ export class PluginManager {
             getAll: () => this._serviceRegistry.getAll(),
             subscribe: (listener: (name: string) => void) => this._serviceRegistry.subscribe(listener),
         })
+        this._bundleStore = options.bundleStore
         this._initialPlugins = initalPlugins
         const hostIdentities = new Set<string>()
         for (const plugin of initalPlugins) {
@@ -1498,6 +1558,8 @@ export class PluginManager {
             return true
         }
 
+        const entry = this._entries.get(key)
+        const persistedPluginKey = entry?.meta.pluginKey
         const next = new Map(this._entries)
         next.delete(key)
         // Invalidate the script cache so a re-install re-fetches the bundle
@@ -1505,6 +1567,11 @@ export class PluginManager {
         this.clearPluginCache()
         this._commit(next, `uninstall:${key}`)
         this._forgetPluginCss(key)
+        if (persistedPluginKey && this._bundleStore) {
+            void this._bundleStore.remove(persistedPluginKey).catch((error) => {
+                logger.warn(`Could not remove persisted plugin "${persistedPluginKey}":`, error)
+            })
+        }
         logger.info('Plugin uninstalled:', key)
         return true
     }
@@ -1521,6 +1588,119 @@ export class PluginManager {
      * manager decides what that means.
      */
     async installBundle(bundle: PluginBundle, callBack?: () => void): Promise<PluginInstallOutcome> {
+        return this.installBundleInternal(bundle, callBack, true)
+    }
+
+    /**
+     * Install locally persisted bundles after `init()`. They are already
+     * available offline, so this path never saves them back to the store.
+     */
+    async restoreBundles(): Promise<PluginBundleRestoreResult> {
+        const result: PluginBundleRestoreResult = { restored: [], failed: [] }
+        if (!this._bundleStore) return result
+        let bundles: PluginBundle[]
+        try {
+            bundles = await this._bundleStore.list()
+        } catch (error) {
+            logger.error('Could not read persisted plugin bundles:', error)
+            return result
+        }
+        for (const bundle of bundles) {
+            const key = bundle.pluginKey || bundle.name
+            if (!key || this._isInitialPluginKey(bundle.pluginKey)) continue
+            // A host/remote plugin already owns this key; a persisted copy must
+            // not silently replace it in the same boot.
+            if (this._entries.has(bundle.pluginKey)) continue
+            const outcome = await this.installBundleInternal(bundle, undefined, false)
+            if (outcome.ok === false) {
+                result.failed.push({ key: outcome.key, reason: outcome.reason })
+            } else {
+                result.restored.push(outcome.key)
+            }
+        }
+        return result
+    }
+
+    private async persistBundle(bundle: PluginBundle): Promise<void> {
+        if (!this._bundleStore) return
+        try {
+            await this._bundleStore.save({
+                ...bundle,
+                source: bundle.source ?? 'dev',
+            })
+        } catch (error) {
+            logger.warn(
+                `Could not persist plugin bundle "${bundle.pluginKey || bundle.name}":`,
+                error,
+            )
+        }
+    }
+
+    private async fetchRemoteBundleCode(
+        descriptor: RemotePluginDescriptor,
+        url: string,
+    ): Promise<string | null> {
+        if (typeof fetch !== 'function') return null
+        const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+        const timer = controller
+            ? setTimeout(() => controller.abort(), this._loadTimeoutMs)
+            : undefined
+        try {
+            const response = await fetch(url, controller ? { signal: controller.signal } : undefined)
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`)
+            }
+            const bytes = new Uint8Array(await response.arrayBuffer())
+            if (descriptor.integrity) {
+                const verified = await matchesSubresourceIntegrity(bytes, descriptor.integrity)
+                if (!verified) {
+                    logger.error(
+                        `Plugin ${descriptor.name} integrity did not match the code fetched for persistence`,
+                    )
+                    return null
+                }
+            }
+            return new TextDecoder().decode(bytes)
+        } catch (error) {
+            logger.warn(
+                `Could not fetch plugin ${descriptor.name} for local persistence:`,
+                error,
+            )
+            return null
+        } finally {
+            if (timer !== undefined) clearTimeout(timer)
+        }
+    }
+
+    private async persistRemoteBundle(
+        descriptor: RemotePluginDescriptor,
+        url: string,
+    ): Promise<void> {
+        if (!this._bundleStore) return
+        const code = await this.fetchRemoteBundleCode(descriptor, url)
+        if (!code) return
+        try {
+            await this._bundleStore.save({
+                code,
+                pluginKey: descriptor.pluginKey,
+                name: descriptor.name,
+                ...(descriptor.version ? { version: descriptor.version } : {}),
+                ...(descriptor.versionId === undefined ? {} : { versionId: descriptor.versionId }),
+                source: 'installed',
+                ...(descriptor.resourcePath ? { resourcePath: descriptor.resourcePath } : {}),
+                ...(descriptor.integrity ? { integrity: descriptor.integrity } : {}),
+                ...(descriptor.desktopOnly === undefined ? {} : { desktopOnly: descriptor.desktopOnly }),
+            })
+        } catch (error) {
+            logger.warn(`Could not persist remote plugin "${descriptor.name}":`, error)
+        }
+    }
+
+    private async installBundleInternal(
+        bundle: PluginBundle,
+        callBack: (() => void) | undefined,
+        persist: boolean,
+    ): Promise<PluginInstallOutcome> {
         const key = bundle.pluginKey || bundle.name
         const reject = (reason: string): PluginInstallOutcome => {
             logger.error(`installBundle(${bundle.name}): ${reason}`)
@@ -1529,6 +1709,9 @@ export class PluginManager {
 
         if (!bundle.code || !bundle.name) {
             return reject('code and name are required')
+        }
+        if ((bundle.source as string | undefined) === 'system') {
+            return reject('system bundles cannot be installed from local storage')
         }
         if (this._isInitialPluginKey(bundle.pluginKey)) {
             return reject(`"${bundle.pluginKey}" is provided by the host itself and cannot be installed from a bundle`)
@@ -1547,7 +1730,10 @@ export class PluginManager {
             pluginKey: bundle.pluginKey,
             name: bundle.name,
             version: bundle.version,
-            resourcePath: `inline://${bundle.sourceLabel ?? bundle.name}`,
+            ...(bundle.versionId === undefined ? {} : { versionId: bundle.versionId }),
+            ...(bundle.integrity ? { integrity: bundle.integrity } : {}),
+            ...(bundle.desktopOnly === undefined ? {} : { desktopOnly: bundle.desktopOnly }),
+            resourcePath: bundle.resourcePath ?? `inline://${bundle.sourceLabel ?? bundle.name}`,
         }
 
         /**
@@ -1611,13 +1797,17 @@ export class PluginManager {
                 )
             }
             const outcome = this._activate(descriptor, registration, {
-                source: 'dev',
-                sourceLabel: bundle.sourceLabel,
+                source: bundle.source ?? 'dev',
+                sourceLabel: bundle.source === 'installed' ? undefined : bundle.sourceLabel,
                 css: bundle.css,
                 replaceKey: target?.key,
             })
-            if (outcome.ok === false) this._restorePluginCss(bundle.pluginKey)
-            else callBack?.()
+            if (outcome.ok === false) {
+                this._restorePluginCss(bundle.pluginKey)
+                return outcome
+            }
+            callBack?.()
+            if (persist) await this.persistBundle(bundle)
             return outcome
         } catch (error) {
             // Evaluating a bundle applies its stylesheet *before* the commit, so a
@@ -1718,9 +1908,13 @@ export class PluginManager {
                 return false
             }
             const outcome = this._activate(descriptor, registration, { source: 'installed' })
-            if (outcome.ok === false) this._restorePluginCss(descriptor.pluginKey || descriptor.name)
-            else callBack?.()
-            return outcome.ok
+            if (outcome.ok === false) {
+                this._restorePluginCss(descriptor.pluginKey || descriptor.name)
+                return false
+            }
+            callBack?.()
+            await this.persistRemoteBundle(descriptor, path)
+            return true
         } catch (error) {
             // The artifact's stylesheet was applied while its script was evaluated.
             this._restorePluginCss(descriptor.pluginKey || descriptor.name)

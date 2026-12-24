@@ -110,3 +110,16 @@ export async function setLargeValue<T>(
     } satisfies ChunkManifest);
     if (previousManifest) await deleteChunks(storage, namespace, key, previousManifest);
 }
+
+/** Remove a chunked value and every chunk belonging to its current generation. */
+export async function deleteLargeValue(
+    storage: StorageService,
+    namespace: string,
+    key: string,
+): Promise<void> {
+    const previous = await storage.get<unknown>(namespace, key);
+    if (previous && isManifest(previous.value)) {
+        await deleteChunks(storage, namespace, key, previous.value);
+    }
+    await storage.delete(namespace, key);
+}

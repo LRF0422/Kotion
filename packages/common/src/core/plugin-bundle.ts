@@ -29,6 +29,20 @@ export interface PluginBundle {
      */
     sourceLabel?: string
     /**
+     * Where this artifact came from. Omitted for studio bundles (dev). A
+     * persisted marketplace bundle uses `installed`; a persisted studio build
+     * uses `dev` and keeps its sourceLabel.
+     */
+    source?: 'dev' | 'installed'
+    /** Original artifact path for a persisted remote bundle (diagnostics). */
+    resourcePath?: string
+    /** Backend version id, preserved for a persisted remote bundle. */
+    versionId?: string | number
+    /** Subresource Integrity hash from the artifact descriptor. */
+    integrity?: string
+    /** The artifact is desktop-only. */
+    desktopOnly?: boolean
+    /**
      * Compiled CSS to apply atomically with the code.
      *
      * The bundle also injects its own copy while it is evaluated — a published
@@ -37,6 +51,22 @@ export interface PluginBundle {
      * previous styles instead of leaving the panel styled by code that never ran.
      */
     css?: string
+}
+
+/** Durable storage for locally installed bundles. */
+export interface PluginBundleStore {
+    /** Every persisted bundle. Corrupt entries should be omitted, not thrown. */
+    list(): Promise<PluginBundle[]>
+    /** Install or replace the bundle registered under its pluginKey. */
+    save(bundle: PluginBundle): Promise<void>
+    /** Drop the persisted bundle for one pluginKey. */
+    remove(pluginKey: string): Promise<void>
+}
+
+/** Outcome of restoring the persisted bundles after boot. */
+export interface PluginBundleRestoreResult {
+    restored: string[]
+    failed: Array<{ key: string; reason: string }>
 }
 
 /** The result of installing a bundle. */

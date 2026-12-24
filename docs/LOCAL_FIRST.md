@@ -14,8 +14,9 @@
 > 账号/会员/成员/邀请/分享按登录态显示；未登录时只保留本地工作区与本地设置，页面分享、成员管理、
 > 首页「与我共享」与消息中心入口隐藏。**Goal 已本地化**（一次/手动/间隔/cron/event）：
 > Goals tab 无需登录即可见，可创建并本地运行/验收；本地页面保存会发布 wiki/page.updated 事件。
-> **插件配置**也走本地：`StorageServicePluginConfigStorage` 存脱敏配置到 `app.plugin-config`，
-> 凭据经 `storage.secret*`（safeStorage）加密。
+> **插件配置与 bundle**也走本地：`StorageServicePluginConfigStorage` 存脱敏配置到
+> `app.plugin-config`，凭据经 `storage.secret*`（safeStorage）加密；本地安装的 bundle 存
+> `app.plugin-bundles`（大值分块），重启恢复、离线加载。
 
 ## 一句话
 
