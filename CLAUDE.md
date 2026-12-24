@@ -184,7 +184,7 @@ pnpm clean:packages         # Clean all dist directories
 - **AI 本地目标**：`LocalAgentGoals`（`ai/host/local-agent-goals.ts`，`app.goal`）保存
   goal/attempt；Goals tab 无需登录即可见，可新建、立即运行、暂停/恢复/取消；`HostedAgentClient`
   为每次尝试创建本地 chat 会话/run，终态后本地验收（`run_completed` 确定性，`text` 走同一个
-  本地 LLM）。当前支持 `once`/`manual`/`interval`/`cron`；`event` 调度待补。
+  本地 LLM）。当前支持 `once`/`manual`/`interval`/`cron`/`event`。
 - **可选云模块**：成员/邀请/分享协作已从 `SpacePageService` 拆出为 `SpaceCloudService`，
   宿主注册为 `spaceCloudService`（复用 remote transport），UI 用 `useCloudSpaceService()`。
   未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member，
@@ -194,8 +194,8 @@ pnpm clean:packages         # Clean all dist directories
 - **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；桌面端本地画像为唯一实现。
-- **尚未本地化**：Goal 的 `event` 调度；插件 bundle 持久化/插件配置 SQLite（P4）
-  与 chat session 的 localStorage 首屏缓存清理。
+- **尚未本地化**：插件 bundle 持久化/插件配置 SQLite（P4）与 chat session 的
+  localStorage 首屏缓存清理。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；
@@ -384,8 +384,8 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 > **本地优先桌面端**：目标已本地化。`LocalAgentGoals`（`app.goal`）保存 goal/attempt；
 > Goals tab 无需登录即可见，支持新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地
 > 会话/run 执行，终态由本地验收（`run_completed` 确定性，`text` 走本地 LLM）。
-> 当前支持 `once`/`manual`/`interval`/`cron`；`event` 调度待补；服务端 Goal API/代码保留为
-> legacy，桌面不再调用。
+> 当前支持 `once`/`manual`/`interval`/`cron`/`event`；服务端 Goal API/代码保留为 legacy，
+> 桌面不再调用。
 
 详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
 本地自测 `pnpm --filter @kn/core check:agent-goals`；
@@ -426,7 +426,7 @@ agent 循环、子 agent、团队与目标调度已迁到客户端执行；服�
 > 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
 > 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
 > 桌面端团队与目标 tick 均已本地化（`LocalAgentTeams` / `LocalAgentGoals`）；Goal 支持
-> `once`/`manual`/`interval`/`cron`，`event` 待补。服务端 `team_*` 工具、`/teams/tick` 与
+> `once`/`manual`/`interval`/`cron`/`event`。服务端 `team_*` 工具、`/teams/tick` 与
 > TeamService 已移除；服务端 Goal API 仍保留为 legacy。
 > 新增 agent 代码必须按「循环在客户端」设计，不要绕开 host 契约直接写 `agent_run_event`。
 

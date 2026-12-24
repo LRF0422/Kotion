@@ -19,6 +19,8 @@ import {
     type AgentActiveRun,
     type AgentGoalCreateInput,
     type AgentGoalDetail,
+    type AgentGoalEventInput,
+    type AgentGoalEventResult,
     type AgentGoalView,
     type AgentChatSession,
     type AgentEvent,
@@ -667,6 +669,19 @@ export class HostedAgentClient extends AgentClient {
             throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
         }
         return this.goalService.createGoal(input)
+    }
+
+    async publishGoalEvent(input: AgentGoalEventInput): Promise<AgentGoalEventResult> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
+        }
+        const result = await this.goalService.ingestEvent(input)
+        if ((result.queued ?? 0) > 0 || (result.coalesced ?? 0) > 0) {
+            void this.goalService.tick().catch((error) => {
+                console.warn('[agent] goal event tick failed', error)
+            })
+        }
+        return result
     }
 
     async listGoals(status?: string, limit = 50): Promise<AgentGoalView[]> {

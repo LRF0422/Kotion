@@ -31,6 +31,24 @@ export interface AgentGoalCreateInput {
     model?: string | null
 }
 
+/** `POST /goals/events`: one external event that may trigger event goals. */
+export interface AgentGoalEventInput {
+    source: string
+    type: string
+    key?: string | null
+    payload?: Record<string, unknown> | null
+    dedupeKey?: string | null
+    goalId?: string | null
+}
+
+export interface AgentGoalEventResult {
+    matchedGoalIds?: string[]
+    queued?: number
+    coalesced?: number
+    ignored?: number
+    backlog?: number
+}
+
 export interface AgentGoalView {
     goalId: string
     conversationId?: string | null

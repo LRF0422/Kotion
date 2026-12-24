@@ -9,7 +9,7 @@
 import { HostedAgentClient } from './hosted-agent-client'
 import { LocalAgentState } from './local-agent-state'
 import { LocalAgentSessions } from './local-agent-sessions'
-import type { AgentLlmClient, LlmStreamRequest, StorageService } from '@kn/common'
+import type { AgentGoalDetail, AgentLlmClient, LlmStreamRequest, StorageService } from '@kn/common'
 
 let pass = 0
 let fail = 0
@@ -61,6 +61,7 @@ class MemoryStorage {
 
 let runCalls = 0
 let judgeCalls = 0
+const runRequests: LlmStreamRequest[] = []
 const judgeRequests: LlmStreamRequest[] = []
 const llm: AgentLlmClient = {
     async *stream(request) {
@@ -76,6 +77,7 @@ const llm: AgentLlmClient = {
             return
         }
         runCalls += 1
+        runRequests.push(request)
         yield { type: 'start', requestId: 'goal-run', model: 'fake' }
         yield { type: 'text.delta', content: '已完成：三条结论分别是甲、乙、丙。' }
         yield { type: 'finish', reason: 'stop' }
@@ -93,6 +95,19 @@ async function waitForGoal(
         await new Promise((resolve) => setTimeout(resolve, 25))
     }
     throw new Error('goal did not reach the expected state')
+}
+
+async function waitForDetail(
+    client: HostedAgentClient,
+    goalId: string,
+    accept: (detail: AgentGoalDetail) => boolean,
+): Promise<AgentGoalDetail> {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+        const detail = await client.getGoal(goalId)
+        if (accept(detail)) return detail
+        await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw new Error('goal detail did not reach the expected state')
 }
 
 async function main(): Promise<void> {
@@ -167,6 +182,58 @@ async function main(): Promise<void> {
             && judgeRequests[0]?.messages.some((message) => message.role === 'user'
                 && (message.content ?? '').includes('回答必须列出三条结论')),
         judgeRequests[0],
+    )
+
+    const eventGoal = await client.createGoal({
+        title: '本地事件目标',
+        objective: '处理本地页面保存事件',
+        scheduleKind: 'event',
+        eventSource: 'wiki',
+        eventType: 'page.updated',
+        eventFilterJson: JSON.stringify({ spaceId: 's1' }),
+        maxAttempts: 1,
+    })
+    const filtered = await client.publishGoalEvent({
+        source: 'wiki',
+        type: 'page.updated',
+        key: 'e2e-filtered-out',
+        payload: { spaceId: 's2' },
+    })
+    check(
+        'a non-matching event is not queued for the event goal',
+        (filtered.matchedGoalIds ?? []).length === 0 && (filtered.queued ?? 0) === 0,
+        filtered,
+    )
+    const accepted = await client.publishGoalEvent({
+        source: 'wiki',
+        type: 'page.updated',
+        key: 'e2e-match',
+        dedupeKey: 'e2e-match',
+        payload: { spaceId: 's1', pageId: 'p1' },
+    })
+    check(
+        'a matching local event is queued for the event goal',
+        (accepted.matchedGoalIds ?? []).includes(eventGoal.goalId) && (accepted.queued ?? 0) === 1,
+        accepted,
+    )
+    const eventFinished = await waitForDetail(
+        client,
+        eventGoal.goalId,
+        (detail) => detail.runs.length >= 1 && detail.runs[0].status === 'done',
+    )
+    check(
+        'the event run executes through the local runner and leaves the goal subscribed',
+        eventFinished.goal.status === 'active' && eventFinished.runs.length === 1
+            && eventFinished.runs[0].status === 'done' && !eventFinished.goal.lastError,
+        eventFinished,
+    )
+    check(
+        'the event prompt wraps the external payload for the model',
+        runRequests.some((request) => request.messages.some((message) =>
+            message.role === 'user' && (message.content ?? '').includes('e2e-match')
+            && (message.content ?? '').includes('<event-data>')
+            && (message.content ?? '').includes('"spaceId":"s1"'))),
+        runRequests.map((request) => request.messages.map((message) => message.content)),
     )
 
     const ticked = await client.tickGoals()

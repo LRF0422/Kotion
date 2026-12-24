@@ -183,10 +183,13 @@ export const AgentAutomation: React.FC = () => {
     const [newGoalObjective, setNewGoalObjective] = useState("");
     const [newGoalCriteria, setNewGoalCriteria] = useState("");
     const [newGoalSchedule, setNewGoalSchedule] = useState<
-        "once" | "manual" | "interval" | "cron"
+        "once" | "manual" | "interval" | "cron" | "event"
     >("once");
     const [newGoalInterval, setNewGoalInterval] = useState("1h");
     const [newGoalCron, setNewGoalCron] = useState("0 9 * * *");
+    const [newGoalEventSource, setNewGoalEventSource] = useState("wiki");
+    const [newGoalEventType, setNewGoalEventType] = useState("page.updated");
+    const [newGoalEventFilter, setNewGoalEventFilter] = useState("");
     const [newGoalAttempts, setNewGoalAttempts] = useState("3");
     const [createBusy, setCreateBusy] = useState(false);
     const [createError, setCreateError] = useState("");
@@ -379,6 +382,19 @@ export const AgentAutomation: React.FC = () => {
             setCreateError(t("settings.automation.cronRequired", "请填写 cron 表达式"));
             return;
         }
+        if (
+            newGoalSchedule === "event"
+            && !newGoalEventSource.trim()
+            && !newGoalEventType.trim()
+        ) {
+            setCreateError(
+                t(
+                    "settings.automation.eventTriggerRequired",
+                    "事件目标至少填写事件源或事件类型（留空或 * 表示任意）",
+                ),
+            );
+            return;
+        }
         setCreateBusy(true);
         setCreateError("");
         try {
@@ -402,6 +418,19 @@ export const AgentAutomation: React.FC = () => {
                     : newGoalSchedule === "cron"
                       ? { scheduleExpr: newGoalCron.trim() }
                       : {}),
+                ...(newGoalSchedule === "event"
+                    ? {
+                          ...(newGoalEventSource.trim()
+                              ? { eventSource: newGoalEventSource.trim() }
+                              : {}),
+                          ...(newGoalEventType.trim()
+                              ? { eventType: newGoalEventType.trim() }
+                              : {}),
+                          ...(newGoalEventFilter.trim()
+                              ? { eventFilterJson: newGoalEventFilter.trim() }
+                              : {}),
+                      }
+                    : {}),
                 ...(Number.isFinite(attempts) ? { maxAttempts: attempts } : {}),
             };
             await client.createGoal(input);
@@ -412,6 +441,9 @@ export const AgentAutomation: React.FC = () => {
             setNewGoalSchedule("once");
             setNewGoalInterval("1h");
             setNewGoalCron("0 9 * * *");
+            setNewGoalEventSource("wiki");
+            setNewGoalEventType("page.updated");
+            setNewGoalEventFilter("");
             setNewGoalAttempts("3");
             await loadGoals();
         } catch (error) {
@@ -697,7 +729,7 @@ export const AgentAutomation: React.FC = () => {
                                     disabled={createBusy}
                                     onValueChange={(value) =>
                                         setNewGoalSchedule(
-                                            value as "once" | "manual" | "interval" | "cron",
+                                            value as "once" | "manual" | "interval" | "cron" | "event",
                                         )
                                     }
                                 >
@@ -723,6 +755,9 @@ export const AgentAutomation: React.FC = () => {
                                         <SelectItem value="cron">
                                             {t("settings.automation.schedule.cron", "定时")}
                                         </SelectItem>
+                                        <SelectItem value="event">
+                                            {t("settings.automation.schedule.event", "事件")}
+                                        </SelectItem>
                                     </SelectContent>
                                 </Select>
                             </div>
@@ -744,6 +779,69 @@ export const AgentAutomation: React.FC = () => {
                                 onChange={(event) => setNewGoalObjective(event.target.value)}
                             />
                         </div>
+                        {newGoalSchedule === "event" && (
+                            <div className="space-y-1.5">
+                                <div className="grid gap-3 sm:grid-cols-3">
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="goal-event-source">
+                                            {t(
+                                                "settings.automation.goalEventSource",
+                                                "事件源",
+                                            )}
+                                        </Label>
+                                        <Input
+                                            id="goal-event-source"
+                                            value={newGoalEventSource}
+                                            disabled={createBusy}
+                                            placeholder="wiki"
+                                            onChange={(event) =>
+                                                setNewGoalEventSource(event.target.value)
+                                            }
+                                        />
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="goal-event-type">
+                                            {t(
+                                                "settings.automation.goalEventType",
+                                                "事件类型",
+                                            )}
+                                        </Label>
+                                        <Input
+                                            id="goal-event-type"
+                                            value={newGoalEventType}
+                                            disabled={createBusy}
+                                            placeholder="page.updated"
+                                            onChange={(event) =>
+                                                setNewGoalEventType(event.target.value)
+                                            }
+                                        />
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="goal-event-filter">
+                                            {t(
+                                                "settings.automation.goalEventFilter",
+                                                "事件过滤（JSON）",
+                                            )}
+                                        </Label>
+                                        <Input
+                                            id="goal-event-filter"
+                                            value={newGoalEventFilter}
+                                            disabled={createBusy}
+                                            placeholder={'{"spaceId":"..."}'}
+                                            onChange={(event) =>
+                                                setNewGoalEventFilter(event.target.value)
+                                            }
+                                        />
+                                    </div>
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                    {t(
+                                        "settings.automation.goalEventHint",
+                                        "留空或 * 表示任意；本地页面保存事件为 source=wiki、type=page.updated。过滤会逐项匹配事件 payload。",
+                                    )}
+                                </p>
+                            </div>
+                        )}
                         <div className="grid gap-3 sm:grid-cols-[1fr_160px]">
                             <div className="space-y-1.5">
                                 <Label htmlFor="goal-criteria">

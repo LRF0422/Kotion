@@ -343,6 +343,171 @@ async function main(): Promise<void> {
         terminalDone.goal,
     );
 
+    const filterGoals = makeGoals(new MemoryStorage());
+    const filterGoal = await filterGoals.createGoal({
+        objective: "事件过滤目标",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+        eventFilterJson: JSON.stringify({ spaceId: "s1" }),
+    });
+    check(
+        "event goals store trigger and filter fields without a next run",
+        filterGoal.status === "active" && filterGoal.nextRunAt === undefined
+            && filterGoal.eventSource === "wiki" && filterGoal.eventType === "page.updated"
+            && filterGoal.eventFilterJson === JSON.stringify({ spaceId: "s1" }),
+        filterGoal,
+    );
+    const filteredOut = await filterGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "filtered-out",
+        payload: { spaceId: "s2" },
+    });
+    check(
+        "event filters reject non-matching payloads",
+        (filteredOut.matchedGoalIds ?? []).length === 0 && (filteredOut.queued ?? 0) === 0,
+        filteredOut,
+    );
+    const filteredIn = await filterGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "filtered-in",
+        payload: { spaceId: "s1" },
+    });
+    check(
+        "matching events queue for an event goal",
+        (filteredIn.matchedGoalIds ?? []).includes(filterGoal.goalId)
+            && (filteredIn.queued ?? 0) === 1,
+        filteredIn,
+    );
+    const filterTick = await filterGoals.tick();
+    check("the tick dispatches a due event run", filterTick.dispatched === 1, filterTick);
+    const filterRunning = await filterGoals.getGoal(filterGoal.goalId);
+    finishRun(filterRunning.goal.lastRunId!, "COMPLETED", "事件处理完成");
+    const filterSettled = await filterGoals.tick();
+    const filterDone = await filterGoals.getGoal(filterGoal.goalId);
+    check(
+        "a successful event run leaves the subscription active",
+        filterSettled.settled === 1 && filterDone.goal.status === "active"
+            && filterDone.runs.length === 1 && filterDone.runs[0].status === "done",
+        { filterSettled, filterDone },
+    );
+
+    const dedupeGoals = makeGoals(new MemoryStorage());
+    const dedupeGoal = await dedupeGoals.createGoal({
+        objective: "事件去重目标",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+    });
+    const firstEvent = await dedupeGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "same",
+        dedupeKey: "same",
+        payload: { n: 1 },
+    });
+    const duplicateEvent = await dedupeGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "same",
+        dedupeKey: "same",
+        payload: { n: 2 },
+    });
+    check(
+        "duplicate pending events coalesce instead of queueing twice",
+        (firstEvent.queued ?? 0) === 1 && (duplicateEvent.coalesced ?? 0) === 1
+            && (duplicateEvent.queued ?? 0) === 0,
+        { firstEvent, duplicateEvent },
+    );
+    const dedupeTick = await dedupeGoals.tick();
+    const dedupeRunning = await dedupeGoals.getGoal(dedupeGoal.goalId);
+    finishRun(dedupeRunning.goal.lastRunId!, "COMPLETED", "完成");
+    await dedupeGoals.tick();
+    const afterDedupe = await dedupeGoals.getGoal(dedupeGoal.goalId);
+    const extraDedupeTick = await dedupeGoals.tick();
+    check(
+        "a coalesced event only runs once",
+        dedupeTick.dispatched === 1 && afterDedupe.runs.length === 1
+            && extraDedupeTick.dispatched === 0,
+        { dedupeTick, afterDedupe, extraDedupeTick },
+    );
+
+    const retryGoals = makeGoals(new MemoryStorage());
+    const retryEventGoal = await retryGoals.createGoal({
+        objective: "事件失败目标",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+        maxAttempts: 2,
+    });
+    await retryGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "retry",
+        payload: {},
+    });
+    await retryGoals.tick();
+    const retryFirst = await retryGoals.getGoal(retryEventGoal.goalId);
+    finishRun(retryFirst.goal.lastRunId!, "FAILED");
+    await retryGoals.tick();
+    const retryAfterFirst = await retryGoals.getGoal(retryEventGoal.goalId);
+    const noImmediateRetry = await retryGoals.tick();
+    check(
+        "a failed event retries after backoff while the goal stays active",
+        retryAfterFirst.goal.status === "active" && retryAfterFirst.runs.length === 1
+            && retryAfterFirst.runs[0].status === "failed" && noImmediateRetry.dispatched === 0,
+        { retryAfterFirst, noImmediateRetry },
+    );
+    now += 2_000;
+    await retryGoals.tick();
+    const retrySecond = await retryGoals.getGoal(retryEventGoal.goalId);
+    finishRun(retrySecond.goal.lastRunId!, "FAILED");
+    await retryGoals.tick();
+    const retryAfterSecond = await retryGoals.getGoal(retryEventGoal.goalId);
+    check(
+        "an event is closed after its attempts are exhausted",
+        retryAfterSecond.goal.status === "active" && retryAfterSecond.runs.length === 2
+            && retryAfterSecond.runs[1].status === "failed",
+        retryAfterSecond,
+    );
+
+    const manualEventGoals = makeGoals(new MemoryStorage());
+    const manualEventGoal = await manualEventGoals.createGoal({
+        objective: "手动事件目标",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+    });
+    const manualEventStarted = await manualEventGoals.runGoalNow(manualEventGoal.goalId);
+    check(
+        "run now seeds a manual event for an event goal",
+        manualEventStarted.status === "running" && Boolean(manualEventStarted.lastRunId),
+        manualEventStarted,
+    );
+    finishRun(manualEventStarted.lastRunId!, "COMPLETED", "完成");
+    await manualEventGoals.tick();
+    const manualEventDone = await manualEventGoals.getGoal(manualEventGoal.goalId);
+    check(
+        "the manual event run settles back to the active subscription",
+        manualEventDone.goal.status === "active" && manualEventDone.runs.length === 1
+            && manualEventDone.runs[0].status === "done",
+        manualEventDone,
+    );
+
+    let invalidEventTrigger = false;
+    try {
+        await manualEventGoals.createGoal({
+            objective: "无触发条件",
+            scheduleKind: "event",
+        });
+    } catch (error) {
+        invalidEventTrigger = error instanceof Error
+            && error.message.includes("GOAL_EVENT_TRIGGER_INVALID");
+    }
+    check("event goals require a source or type", invalidEventTrigger);
+
     let invalidObjective = false;
     try {
         await goals.createGoal({ objective: "   " });
@@ -352,10 +517,8 @@ async function main(): Promise<void> {
     let unsupportedSchedule = false;
     try {
         await goals.createGoal({
-            objective: "事件目标",
-            scheduleKind: "event",
-            eventSource: "wiki",
-            eventType: "page.updated",
+            objective: "未知调度目标",
+            scheduleKind: "unknown",
         });
     } catch (error) {
         unsupportedSchedule = error instanceof Error && error.message.includes("GOAL_SCHEDULE_UNSUPPORTED");

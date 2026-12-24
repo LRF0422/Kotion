@@ -8,6 +8,8 @@
 import type {
     AgentGoalCreateInput,
     AgentGoalDetail,
+    AgentGoalEventInput,
+    AgentGoalEventResult,
     AgentGoalView,
 } from './goal-state'
 import type {
@@ -75,6 +77,8 @@ import type {
 export type {
     AgentGoalCreateInput,
     AgentGoalDetail,
+    AgentGoalEventInput,
+    AgentGoalEventResult,
     AgentGoalRunView,
     AgentGoalView,
 } from './goal-state'
@@ -643,6 +647,14 @@ export class AgentClient {
     /** Create a durable goal; the first run is scheduled by the goal ticker. */
     async createGoal(input: AgentGoalCreateInput): Promise<AgentGoalView> {
         return await this.request<AgentGoalView>('/goals', {
+            method: 'POST',
+            body: JSON.stringify(input),
+        })
+    }
+
+    /** Publish one event (from a plugin, local change bridge, or caller). */
+    async publishGoalEvent(input: AgentGoalEventInput): Promise<AgentGoalEventResult> {
+        return await this.request<AgentGoalEventResult>('/goals/events', {
             method: 'POST',
             body: JSON.stringify(input),
         })

@@ -119,8 +119,9 @@
       也已删除；桌面端本地画像为唯一实现。
 - [x] 本地 Goal：`LocalAgentGoals`（`app.goal`）保存 goal/attempt；Goals tab 无需登录可见，
       可新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地会话/run 执行，终态本地验收
-      （`run_completed` 确定性，`text` 走本地 LLM）。支持 once/manual/interval/cron。
-- [ ] Goal 的 event 调度待补（cron 已支持）；服务端 Goal API/代码仍为 legacy，桌面不再调用。
+      （`run_completed` 确定性，`text` 走本地 LLM）。支持 once/manual/interval/cron/event；
+      本地页面保存会作为 `wiki/page.updated` 事件发布给事件目标。
+- [ ] 服务端 Goal API/代码仍为 legacy，桌面不再调用，待清理。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，

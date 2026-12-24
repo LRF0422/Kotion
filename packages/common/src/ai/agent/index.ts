@@ -14,6 +14,8 @@ export type { AgentClientOptions } from './client'
 export type {
     AgentGoalCreateInput,
     AgentGoalDetail,
+    AgentGoalEventInput,
+    AgentGoalEventResult,
     AgentGoalRunView,
     AgentGoalView,
     AgentGoalWireNumber,

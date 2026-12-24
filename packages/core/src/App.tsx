@@ -481,6 +481,46 @@ export const App: React.FC<AppProps> = (props) => {
         }
     }, [pluginManager])
 
+    // Local-first domain events are the desktop's event-goal source. A saved
+    // document emits page.document.changed; publish it as the legacy "wiki" /
+    // "page.updated" event so local event goals can subscribe without a server.
+    useEffect(() => {
+        const changes = spacePageService?.changes
+        if (!changes) return
+        return changes.subscribe("page.document.changed", (change) => {
+            const client = common.createConfiguredAgentClient()
+            if (!client) return
+            const pageId = String(change.payload.pageId)
+            const spaceId = change.payload.spaceId ? String(change.payload.spaceId) : undefined
+            const rev = change.payload.result?.rev
+            const key = `document:${pageId}:${spaceId ?? ""}:${rev ?? change.timestamp ?? Date.now()}`
+            void (async () => {
+                let title: string | undefined
+                try {
+                    const metadata = await spacePageService.pages.getPageMetadata(pageId)
+                    title = metadata?.title
+                } catch {
+                    // The event still carries pageId/spaceId; a missing title is non-fatal.
+                }
+                await client.publishGoalEvent({
+                    source: "wiki",
+                    type: "page.updated",
+                    key,
+                    dedupeKey: key,
+                    payload: {
+                        pageId,
+                        ...(spaceId ? { spaceId } : {}),
+                        ...(title ? { title } : {}),
+                        scope: change.payload.scope,
+                        ...(rev == null ? {} : { rev }),
+                    },
+                })
+            })().catch((error) => {
+                logger.warn('[goals] page.document.changed -> goal event failed', error)
+            })
+        })
+    }, [spacePageService])
+
     /**
      * Plugin translations, registered as soon as the contributing plugin is active.
      *
