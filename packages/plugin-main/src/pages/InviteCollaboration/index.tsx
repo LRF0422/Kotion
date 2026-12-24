@@ -6,7 +6,7 @@ import {
     type PagePermission,
     type PageRecord,
     useNavigator,
-    useSpacePageService,
+    useCloudSpaceService,
     useTranslation,
 } from "@kn/common";
 import {
@@ -46,7 +46,7 @@ export const InviteCollaboration: React.FC = () => {
     const params = useParams();
     const [searchParams] = useSearchParams();
     const navigator = useNavigator();
-    const service = useSpacePageService();
+    const service = useCloudSpaceService();
 
     const [inviteStatus, setInviteStatus] = useState<InviteStatus>('loading');
     const [invitation, setInvitation] = useState<CollaborationInvitation | null>(null);

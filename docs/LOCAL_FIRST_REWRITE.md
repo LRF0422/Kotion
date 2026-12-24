@@ -123,10 +123,13 @@
 
 ### P5 可选云模块（进行中）
 - [x] 未登录时隐藏账号/会员/协作入口：用户菜单显示「本地工作区 / 登录」，设置隐藏
-      Subscription / Member / AgentAutomation，页面分享按钮、空间成员 tab、团队空间成员面板隐藏
+      Subscription / Member / AgentAutomation，页面分享按钮、空间成员 tab、团队空间成员面板、
+      首页「与我共享」与消息中心入口隐藏
 - [x] 登录/会员只影响云模块；本地工作区始终无需登录
 - [x] 云模块的数据不落到本地 `domain.db`（members/collaboration/shares 仍委派 remote，不写本地表）
-- [ ] 成员/邀请/分享/协作 API 仍挂在 `SpacePageService` 端口上（服务层尚未拆独立 cloud service）
+- [x] 成员/邀请/分享/协作从 `SpacePageService` 拆出为 `SpaceCloudService`：
+      宿主注册 `spaceCloudService`（复用 remote transport），UI 通过 `useCloudSpaceService()` 使用；
+      本地 `SpacePageService` 不再暴露这些命名空间。
 - [x] 桌面端不向云端同步本地数据；`SyncEngine` 不装配，本地页面不连接协作房间
 
 ### P6 后端清理与验证

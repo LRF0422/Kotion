@@ -3,6 +3,7 @@ import {
     isPageInTrashError,
     normalizeId,
     type PageMetadata,
+    type RemoteSpacePageService,
     type SpacePageService,
     type SpacePageTemplate,
     type Space,
@@ -59,7 +60,7 @@ const isIdScalar = (value: unknown): value is string | number | bigint =>
 
 export const createSpacePageService = (
     transport: SpacePageTransport = createCommonSpacePageTransport()
-): SpacePageService => {
+): RemoteSpacePageService => {
     const changes = createSpacePageChangeStream();
     const pageSpaces = new Map<string, string>();
     const rememberPage = <T extends { id: string; spaceId?: string }>(page: T): T => {
@@ -337,7 +338,7 @@ export const createSpacePageService = (
         },
     };
 
-    const members: SpacePageService["members"] = {
+    const members: RemoteSpacePageService["members"] = {
         async searchUsers(request) { return normalizePagedResult(await execute(E.members.searchUsers, request), normalizeUser); },
         async listSpaceMembers(spaceId) { return normalizeArrayEnvelope(await execute(E.members.list, { spaceId: normalizeId(spaceId, "spaceId") })).map(normalizeMember); },
         async inviteSpaceMembers(request) {
@@ -357,7 +358,7 @@ export const createSpacePageService = (
         async revokeInvitation(spaceId, invitationId) { const s = normalizeId(spaceId, "spaceId"), i = normalizeId(invitationId, "invitationId"); await execute(E.members.revokeInvitation, { spaceId: s, invitationId: i }); changes.emit("collaboration.changed", { spaceId: s, invitationId: i, action: "revoked" }); },
     };
 
-    const collaboration: SpacePageService["collaboration"] = {
+    const collaboration: RemoteSpacePageService["collaboration"] = {
         async createInvitation(request) {
             const body = { ...request, spaceId: normalizeId(request.spaceId, "spaceId") };
             const raw = await execute(E.collaboration.createInvitation, undefined, body); const invitation = raw == null ? undefined : normalizeInvitation(raw);
@@ -374,7 +375,7 @@ export const createSpacePageService = (
         createInvitationDocumentOperations(token) { return createInvitationDocumentOperations(token, transport); },
     };
 
-    const shares: SpacePageService["shares"] = {
+    const shares: RemoteSpacePageService["shares"] = {
         async getPageShareLink(pageId) { const raw = await execute(E.shares.get, { pageId: normalizeId(pageId, "pageId") }); return raw == null ? null : normalizeShareLink(raw); },
         async generateShareLink(request) { const { pageId, ...body } = request; const p = normalizeId(pageId, "pageId"); const share = normalizeShareLink(await execute(E.shares.generate, { pageId: p }, body)); changes.emit("share.changed", { pageId: p, share, action: "enabled" }); return share; },
         async disableShareLink(pageId, shortCode) { const p = normalizeId(pageId, "pageId"); await execute(E.shares.disable, { pageId: p, shortCode }); changes.emit("share.changed", { pageId: p, share: null, action: "disabled" }); },

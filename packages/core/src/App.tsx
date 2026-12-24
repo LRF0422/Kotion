@@ -352,18 +352,32 @@ export const App: React.FC<AppProps> = (props) => {
      * could not be opened) the cloud service is used instead, preserving the
      * previous behaviour for builds that still have one.
      */
-    const [spacePageService] = useState(() => {
+    const [spaceServices] = useState(() => {
+        const remote = createSpacePageService()
         const bridge = createDesktopBridge()
-        if (!bridge?.spacePage) return createSpacePageService()
-        return createLocalFirstSpacePageService({
-            local: bridge.spacePage,
-            remote: createSpacePageService(),
-            // Local-first data is never pushed to the cloud. Collaboration is a
-            // separate, opt-in cloud module; it does not ride on this store.
-            isSyncEnabled: () => false,
-            localOnly: true,
-        })
+        const spacePageService = !bridge?.spacePage
+            ? remote
+            : createLocalFirstSpacePageService({
+                  local: bridge.spacePage,
+                  remote,
+                  // Local-first data is never pushed to the cloud. Collaboration is a
+                  // separate, opt-in cloud module; it does not ride on this store.
+                  isSyncEnabled: () => false,
+                  localOnly: true,
+              })
+        return {
+            spacePageService,
+            // The optional cloud module shares the remote transport with the local
+            // service. Signed-in UI consumes it through useCloudSpaceService().
+            spaceCloudService: {
+                members: remote.members,
+                collaboration: remote.collaboration,
+                shares: remote.shares,
+                changes: remote.changes,
+            },
+        }
     })
+    const { spacePageService, spaceCloudService } = spaceServices
     const pluginManager = useMemo(() => {
         // Desktop capabilities are registered as a core service on Electron and
         // stay absent on the web, so plugins use useOptionalService("desktop").
@@ -387,6 +401,7 @@ export const App: React.FC<AppProps> = (props) => {
             hostApiVersion: PLUGIN_API_VERSION,
             coreServices: {
                 spacePageService,
+                spaceCloudService,
                 ...(localFiles ? {} : { uploadTaskService }),
                 // File operations are host-owned: every plugin and the shell consume
                 // this, so the file-manager plugin is not required for them to work.
@@ -455,7 +470,7 @@ export const App: React.FC<AppProps> = (props) => {
             logger.warn('storage: legacy localStorage import failed', error)
         })
         return manager
-    }, [spacePageService])
+    }, [spacePageService, spaceCloudService])
     const [pluginsReady, setPluginsReady] = useState(false)
     const [refreshFlag, setRefreshFlag] = useState(0)
 

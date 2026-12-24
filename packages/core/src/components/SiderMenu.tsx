@@ -1,4 +1,4 @@
-import { useNavigator } from "@kn/common";
+import { GlobalState, useNavigator, useSelector } from "@kn/common";
 import { Blocks, Settings, Github } from "@kn/icon";
 import React, { useMemo, useCallback, memo } from "react";
 import {
@@ -129,6 +129,7 @@ export const SiderMenu: React.FC<{ size?: 'default' | 'md' | 'mini'; onItemClick
     // they arrive through their own registry subscription and are merged next to
     // the plugin entries, above the fixed Shop/Message/Setting ones.
     const runtimeMenus: RuntimeMenuItem[] = useRuntimeMenus()
+    const signedIn = useSelector((state: GlobalState) => Boolean(state.userInfo?.id))
     // Injects the shell's title/glyph/right-click menu into the pinned-page
     // service; the service re-publishes its rail entries once it is registered.
     usePinnedPagesPresentation()
@@ -144,14 +145,14 @@ export const SiderMenu: React.FC<{ size?: 'default' | 'md' | 'mini'; onItemClick
                 attachTabs: true,
                 id: '/plugin-hub',
             },
-            {
+            ...(signedIn ? [{
                 name: 'Message',
                 icon: <MessageBox />,
                 key: '/message',
                 attachTabs: true,
                 id: '/message',
                 onClick: () => { }
-            },
+            }] : []),
             {
                 name: 'Setting',
                 icon: <SettingDlg>
@@ -166,7 +167,7 @@ export const SiderMenu: React.FC<{ size?: 'default' | 'md' | 'mini'; onItemClick
                 onClick: () => { }
             }
         ]
-    }, [pluginMenus, runtimeMenus])
+    }, [pluginMenus, runtimeMenus, signedIn])
 
     // Memoized click handler
     const handleMenuClick = useCallback((item: SiderMenuItemProps) => {

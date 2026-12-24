@@ -634,6 +634,10 @@ async function offlineBehaviour(): Promise<void> {
     const remote = makeRemote();
     const changes: string[] = [];
     const service = createLocalFirstSpacePageService({ local: asLocal(local), remote: remote.service, isOnline: offline });
+    check(
+        "the local-first service does not expose cloud collaboration",
+        !("members" in service) && !("collaboration" in service) && !("shares" in service),
+    );
     service.changes.subscribe((change: any) => changes.push(change.type));
 
     const created: any = await service.pages.createPage({ spaceId: "s1", title: "Offline page" });

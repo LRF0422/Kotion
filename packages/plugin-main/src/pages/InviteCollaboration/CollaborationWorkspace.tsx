@@ -5,7 +5,7 @@ import {
     type CollaborationInvitation,
     type PageRecord,
     useNavigator,
-    useSpacePageService,
+    useCloudSpaceService,
     useTranslation,
 } from "@kn/common";
 import { FileText } from "@kn/icon";
@@ -39,7 +39,7 @@ export const CollaborationWorkspace: React.FC<CollaborationWorkspaceProps> = ({
     onExit,
 }) => {
     const { t } = useTranslation();
-    const service = useSpacePageService();
+    const service = useCloudSpaceService();
     const navigator = useNavigator();
     const documentOps = useMemo(
         () => service.collaboration.createInvitationDocumentOperations(token),

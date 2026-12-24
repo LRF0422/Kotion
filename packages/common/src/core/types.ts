@@ -1,4 +1,4 @@
-import type { SpacePageService } from "../domain/space-page/operations";
+import type { SpaceCloudService, SpacePageService } from "../domain/space-page/operations";
 import type { LocalFirstSyncControl } from "../domain/space-page/sync-control";
 import type { DesktopBridge } from "./desktop-bridge";
 import type { PluginHostService } from "./plugin-host";
@@ -411,6 +411,8 @@ export interface Services {
     uploadTaskService?: UploadTaskService;
     aiFoundation?: AIFoundation;
     spacePageService?: SpacePageService;
+    /** Optional cloud collaboration module (members, invitations, shares). */
+    spaceCloudService?: SpaceCloudService;
     /**
      * Desktop (Electron) capability bridge. Registered by the host on desktop
      * only; on the web the service is absent — use useOptionalService("desktop").

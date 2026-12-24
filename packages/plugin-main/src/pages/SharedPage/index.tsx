@@ -4,10 +4,10 @@ import {
     GlobalState,
     hasPermission,
     type SharedPage as SharedPageModel,
+    useCloudSpaceService,
     useNavigator,
     usePageType,
     useSafeState,
-    useSpacePageService,
     useTranslation,
 } from "@kn/common";
 import { AlertCircle, Clock, ExternalLink, Eye, Loader2 } from "@kn/icon";
@@ -26,7 +26,7 @@ export const SharedPage: React.FC = () => {
     const { t } = useTranslation();
     const params = useParams();
     const navigator = useNavigator();
-    const service = useSpacePageService();
+    const service = useCloudSpaceService();
     const shortCode = params.shortCode ? String(params.shortCode) : '';
     const { userInfo } = useSelector((state: GlobalState) => state);
 

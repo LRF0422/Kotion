@@ -242,9 +242,6 @@ export interface SpacePageService {
     readonly spaces: SpaceOperations;
     readonly pages: PageOperations;
     readonly templates: TemplateOperations;
-    readonly members: MemberPermissionOperations;
-    readonly collaboration: CollaborationOperations;
-    readonly shares: ShareOperations;
     readonly comments: CommentOperations;
     readonly tags: TagOperations;
     readonly activity: ActivityOperations;
@@ -252,3 +249,23 @@ export interface SpacePageService {
     readonly documents: PageDocumentOperations;
     readonly changes: SpacePageChangeStream;
 }
+
+/**
+ * The optional cloud collaboration module.
+ *
+ * Members, invitations, page permissions and public share links are inherently
+ * multi-user and need the backend. The desktop local workspace keeps these out
+ * of `SpacePageService`; hosts register the cloud implementation separately as
+ * `spaceCloudService` and the signed-in UI consumes it through
+ * `useCloudSpaceService()`. Without a cloud login the local app never has to
+ * touch this service.
+ */
+export interface SpaceCloudService {
+    readonly members: MemberPermissionOperations;
+    readonly collaboration: CollaborationOperations;
+    readonly shares: ShareOperations;
+    readonly changes: SpacePageChangeStream;
+}
+
+/** The HTTP implementation exposes both the local/core and cloud namespaces. */
+export interface RemoteSpacePageService extends SpacePageService, SpaceCloudService {}

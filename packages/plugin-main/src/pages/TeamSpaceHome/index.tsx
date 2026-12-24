@@ -10,6 +10,7 @@ import {
 } from "@kn/icon";
 import {
     getAccessToken,
+    useCloudSpaceService,
     useSpacePageService, useNavigator, useTranslation, useSafeState, useParams,
     type Space, type SpaceMember, type PageSummary, type ResolvedPageType
 } from "@kn/common";
@@ -24,6 +25,7 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
     const navigator = useNavigator()
     const params = useParams()
     const spacePageService = useSpacePageService()
+    const cloudService = useCloudSpaceService()
     const signedIn = Boolean(getAccessToken())
 
     const spaceId = props.spaceId || params.id
@@ -55,11 +57,11 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
             return
         }
         setLoadingMembers(true)
-        spacePageService.members.listSpaceMembers(String(spaceId))
+        cloudService.members.listSpaceMembers(String(spaceId))
             .then(setMembers)
             .catch(() => setMembers([]))
             .finally(() => setLoadingMembers(false))
-    }, [spaceId, spacePageService, signedIn])
+    }, [cloudService, spaceId, spacePageService, signedIn])
 
     // Fetch recent pages for this space
     useEffect(() => {

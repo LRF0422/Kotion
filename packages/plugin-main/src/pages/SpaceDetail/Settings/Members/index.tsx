@@ -22,7 +22,7 @@ import {
     useNavigator,
     useSafeState,
     useSelector,
-    useSpacePageService,
+    useCloudSpaceService,
     useTranslation,
 } from "@kn/common";
 import { SettingContext } from "../index";
@@ -31,7 +31,7 @@ export const Members: React.FC = () => {
     const { t } = useTranslation()
     const { spaceId } = useContext(SettingContext)
     const navigator = useNavigator()
-    const service = useSpacePageService()
+    const service = useCloudSpaceService()
     const { userInfo, currentContext } = useSelector((state: GlobalState) => state)
     const isTeamContext = currentContext?.type === 'TEAM'
 

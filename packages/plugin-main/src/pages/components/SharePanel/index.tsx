@@ -14,9 +14,9 @@ import {
     type ShareLinkInfo,
     type SpaceMember,
     type UserSummary,
+    useCloudSpaceService,
     useDebounce,
     useSafeState,
-    useSpacePageService,
 } from "@kn/common";
 import { Check, Copy, Globe, Link2, Loader2, Mail, RefreshCw, Search, Trash2, UserPlus, Users, X } from "@kn/icon";
 import React, { PropsWithChildren, useCallback, useEffect, useMemo, useState } from "react";
@@ -47,7 +47,7 @@ export const SharePanel: React.FC<SharePanelProps> = (props) => {
     const { pageTitle, onInviteSuccess, open: controlledOpen, onOpenChange } = props;
     const { t } = useTranslation();
     const params = useParams();
-    const service = useSpacePageService();
+    const service = useCloudSpaceService();
     const spaceId = params.id ? String(params.id) : '';
     const pageId = params.pageId ? String(params.pageId) : '';
     const [internalOpen, setInternalOpen] = useState(false);

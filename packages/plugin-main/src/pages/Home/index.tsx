@@ -1,5 +1,5 @@
 import { Button, Card, CardContent, Dialog, DialogContent, DialogHeader, DialogTitle, Input, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, cn, useIsMobile } from "@kn/ui";
-import { type CollaborationInvitation, type BlockSummary, type DateTimeValue, type PageSummary, type ResolvedPageType, type Space, useSpacePageService, useNavigator, useSelector, GlobalState, event, useDebounce, useOnRouteCacheActivated } from "@kn/common";
+import { type CollaborationInvitation, type BlockSummary, type DateTimeValue, type PageSummary, type ResolvedPageType, type Space, useCloudSpaceService, useSpacePageService, useNavigator, useSelector, GlobalState, event, useDebounce, useOnRouteCacheActivated } from "@kn/common";
 import { ArrowRight, BanIcon, Book, Box, FileText, FilePlus, FolderPlus, LayoutGrid, Moon, Network, Plus, SearchIcon, Sparkles, Star, Sun, Sunset, Tag, Users, X, AlignLeft } from "@kn/icon";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { CreateSpaceDlg } from "../components/SpaceForm";
@@ -107,8 +107,10 @@ export const Home: React.FC = () => {
     const [currentHour, setCurrentHour] = useState(new Date().getHours())
     const navigator = useNavigator()
     const service = useSpacePageService()
+    const cloudService = useCloudSpaceService()
     const { t, i18n } = useTranslation()
     const { userInfo } = useSelector((state: GlobalState) => state)
+    const signedIn = Boolean(userInfo?.id)
 
     // Search + tag-filter state for the tab sections. Space/page queries are
     // debounced and resolved server-side; the page tag filter and the favorites
@@ -159,10 +161,11 @@ export const Home: React.FC = () => {
             service.changes.subscribe("page.trashed", refresh),
             service.changes.subscribe("page.restoredFromTrash", refresh),
             service.changes.subscribe("page.favorite.changed", refresh),
-            service.changes.subscribe("collaboration.changed", refresh),
+            cloudService.changes.subscribe("collaboration.changed", refresh),
+            cloudService.changes.subscribe("space.members.changed", refresh),
         ]
         return () => unsubscribers.forEach(unsubscribe => unsubscribe())
-    }, [service])
+    }, [cloudService, service])
 
     // Home is keep-alive cached, so returning to it does not re-run mount
     // effects. Re-read the invitation feed when the route becomes visible again.
@@ -258,12 +261,17 @@ export const Home: React.FC = () => {
     // Read-only and cheap, so it refetches on any collaboration change and when
     // the cached Home route becomes visible again.
     useEffect(() => {
+        if (!signedIn) {
+            setInvitations([])
+            setInvitationsLoading(false)
+            return
+        }
         setInvitationsLoading(true)
-        service.collaboration.listMyInvitations()
+        cloudService.collaboration.listMyInvitations()
             .then((items) => setInvitations(items))
             .catch(() => setInvitations([]))
             .finally(() => setInvitationsLoading(false))
-    }, [flag, invitationsFlag, service])
+    }, [cloudService, flag, invitationsFlag, signedIn])
 
     const contentSearching = debouncedContentQuery.trim().length > 0
 
@@ -521,15 +529,17 @@ export const Home: React.FC = () => {
                                             <span className="text-[11px] text-muted-foreground/70">{blockResults.length}</span>
                                         )}
                                     </TabsTrigger>
-                                    <TabsTrigger
-                                        value="shared"
-                                        className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-medium data-[state=active]:bg-muted data-[state=active]:shadow-none"
-                                    >
-                                        {t("home.shared-with-me", "Shared with me")}
-                                        {invitations.length > 0 && (
-                                            <span className="text-[11px] text-muted-foreground/70">{invitations.length}</span>
-                                        )}
-                                    </TabsTrigger>
+                                    {signedIn && (
+                                        <TabsTrigger
+                                            value="shared"
+                                            className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-medium data-[state=active]:bg-muted data-[state=active]:shadow-none"
+                                        >
+                                            {t("home.shared-with-me", "Shared with me")}
+                                            {invitations.length > 0 && (
+                                                <span className="text-[11px] text-muted-foreground/70">{invitations.length}</span>
+                                            )}
+                                        </TabsTrigger>
+                                    )}
                                 </TabsList>
                             </div>
 
@@ -687,80 +697,81 @@ export const Home: React.FC = () => {
                                 )}
                             </TabsContent>
 
-                            {/* Shared with me — invitations addressed to the current user */}
-                            <TabsContent value="shared" className="m-0 flex flex-col gap-2 px-4 pb-4 pt-1">
-                                {invitationsLoading ? (
-                                    <div className="flex flex-col">
-                                        {[...Array(isMobile ? 4 : 6)].map((_, index) => (
-                                            <div key={index} className="flex items-center gap-3 px-2.5 py-2">
-                                                <Skeleton className="h-7 w-7 rounded-md" />
-                                                <div className="flex-1">
-                                                    <Skeleton className="h-4 w-3/5" />
-                                                    <Skeleton className="mt-1.5 h-3 w-2/5" />
-                                                </div>
-                                                <Skeleton className="h-3 w-14" />
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : invitations.length === 0 ? (
-                                    <EmptyBlock
-                                        icon={<Users className="h-5 w-5" />}
-                                        title={t("home.shared-empty", "No shared pages yet")}
-                                        desc={t("home.shared-empty-hint", "Pages others invite you to will appear here")}
-                                    />
-                                ) : (
-                                    <ul className="flex flex-col">
-                                        {invitations.map((invitation) => {
-                                            const accepted = String(invitation.status ?? "").toUpperCase() === "ACCEPTED"
-                                            const canEdit = (invitation.permission ?? "READ") !== "READ"
-                                            const expires = expiryText(invitation.expiresAt)
-                                            return (
-                                                <li
-                                                    key={invitation.id ?? invitation.token}
-                                                    onClick={() => openSharedInvitation(invitation)}
-                                                    className={cn(rowClass, "items-start")}
-                                                >
-                                                    <span className={iconChipClass}><Users className="h-4 w-4" /></span>
-                                                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                                        <span className="truncate text-sm font-medium text-foreground/90 group-hover/row:text-foreground">
-                                                            {invitation.pageTitle || t("home.untitled")}
-                                                        </span>
-                                                        <span className="truncate text-xs text-muted-foreground">
-                                                            {invitation.spaceName && (
-                                                                <>
-                                                                    {invitation.spaceName}
-                                                                    <span className="text-muted-foreground/40"> · </span>
-                                                                </>
-                                                            )}
-                                                            {invitation.inviterName
-                                                                ? t("home.shared-invited-by", { name: invitation.inviterName })
-                                                                : ""}
-                                                        </span>
-                                                        {expires && (
-                                                            <span className="truncate text-[11px] text-muted-foreground/70">
-                                                                {t("home.shared-expires", { time: expires })}
-                                                            </span>
-                                                        )}
+                            {signedIn && (
+                                <TabsContent value="shared" className="m-0 flex flex-col gap-2 px-4 pb-4 pt-1">
+                                    {invitationsLoading ? (
+                                        <div className="flex flex-col">
+                                            {[...Array(isMobile ? 4 : 6)].map((_, index) => (
+                                                <div key={index} className="flex items-center gap-3 px-2.5 py-2">
+                                                    <Skeleton className="h-7 w-7 rounded-md" />
+                                                    <div className="flex-1">
+                                                        <Skeleton className="h-4 w-3/5" />
+                                                        <Skeleton className="mt-1.5 h-3 w-2/5" />
                                                     </div>
-                                                    <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:block">
-                                                        {canEdit
-                                                            ? t("home.shared-can-edit", "Can edit")
-                                                            : t("home.shared-view-only", "View only")}
-                                                    </span>
-                                                    <span className={cn(
-                                                        "shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium",
-                                                        accepted ? "text-emerald-600" : "text-amber-600",
-                                                    )}>
-                                                        {accepted
-                                                            ? t("home.shared-accepted", "Joined")
-                                                            : t("home.shared-pending", "Pending")}
-                                                    </span>
-                                                </li>
-                                            )
-                                        })}
-                                    </ul>
-                                )}
-                            </TabsContent>
+                                                    <Skeleton className="h-3 w-14" />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : invitations.length === 0 ? (
+                                        <EmptyBlock
+                                            icon={<Users className="h-5 w-5" />}
+                                            title={t("home.shared-empty", "No shared pages yet")}
+                                            desc={t("home.shared-empty-hint", "Pages others invite you to will appear here")}
+                                        />
+                                    ) : (
+                                        <ul className="flex flex-col">
+                                            {invitations.map((invitation) => {
+                                                const accepted = String(invitation.status ?? "").toUpperCase() === "ACCEPTED"
+                                                const canEdit = (invitation.permission ?? "READ") !== "READ"
+                                                const expires = expiryText(invitation.expiresAt)
+                                                return (
+                                                    <li
+                                                        key={invitation.id ?? invitation.token}
+                                                        onClick={() => openSharedInvitation(invitation)}
+                                                        className={cn(rowClass, "items-start")}
+                                                    >
+                                                        <span className={iconChipClass}><Users className="h-4 w-4" /></span>
+                                                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                            <span className="truncate text-sm font-medium text-foreground/90 group-hover/row:text-foreground">
+                                                                {invitation.pageTitle || t("home.untitled")}
+                                                            </span>
+                                                            <span className="truncate text-xs text-muted-foreground">
+                                                                {invitation.spaceName && (
+                                                                    <>
+                                                                        {invitation.spaceName}
+                                                                        <span className="text-muted-foreground/40"> · </span>
+                                                                    </>
+                                                                )}
+                                                                {invitation.inviterName
+                                                                    ? t("home.shared-invited-by", { name: invitation.inviterName })
+                                                                    : ""}
+                                                            </span>
+                                                            {expires && (
+                                                                <span className="truncate text-[11px] text-muted-foreground/70">
+                                                                    {t("home.shared-expires", { time: expires })}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:block">
+                                                            {canEdit
+                                                                ? t("home.shared-can-edit", "Can edit")
+                                                                : t("home.shared-view-only", "View only")}
+                                                        </span>
+                                                        <span className={cn(
+                                                            "shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium",
+                                                            accepted ? "text-emerald-600" : "text-amber-600",
+                                                        )}>
+                                                            {accepted
+                                                                ? t("home.shared-accepted", "Joined")
+                                                                : t("home.shared-pending", "Pending")}
+                                                        </span>
+                                                    </li>
+                                                )
+                                            })}
+                                        </ul>
+                                    )}
+                                </TabsContent>
+                            )}
                         </Tabs>
                     </Card>
 

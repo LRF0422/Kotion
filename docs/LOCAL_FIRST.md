@@ -8,8 +8,9 @@
 > Agent run 账本（`LocalAgentState`，`app.agent`）、AI 会话/转录（`LocalAgentSessions`）、
 > 长期记忆/用户画像（`LocalAgentMemory`，`app.memory` / `app.profile`）以及配置 Provider 后的
 > AI 模型直连调用（OpenAI-compatible / Anthropic Messages，不再经过后端 LLM 代理）。
-> **可选云模块**：账号/会员/成员/邀请/分享按登录态显示；未登录时只保留本地工作区与本地设置，
-> 页面分享与成员管理入口隐藏。**尚未本地化**：AI 的 Goal/Team 与会话摘要仍走云端，是后续阶段。
+> **可选云模块**：成员/邀请/分享协作拆为独立的 `spaceCloudService`（`useCloudSpaceService()`），
+> 账号/会员/成员/邀请/分享按登录态显示；未登录时只保留本地工作区与本地设置，页面分享、成员管理、
+> 首页「与我共享」与消息中心入口隐藏。**尚未本地化**：AI 的 Goal/Team 与会话摘要仍走云端，是后续阶段。
 
 ## 一句话
 

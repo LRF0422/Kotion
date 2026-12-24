@@ -2344,13 +2344,10 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         localFirst: true,
         spaces: degradeNamespace("spaces", spaces),
         pages: degradeNamespace("pages", pages),
-        // Cloud-only feature areas, delegated wholesale on purpose: an offline
-        // answer would be fabricated, and the pre-existing error surface
-        // (toast + retry) is the honest behaviour.
+        // Collaboration (members / invitations / shares) is a separate optional
+        // cloud module registered as `spaceCloudService`; it is deliberately not
+        // part of this local-first service.
         templates: options.localOnly ? localTemplates : remote.templates,
-        members: remote.members,
-        collaboration: remote.collaboration,
-        shares: remote.shares,
         comments: options.localOnly ? localComments : remote.comments,
         tags: options.localOnly ? localTags : remote.tags,
         activity: options.localOnly ? localActivity : remote.activity,
