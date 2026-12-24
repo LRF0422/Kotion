@@ -95,14 +95,16 @@
       设置面板、starter suggestions、原生 `remember/recall_memory/forget_memory` 都走本地。
       root run 的 per-turn context 注入本地长期记忆（user/space/page，top 5）与已同意画像
       （confidence ≥ 55，top 6，最多 600 字符）。
+- [x] 本地画像抽取：root chat run completed 后由 `HostedAgentClient` 触发
+      `LocalProfileExtractor`，使用同一个本地 LLM；维度白名单 + 敏感词硬闸 + 证据校验 +
+      置信度合并；用户锁定 trait 不被覆盖、删除留墓碑、consent 关闭或重置清理数据与水位。
 - [x] 内联 AI（translate / polish / 文本生成等 noTools run）通过配置好的
       `HostedAgentClient` 走本地 run + 本地 LLM；这类运行不创建 chat session，
       也不注入 root 记忆上下文。
 - [x] 会话恢复：`HostedAgentClient.getThread` / `listActiveRuns` 改查本地
       session + run 账本（chunked run 也按 chunk-aware 方式读取），刷新/崩溃后的
       活动 run 发现、接管和 orphan recovery 不再依赖 `/threads` 与 `/runs`。
-- [ ] Goal / Team 仍走 `/knowledge-agent`；会话摘要（thread summary）尚未本地化；
-      画像目前只有用户手写 trait，没有本地抽取模型。
+- [ ] Goal / Team 仍走 `/knowledge-agent`；会话摘要（thread summary）尚未本地化。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
@@ -137,4 +139,4 @@
 - [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

@@ -48,6 +48,7 @@ import { callAgentTeamTool, createAgentWebPort } from './api-transport'
 import type { LocalAgentSessions } from './local-agent-sessions'
 import type { LocalAgentMemory } from './local-agent-memory'
 import type { LocalAgentToolCalls } from './local-agent-tool-calls'
+import { LocalProfileExtractor } from './local-profile-extractor'
 
 export interface HostedAgentClientOptions {
     state: AgentHostStateApi
@@ -63,6 +64,8 @@ export interface HostedAgentClientOptions {
     memory?: LocalAgentMemory
     /** Local frontend tool-call ledger. */
     toolCalls?: LocalAgentToolCalls
+    /** Enable post-run local profile extraction (needs sessions + memory). */
+    profileExtraction?: boolean
 }
 
 export class HostedAgentClient extends AgentClient {
@@ -71,6 +74,7 @@ export class HostedAgentClient extends AgentClient {
     private readonly sessions?: LocalAgentSessions
     private readonly memory?: LocalAgentMemory
     private readonly toolCalls?: LocalAgentToolCalls
+    private readonly profileExtractor?: LocalProfileExtractor
 
     constructor(options: HostedAgentClientOptions) {
         super()
@@ -78,6 +82,10 @@ export class HostedAgentClient extends AgentClient {
         this.sessions = options.sessions
         this.memory = options.memory
         this.toolCalls = options.toolCalls
+        this.profileExtractor =
+            options.profileExtraction && options.memory
+                ? new LocalProfileExtractor(options.memory, options.llm)
+                : undefined
         const hostId = options.hostId ?? resolveHostId()
         const deviceId = options.deviceId ?? resolveDeviceId()
         this.manager = new AgentRunManager({
@@ -92,6 +100,14 @@ export class HostedAgentClient extends AgentClient {
             // engine's bounded retry warn into the void. Without this a lost
             // assistant turn left no trace on the client at all.
             onWarning: (message, meta) => console.warn('[agent]', message, meta),
+            onEvent: (runId, event) => {
+                // The terminal event is published only after finalize, so the
+                // session projection is already durable when this fires.
+                if (event.type !== 'run.completed') return
+                void this.maybeExtractProfile(runId).catch((error) => {
+                    console.warn('[agent] profile extraction failed', error)
+                })
+            },
             web: createAgentWebPort(),
             teamCall: async (runId, tool, args) => {
                 const result = await callAgentTeamTool(runId, tool, args)
@@ -121,6 +137,19 @@ export class HostedAgentClient extends AgentClient {
                 },
                 forget: memoryId => this.deleteMemory(memoryId),
             },
+        })
+    }
+
+    /** Best-effort profile extraction from the completed root chat session. */
+    private async maybeExtractProfile(runId: string): Promise<void> {
+        if (!this.profileExtractor || !this.sessions) return
+        const view = this.manager.getView(runId)
+        if (!view || view.parentRunId) return
+        const session = await this.sessions.getChatSessionMeta(view.conversationId)
+        if (!session || session.sessionKind === 'subagent') return
+        const messages = await this.sessions.getProfileMessages(view.conversationId)
+        await this.profileExtractor.maybeExtract(view.conversationId, messages, {
+            ...(view.model ? { model: view.model } : {}),
         })
     }
 

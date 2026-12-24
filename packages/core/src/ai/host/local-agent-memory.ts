@@ -7,8 +7,9 @@
  * `…:s:{space}` / `…:p:{page}` shape so the existing settings UI and the
  * agent's recall tools keep working without a login.
  *
- * There is no extraction model here: profile traits are only user-declared
- * (`source: 'user'`). Extraction can be added later without changing the shape.
+ * Extraction is deliberately separate from the store (see
+ * `local-profile-extractor.ts`): this class only merges already-validated
+ * drafts and enforces consent, tombstones, caps and the evidence log.
  */
 import {
     appStorageNamespace,
@@ -22,6 +23,16 @@ import {
     type MemoryType,
     type StorageService,
 } from "@kn/common";
+import {
+    LOCAL_PROFILE_MAX_EVIDENCE,
+    LOCAL_PROFILE_MAX_TRAITS,
+    clampProfileConfidence,
+    isStorableProfileDraft,
+    nextProfileConfidence,
+    normalizeProfileValue,
+    profileDimensionLabel,
+    type LocalProfileTraitDraft,
+} from "./local-profile-policy";
 
 const MEMORY_NAMESPACE = appStorageNamespace("memory");
 const PROFILE_NAMESPACE = appStorageNamespace("profile");
@@ -29,6 +40,13 @@ const MEMORY_PREFIX = "memory/";
 const TRAIT_PREFIX = "trait/";
 const EVIDENCE_PREFIX = "evidence/";
 const CONSENT_KEY = "consent";
+const SUPPRESSED_KEY = "suppressed";
+const WATERMARK_PREFIX = "watermark/";
+
+const traitKey = (traitId: string): string => `${TRAIT_PREFIX}${traitId}`;
+const evidenceKey = (traitId: string): string => `${EVIDENCE_PREFIX}${traitId}`;
+const watermarkKey = (sessionId: string): string => `${WATERMARK_PREFIX}${sessionId}`;
+const suppressionKey = (dimension: string, value: string): string => `${dimension}\u0000${value}`;
 
 const LOCAL_OWNER = "local";
 const LOCAL_USER_SCOPE = `u:${LOCAL_OWNER}`;
@@ -64,8 +82,6 @@ const newId = (prefix: string): string =>
     `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
 
 const memoryKey = (memoryId: string): string => `${MEMORY_PREFIX}${memoryId}`;
-const traitKey = (traitId: string): string => `${TRAIT_PREFIX}${traitId}`;
-const evidenceKey = (traitId: string): string => `${EVIDENCE_PREFIX}${traitId}`;
 
 const userScope = (): string => LOCAL_USER_SCOPE;
 const spaceScope = (spaceId: string): string => `${LOCAL_USER_SCOPE}:s:${spaceId}`;
@@ -196,6 +212,49 @@ export class LocalAgentMemory {
         return out;
     }
 
+    private async readSuppressed(): Promise<string[]> {
+        const entry = await this.storage.get<string[]>(PROFILE_NAMESPACE, SUPPRESSED_KEY);
+        return Array.isArray(entry?.value) ? entry.value : [];
+    }
+
+    private async suppressProfileValue(dimension: string, value: string): Promise<void> {
+        const normalized = normalizeProfileValue(value);
+        if (!normalized) return;
+        const keys = await this.readSuppressed();
+        const key = suppressionKey(dimension, normalized);
+        if (keys.includes(key)) return;
+        await this.storage.set(PROFILE_NAMESPACE, SUPPRESSED_KEY, [...keys, key]);
+    }
+
+    private async unsuppressProfileValue(dimension: string, value: string): Promise<void> {
+        const normalized = normalizeProfileValue(value);
+        if (!normalized) return;
+        const keys = await this.readSuppressed();
+        const key = suppressionKey(dimension, normalized);
+        if (!keys.includes(key)) return;
+        const next = keys.filter((entry) => entry !== key);
+        if (next.length) await this.storage.set(PROFILE_NAMESPACE, SUPPRESSED_KEY, next);
+        else await this.storage.delete(PROFILE_NAMESPACE, SUPPRESSED_KEY);
+    }
+
+    private async readEvidenceList(traitId: string): Promise<AgentProfileEvidence[]> {
+        const entry = await this.storage.get<AgentProfileEvidence[]>(PROFILE_NAMESPACE, evidenceKey(traitId));
+        return Array.isArray(entry?.value) ? entry.value : [];
+    }
+
+    private evidenceWithDraft(
+        existing: AgentProfileEvidence[],
+        excerpt: string,
+        sessionId: string,
+        observedAt: number,
+    ): { list: AgentProfileEvidence[]; added: boolean } {
+        if (existing.some((item) => item.sessionId === sessionId && (item.excerpt ?? "") === excerpt)) {
+            return { list: existing, added: false };
+        }
+        const next = [...existing, { excerpt, sessionId, observedAt }].slice(-LOCAL_PROFILE_MAX_EVIDENCE);
+        return { list: next, added: true };
+    }
+
     // ---- memory -------------------------------------------------------------
 
     async listMemoryPage(params: ListMemoryParams = {}): Promise<MemoryListPage> {
@@ -289,7 +348,7 @@ export class LocalAgentMemory {
     async getProfile(): Promise<AgentProfile> {
         return this.serialize("profile", async () => {
             const consent = await this.readConsent();
-            const traits = await this.listAllTraits();
+            const traits = (await this.listAllTraits()).filter((trait) => trait.status === "active");
             const dimensions = [...DEFAULT_PROFILE_DIMENSIONS];
             for (const trait of traits) {
                 if (trait.dimension && !dimensions.includes(trait.dimension)) dimensions.push(trait.dimension);
@@ -326,16 +385,136 @@ export class LocalAgentMemory {
             for (const entry of page.entries) await this.storage.delete(PROFILE_NAMESPACE, entry.key);
             cursor = page.cursor;
         } while (cursor);
+        await this.storage.delete(PROFILE_NAMESPACE, SUPPRESSED_KEY);
+        cursor = null;
+        do {
+            const page: { entries: Array<{ key: string }>; cursor: string | null } = await this.storage.list({
+                namespace: PROFILE_NAMESPACE,
+                prefix: WATERMARK_PREFIX,
+                limit: 500,
+                cursor,
+            });
+            for (const entry of page.entries) await this.storage.delete(PROFILE_NAMESPACE, entry.key);
+            cursor = page.cursor;
+        } while (cursor);
     }
 
     async resetProfile(): Promise<void> {
         await this.serialize("profile", () => this.purgeProfileData());
     }
 
+    async getProfileExtractionCount(sessionId: string): Promise<number> {
+        return this.serialize("profile", async () => {
+            const entry = await this.storage.get<number>(PROFILE_NAMESPACE, watermarkKey(sessionId));
+            return typeof entry?.value === "number" && Number.isFinite(entry.value) ? entry.value : 0;
+        });
+    }
+
+    async setProfileExtractionCount(sessionId: string, count: number): Promise<void> {
+        await this.serialize("profile", async () => {
+            await this.storage.set(
+                PROFILE_NAMESPACE,
+                watermarkKey(sessionId),
+                Math.max(0, Math.floor(Number.isFinite(count) ? count : 0)),
+            );
+        });
+    }
+
+    /**
+     * Merge validated drafts from the local extractor. Consent is re-checked
+     * here, user-locked traits are never overwritten, deleted values are
+     * tombstoned, and the trait cap/evidence log stay inside this serialized
+     * store.
+     */
+    async mergeExtractedProfileTraits(
+        sessionId: string,
+        drafts: LocalProfileTraitDraft[],
+        observedAt: number = this.now(),
+    ): Promise<AgentProfileTrait[]> {
+        return this.serialize("profile", async () => {
+            if (!(await this.readConsent())) return [];
+            const suppressed = await this.readSuppressed();
+            const all = await this.listAllTraits();
+            const byKey = new Map<string, AgentProfileTrait>();
+            for (const trait of all) {
+                const key = suppressionKey(trait.dimension, trait.value);
+                byKey.set(key, trait);
+            }
+            let activeCount = all.filter((trait) => trait.status === "active").length;
+            const seen = new Set<string>();
+            const saved: AgentProfileTrait[] = [];
+
+            for (const draft of drafts) {
+                if (!draft) continue;
+                const dimension = (draft.dimension ?? "").trim().toLowerCase();
+                const value = normalizeProfileValue(draft.value);
+                const evidence = (draft.evidence ?? "").trim();
+                if (!dimension || !value || !evidence) continue;
+                if (!isStorableProfileDraft(dimension, value, evidence)) continue;
+                const key = suppressionKey(dimension, value);
+                if (suppressed.includes(key)) continue;
+                const batchKey = `${key}\u0001${evidence}`;
+                if (seen.has(batchKey)) continue;
+                seen.add(batchKey);
+
+                const existing = byKey.get(key);
+                if (existing && existing.status === "suppressed") continue;
+                if (!existing && activeCount >= LOCAL_PROFILE_MAX_TRAITS) break;
+
+                const evidenceResult = existing
+                    ? this.evidenceWithDraft(await this.readEvidenceList(existing.traitId), evidence, sessionId, observedAt)
+                    : { list: [{ excerpt: evidence, sessionId, observedAt }], added: true };
+                const nextEvidenceCount = (existing?.evidenceCount ?? 0) + (evidenceResult.added ? 1 : 0);
+                const confidence = existing
+                    ? (existing.locked || existing.source === "user"
+                          ? existing.confidence
+                          : nextProfileConfidence(existing.confidence, existing.lastSeen, observedAt))
+                    : clampProfileConfidence(draft.confidence);
+
+                const next: AgentProfileTrait = existing
+                    ? {
+                          ...existing,
+                          dimension,
+                          dimensionLabel: profileDimensionLabel(dimension) ?? existing.dimensionLabel,
+                          value,
+                          confidence,
+                          source: existing.locked || existing.source === "user" ? "user" : "inferred",
+                          status: "active",
+                          locked: existing.locked || existing.source === "user",
+                          evidenceCount: nextEvidenceCount,
+                          lastSeen: observedAt,
+                          updateTime: observedAt,
+                      }
+                    : {
+                          traitId: newId("trait"),
+                          dimension,
+                          dimensionLabel: profileDimensionLabel(dimension),
+                          value,
+                          confidence,
+                          source: "inferred",
+                          status: "active",
+                          locked: false,
+                          evidenceCount: nextEvidenceCount,
+                          firstSeen: observedAt,
+                          lastSeen: observedAt,
+                          updateTime: observedAt,
+                      };
+                await this.storage.set(PROFILE_NAMESPACE, traitKey(next.traitId), next);
+                if (evidenceResult.added) {
+                    await this.storage.set(PROFILE_NAMESPACE, evidenceKey(next.traitId), evidenceResult.list);
+                }
+                if (!existing) activeCount += 1;
+                byKey.set(key, next);
+                saved.push(next);
+            }
+            return saved;
+        });
+    }
+
     async addProfileTrait(dimension: string, value: string): Promise<AgentProfileTrait> {
         return this.serialize("profile", async () => {
             const dimensionKey = (dimension ?? "").trim();
-            const traitValue = (value ?? "").trim();
+            const traitValue = normalizeProfileValue(value);
             if (!dimensionKey) throw new Error("画像维度不能为空");
             if (!traitValue) throw new Error("画像内容不能为空");
             if (!(await this.readConsent())) throw new Error("请先开启用户画像");
@@ -355,6 +534,7 @@ export class LocalAgentMemory {
                     updateTime: now,
                 };
                 await this.storage.set(PROFILE_NAMESPACE, traitKey(next.traitId), next);
+                await this.unsuppressProfileValue(dimensionKey, traitValue);
                 return next;
             }
             const trait: AgentProfileTrait = {
@@ -372,6 +552,7 @@ export class LocalAgentMemory {
                 updateTime: now,
             };
             await this.storage.set(PROFILE_NAMESPACE, traitKey(trait.traitId), trait);
+            await this.unsuppressProfileValue(dimensionKey, traitValue);
             return trait;
         });
     }
@@ -381,7 +562,7 @@ export class LocalAgentMemory {
             const entry = await this.storage.get<AgentProfileTrait>(PROFILE_NAMESPACE, traitKey(traitId));
             if (!entry) throw new Error("画像特征不存在");
             const dimensionKey = (dimension ?? "").trim();
-            const traitValue = (value ?? "").trim();
+            const traitValue = normalizeProfileValue(value);
             if (!dimensionKey) throw new Error("画像维度不能为空");
             if (!traitValue) throw new Error("画像内容不能为空");
             const next: AgentProfileTrait = {
@@ -389,15 +570,21 @@ export class LocalAgentMemory {
                 dimension: dimensionKey,
                 dimensionLabel: PROFILE_DIMENSION_LABELS[dimensionKey],
                 value: traitValue,
+                confidence: 100,
+                source: "user",
+                locked: true,
                 updateTime: this.now(),
             };
             await this.storage.set(PROFILE_NAMESPACE, traitKey(traitId), next);
+            await this.unsuppressProfileValue(dimensionKey, traitValue);
             return next;
         });
     }
 
     async deleteProfileTrait(traitId: string): Promise<void> {
         await this.serialize("profile", async () => {
+            const entry = await this.storage.get<AgentProfileTrait>(PROFILE_NAMESPACE, traitKey(traitId));
+            if (entry?.value) await this.suppressProfileValue(entry.value.dimension, entry.value.value);
             await this.storage.delete(PROFILE_NAMESPACE, traitKey(traitId));
             await this.storage.delete(PROFILE_NAMESPACE, evidenceKey(traitId));
         });

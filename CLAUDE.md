@@ -168,7 +168,11 @@ pnpm clean:packages         # Clean all dist directories
 - **AI 记忆 / 画像**：`LocalAgentMemory`（`ai/host/local-agent-memory.ts`）把长期记忆存
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生
-  `remember/recall_memory/forget_memory` 都走本地。画像目前只有用户手写 trait，没有本地抽取。
+  `remember/recall_memory/forget_memory` 都走本地。画像支持本地自动抽取：
+  root chat run completed 后由 `HostedAgentClient` 触发 `LocalProfileExtractor`，使用同一个本地
+  LLM；只有开启 consent、至少 2 条可见消息且新增消息达到阈值才运行。抽取结果经过维度白名单 /
+  敏感词硬闸、证据校验与置信度合并；用户锁定 trait 不被覆盖，用户删除的 trait 留墓碑，
+  重置/退出画像会清理抽取水位与墓碑。
 - **可选云模块**：成员/邀请/分享协作已从 `SpacePageService` 拆出为 `SpaceCloudService`，
   宿主注册为 `spaceCloudService`（复用 remote transport），UI 用 `useCloudSpaceService()`。
   未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member / AgentAutomation，

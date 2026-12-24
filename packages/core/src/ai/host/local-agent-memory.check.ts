@@ -6,6 +6,8 @@
 import { LocalAgentMemory } from "./local-agent-memory";
 import { LocalAgentSessions } from "./local-agent-sessions";
 import { LocalAgentState } from "./local-agent-state";
+import { LocalProfileExtractor, parseProfileDrafts } from "./local-profile-extractor";
+import type { AgentLlmClient } from "@kn/common";
 import type { StorageService } from "@kn/common";
 
 let pass = 0;
@@ -157,6 +159,155 @@ async function main(): Promise<void> {
     await memory.setProfileConsent(false);
     const noProfile = await memory.buildInjection({ spaceId: "s1", pageId: "p1" });
     check("consent off removes profile lines", noProfile.profileLines.length === 0);
+
+    console.log("\nExtracted profile");
+    const parsed = parseProfileDrafts(
+        "```json\n" +
+        JSON.stringify({
+            traits: [
+                { dimension: "occupation", value: "前端工程师", confidence: 80, evidence: "我是一名前端工程师" },
+                { dimension: "gender", value: "女", confidence: 90, evidence: "性别女" },
+                { dimension: "expertise", value: "TypeScript", confidence: 60, evidence: "" },
+                { dimension: "tech_stack", value: "React", confidence: "75", evidence: "平时使用 React" },
+                { dimension: "industry", value: "互联网", confidence: 50, evidence: "我在互联网行业" },
+                { dimension: "content_topic", value: "女性成长", confidence: 50, evidence: "关注女性成长主题" },
+            ],
+        }) + "\n```",
+    );
+    check(
+        "the extractor keeps only allowlisted, evidenced, low-sensitivity drafts",
+        parsed.length === 3 &&
+            parsed.some((d) => d.dimension === "occupation" && d.confidence === 80) &&
+            parsed.some((d) => d.dimension === "tech_stack" && d.confidence === 75) &&
+            parsed.some((d) => d.dimension === "industry"),
+        parsed,
+    );
+    check(
+        "sensitive values and unknown dimensions are dropped",
+        !parsed.some((d) => d.dimension === "gender" || d.dimension === "content_topic") &&
+            !parsed.some((d) => d.value.includes("女性")),
+        parsed,
+    );
+
+    let extractionCalls = 0;
+    const extractionLlm = {
+        async *stream() {
+            extractionCalls += 1;
+            yield {
+                type: "text.delta" as const,
+                content: JSON.stringify({
+                    traits: [
+                        { dimension: "occupation", value: "软件工程师", confidence: 70, evidence: "我做软件开发" },
+                        { dimension: "tech_stack", value: "TypeScript", confidence: 80, evidence: "平时用 TypeScript" },
+                    ],
+                }),
+            };
+        },
+    } as unknown as AgentLlmClient;
+
+    const extractionStorage = new MemoryStorage();
+    const extractionMemory = new LocalAgentMemory(extractionStorage as unknown as StorageService, { now });
+    const extractor = new LocalProfileExtractor(extractionMemory, extractionLlm, { minNewMessages: 1 });
+    const extractionMessages = [
+        { role: "user" as const, content: "我是一名软件工程师，平时写 TypeScript" },
+        { role: "assistant" as const, content: "好的，需要我帮你做什么？" },
+    ];
+    const noConsent = await extractor.maybeExtract("profile-session", extractionMessages);
+    check(
+        "extraction requires profile consent and does not call the model",
+        !noConsent.ok && noConsent.skipped === "consent" && extractionCalls === 0,
+        noConsent,
+    );
+    await extractionMemory.setProfileConsent(true);
+    const extracted = await extractor.maybeExtract("profile-session", extractionMessages);
+    const extractedProfile = await extractionMemory.getProfile();
+    check(
+        "a complete turn yields inferred traits with evidence",
+        extracted.ok &&
+            extracted.drafts === 2 &&
+            extractedProfile.traits.length === 2 &&
+            extractedProfile.traits.every((trait) => trait.source === "inferred" && !trait.locked && trait.evidenceCount === 1),
+        { extracted, traits: extractedProfile.traits },
+    );
+    const firstInferred = extractedProfile.traits.find((trait) => trait.dimension === "occupation");
+    check(
+        "extracted traits keep their supporting excerpt",
+        Boolean(firstInferred) &&
+            (await extractionMemory.listProfileEvidence(firstInferred!.traitId)).length === 1,
+    );
+    const skipped = await extractor.maybeExtract("profile-session", extractionMessages);
+    check(
+        "the same turns are not extracted twice",
+        !skipped.ok && skipped.skipped === "not-enough-new" && extractionCalls === 1,
+        { skipped, extractionCalls },
+    );
+
+    const lockedMemory = new LocalAgentMemory(new MemoryStorage() as unknown as StorageService, { now });
+    await lockedMemory.setProfileConsent(true);
+    await lockedMemory.addProfileTrait("occupation", "后端工程师");
+    let lockedCalls = 0;
+    const lockedLlm = {
+        async *stream() {
+            lockedCalls += 1;
+            yield {
+                type: "text.delta" as const,
+                content: JSON.stringify({
+                    traits: [
+                        { dimension: "occupation", value: "后端工程师", confidence: 40, evidence: "做后端开发" },
+                    ],
+                }),
+            };
+        },
+    } as unknown as AgentLlmClient;
+    const lockedExtractor = new LocalProfileExtractor(lockedMemory, lockedLlm, { minNewMessages: 1 });
+    const lockedResult = await lockedExtractor.maybeExtract("locked-session", extractionMessages);
+    const lockedProfile = await lockedMemory.getProfile();
+    check(
+        "a user-owned trait is never overwritten by extraction",
+        lockedResult.ok &&
+            lockedCalls === 1 &&
+            lockedProfile.traits.length === 1 &&
+            lockedProfile.traits[0].source === "user" &&
+            lockedProfile.traits[0].locked &&
+            lockedProfile.traits[0].confidence === 100,
+        { lockedResult, traits: lockedProfile.traits },
+    );
+
+    await extractionMemory.deleteProfileTrait(firstInferred!.traitId);
+    let suppressedCalls = 0;
+    const suppressedLlm = {
+        async *stream() {
+            suppressedCalls += 1;
+            yield {
+                type: "text.delta" as const,
+                content: JSON.stringify({
+                    traits: [
+                        { dimension: "occupation", value: "软件工程师", confidence: 70, evidence: "我做软件开发" },
+                    ],
+                }),
+            };
+        },
+    } as unknown as AgentLlmClient;
+    const suppressedExtractor = new LocalProfileExtractor(extractionMemory, suppressedLlm, { minNewMessages: 1 });
+    await suppressedExtractor.maybeExtract("suppressed-session", extractionMessages);
+    const afterSuppressed = await extractionMemory.getProfile();
+    check(
+        "a deleted trait is tombstoned and not re-extracted",
+        suppressedCalls === 1 &&
+            !afterSuppressed.traits.some(
+                (trait) => trait.dimension === "occupation" && trait.value === "软件工程师",
+            ),
+        afterSuppressed.traits,
+    );
+    await extractionMemory.addProfileTrait("occupation", "软件工程师");
+    const reAdded = await extractionMemory.getProfile();
+    check(
+        "a user can deliberately re-add a tombstoned value",
+        reAdded.traits.some(
+            (trait) => trait.dimension === "occupation" && trait.value === "软件工程师" && trait.locked,
+        ),
+        reAdded.traits,
+    );
 
     console.log("\nRun integration");
     await memory.setProfileConsent(true);

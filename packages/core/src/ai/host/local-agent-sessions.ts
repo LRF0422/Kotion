@@ -635,6 +635,25 @@ export class LocalAgentSessions {
         return this.readSession(sessionId);
     }
 
+    /**
+     * Visible user/assistant turns from the canonical model log. Profile
+     * extraction must read the same text the next run would see, not the UI
+     * projection; injected context and engine-authored turns are excluded.
+     */
+    async getProfileMessages(sessionId: string): Promise<AgentChatMessage[]> {
+        const model = await this.readModel(sessionId);
+        if (!model) return [];
+        const out: AgentChatMessage[] = [];
+        for (const message of model.messages) {
+            if (message.role !== "user" && message.role !== "assistant") continue;
+            if (isEngineAuthored(message)) continue;
+            const content = contentText(message).trim();
+            if (!content) continue;
+            out.push({ role: message.role, content });
+        }
+        return out;
+    }
+
     async saveChatSession(sessionId: string, input: SaveAgentChatSessionInput): Promise<void> {
         await this.serialize(`session/${sessionId}`, async () => {
             const now = this.now();
