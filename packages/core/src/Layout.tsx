@@ -362,57 +362,15 @@ export function Layout({ onPluginsReady }: LayoutProps) {
                 return
             }
 
-            console.log('Token check:', token ? 'present' : 'missing')
-            if (token) {
-                console.log('Loading plugins in Layout, refreshFlag:', refreshFlag)
-                const installedPlugins = (await useApi(APIS.GET_INSTALLED_PLUGINS)).data
-                const { plugins: runtimePlugins, invalidPlugins, discoveryFailed } = normalizeInstalledPlugins(installedPlugins)
-                // A 200 that is not a list means the installed set is unknown — the
-                // same class of failure as the request rejecting, and the one case a
-                // plugin-level failure must never be confused with. Do not init the
-                // registry against a set we could not read; require a retry.
-                if (resolvePluginBootOutcome({ installedListUnavailable: discoveryFailed }) === 'fatal') {
-                    throw new Error('The installed plugin list could not be read')
-                }
-                const { failedPlugins, failures, incompatiblePlugins } = await pluginManager.init(runtimePlugins)
-                if (incompatiblePlugins.length > 0) {
-                    logger.warn('Some installed plugins were skipped because their API versions are incompatible:', incompatiblePlugins)
-                }
-                // Degrade, never block. A single bad artifact must not cost the
-                // user the workspace (and with it the plugin manager needed to
-                // remove that artifact): boot with the plugins that loaded, report
-                // the others through a toast + the log, keep going.
-                const allFailedPlugins = [...invalidPlugins, ...failedPlugins]
-                const bootOutcome = resolvePluginBootOutcome({ failedPlugins: allFailedPlugins.length })
-                if (bootOutcome === 'degraded') {
-                    reportPluginBootFailures(allFailedPlugins, failures)
-                }
-
-                setPluginsLoaded(true)
-                onPluginsReady(true)
-                event.emit(PLUGIN_INIT_SUCCESS)
-            } else {
-                console.log('No token found, redirecting to login')
-                await pluginManager.init([])
-                const backTo = window.location.pathname + window.location.search
-                window.location.href = backTo && backTo !== '/'
-                    ? '/login?redirect=' + encodeURIComponent(backTo)
-                    : '/login'
-            }
+            // Local-first: the app boots with its bundled plugins. No account is
+            // required and no server "installed list" is consulted; locally
+            // installed plugin builds are kept by the plugin manager itself.
+            await pluginManager.init([])
+            setPluginsLoaded(true)
+            onPluginsReady(true)
+            event.emit(PLUGIN_INIT_SUCCESS)
         } catch (error) {
             logger.error('Failed to load plugins:', error)
-
-            if (getAccessToken() && !window.location.pathname.startsWith('/share/')) {
-                // Only a failure to *discover* the installed set is fatal — the
-                // request failed, its body was not a list, or the registry itself
-                // threw. Without that list the shell cannot know which editor
-                // extensions a document may contain, and mounting an incomplete
-                // schema would edit those documents destructively. Require an
-                // explicit retry. (Individual plugin failures never reach here:
-                // they are reported and skipped inside `init()`.)
-                setPluginLoadError(error)
-                return
-            }
 
             await pluginManager.init([])
             setPluginsLoaded(true)

@@ -230,6 +230,15 @@ export interface PageDocumentOperations
 
 /** Namespaced façade used by consumers: service.pages.createPage(...), etc. */
 export interface SpacePageService {
+    /**
+     * True for a service backed by the on-device database (desktop local-first).
+     *
+     * Consumers use it to skip cloud-only machinery: the editor renders and
+     * saves without waiting for a collaboration room, and it writes whole
+     * documents (reconcile) because this medium has no server-side op reducer.
+     * Absent/false means the HTTP/cloud implementation.
+     */
+    readonly localFirst?: boolean;
     readonly spaces: SpaceOperations;
     readonly pages: PageOperations;
     readonly templates: TemplateOperations;

@@ -206,6 +206,10 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
     const editor = useRef<Editor>(null)
     const navigator = useNavigator()
     const service = useSpacePageService()
+    // Local-first pages live only in the local database: there is no collaboration
+    // room to join and no server-side op reducer. The editor renders immediately
+    // and saves whole documents (reconcile), which is all this medium supports.
+    const localFirst = service.localFirst === true
     // Invitation guests inject a token-bound capability because the page is in a
     // different identity context than the caller.
     const documentOps = props.documentOps ?? service.documents
@@ -279,7 +283,7 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
     const [provider, setProvider] = useState<TiptapCollabProvider | undefined>(undefined);
 
     React.useEffect(() => {
-        if (!deferredPageId) {
+        if (!deferredPageId || localFirst) {
             setProvider(undefined);
             return;
         }
@@ -337,7 +341,7 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
             collabProvider.disconnect();
             collabProvider.destroy();
         };
-    }, [deferredPageId, getCollabToken]);
+    }, [deferredPageId, getCollabToken, localFirst]);
 
     useEffect(() => {
         // Both flags describe *this* room's sync. A provider is recreated when
@@ -347,11 +351,17 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
         // write. Reset on `provider` as well as `pageId`. Seed from the
         // provider's own flag: `onSynced` can fire before this effect runs, and
         // clearing that would leave the writer off for a room that is synced.
+        if (localFirst) {
+            // No room to wait for: the local document is the authority.
+            setSyncStatus(true)
+            setSyncTimedOut(false)
+            return
+        }
         setSyncStatus(provider?.synced === true)
         setSyncTimedOut(false)
         const t = setTimeout(() => setSyncTimedOut(true), 8000)
         return () => clearTimeout(t)
-    }, [pageId, provider])
+    }, [pageId, provider, localFirst])
 
     useEffect(() => {
         let cancelled = false
@@ -676,7 +686,7 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
         enabled: !props.readOnly && !!page && !!pageId && editorContentReady && !!seed?.trusted,
         // An editor mounted after the sync timeout is holding a placeholder, not
         // the page; persist nothing until the room has answered at least once.
-        collaborationSynced: syncStatus,
+        collaborationSynced: localFirst || syncStatus,
         clientId,
         // An invited guest may host the page itself when nobody holds the lease
         // (the inviter may not have opened it yet); the server preempts the
@@ -690,7 +700,7 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
         },
         // Sync never completed, so this client cannot claim its document matches
         // the server's; only a whole-document reconcile is safe from here.
-        reconcileOnly: syncTimedOut && !syncStatus,
+        reconcileOnly: localFirst || (syncTimedOut && !syncStatus),
         documents: documentOps,
         // Title/icon/cover/tags live on the document's `title` node. Describing
         // them on every write is what lets a store that has no server-side
@@ -1234,10 +1244,10 @@ const PageEditorSession: React.FC<PageEditorProps> = (props) => {
         </header>
         <main className="w-full flex-1 min-h-0">
             {
-                page && seed && (syncStatus || syncTimedOut) && <CollaborationEditor
+                page && seed && (localFirst || syncStatus || syncTimedOut) && <CollaborationEditor
                     pageInfo={page}
                     ref={editor}
-                    synced={syncStatus}
+                    synced={localFirst || syncStatus}
                     provider={provider}
                     pageDocuments={documentOps}
                     className="h-full"

@@ -227,6 +227,7 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
     const t = useWindowI18n();
     const navigator = useNavigator();
     const service = useSpacePageService();
+    const localFirst = service.localFirst === true;
     const { userInfo } = useSelector((state: GlobalState) => state);
 
     // The agent's single page model for this window's page: identity, access,
@@ -528,7 +529,7 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
 
     // ---- Collaboration provider (same room as the main editor for this page) ----
     useEffect(() => {
-        if (!page || !documentPage) {
+        if (localFirst || !page || !documentPage) {
             setProvider(undefined);
             return;
         }
@@ -564,9 +565,15 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
             collabProvider.disconnect();
             collabProvider.destroy();
         };
-    }, [pageId, page?.id, page?.pageType, documentPage, getCollabToken]);
+    }, [pageId, page?.id, page?.pageType, documentPage, getCollabToken, localFirst]);
 
     useEffect(() => {
+        if (localFirst) {
+            // Local-first: no collaboration room, so the document is writable now.
+            setSynced(true);
+            setSyncTimedOut(false);
+            return;
+        }
         if (page && !documentPage) return;
         // Reset on `provider` as well as `pageId`: the provider is recreated when
         // the guest capability (and its room auth envelope) appears, and the old
@@ -576,7 +583,7 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
         setSyncTimedOut(false);
         const timer = setTimeout(() => setSyncTimedOut(true), 8000);
         return () => clearTimeout(timer);
-    }, [pageId, page?.pageType, documentPage, provider]);
+    }, [pageId, page?.pageType, documentPage, provider, localFirst]);
 
     // ---- Legacy fallback pre-processing ----
     // PageRecord carries the old page-row content only as a migration fallback;
@@ -643,13 +650,13 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
             && !trashed,
         // Never persist the placeholder an unsynced room leaves behind: the first
         // write of a session is a whole-document reconcile.
-        collaborationSynced: synced,
+        collaborationSynced: localFirst || synced,
         clientId,
         // An invited collaborator follows the guest lease rules (take the page
         // when nobody holds it, never latch "session ended").
         guest: isGuest,
         presence: { connected: connectionStatus === 'connected', hostPresent, hostSeen },
-        reconcileOnly: syncTimedOut && !synced,
+        reconcileOnly: localFirst || (syncTimedOut && !synced),
         documents,
         onSaved: ({ titleChanged }) => {
             if (titleChanged) void refreshPageMetadata();
@@ -982,7 +989,7 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
                             {t('openFullPage')}
                         </Button>
                     </div>
-                ) : page && seed && (synced || syncTimedOut) ? (
+                ) : page && seed && (localFirst || synced || syncTimedOut) ? (
                     <CollaborationEditor
                         pageInfo={{
                             id: page.id,
@@ -995,7 +1002,7 @@ const PageEditWindowImpl: React.FC<PageEditWindowProps> = ({ pageId, onClose, em
                             updateTime: page.updateTime == null ? undefined : String(page.updateTime),
                         }}
                         ref={(ed: Editor | null) => setEditorInstance(ed)}
-                        synced={synced}
+                        synced={localFirst || synced}
                         provider={provider}
                         pageDocuments={documents}
                         className="h-full"

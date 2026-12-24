@@ -32,7 +32,6 @@ MODULES=(
   "plugin-drawio-v2:@kn/plugin-drawio-v2"
   "plugin-file-manager:@kn/file-manager"
   "plugin-mindmap-canvas:@kn/plugin-mindmap-canvas"
-  "app (vite):vite"
   "desktop:@kn/desktop"
   "landing-page:@kn/landing-page-vite"
   "room-server:@kn/room-server"

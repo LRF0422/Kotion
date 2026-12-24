@@ -52,8 +52,7 @@ import * as pluginApi from "@kn/plugin-api";
 import { createDesktopBridge } from "./desktop/bridge";
 import { OrganizationInvitationAccept } from "./components/settings/OrganizationInvitationAccept";
 import { createSpacePageService } from "./domain/space-page";
-import { createLocalFirstRuntime, type LocalFirstRuntime } from "./domain/space-page/local-first";
-import { LocalFirstSyncPolicyBridge } from "./components/LocalFirstSyncPolicyBridge";
+import { createLocalFirstSpacePageService } from "./domain/space-page/local-first";
 import { uploadTaskService } from "./services/upload/upload-task-service";
 import { fileService } from "./services/file/file-service";
 import { createPluginMarketplaceService } from "./services/plugin-marketplace";
@@ -344,29 +343,25 @@ export const App: React.FC<AppProps> = (props) => {
     const [router, setRouter] = useSafeState<any>()
     const { usePath } = useUploadFile()
     /**
-     * Local-first runtime, desktop only.
+     * Local-first SpacePageService, desktop only.
      *
-     * When the host exposes the `spacepage.*` capabilities (SQLite in the main
-     * process), the app registers a service that reads from the local database
-     * and queues writes for the cloud, plus the sync engine that replays them.
-     * On the web — or when the database could not be opened — the runtime is
-     * `undefined` and the cloud-only HTTP service is used unchanged.
+     * The SQLite repository is the only authority: no account, no network, no
+     * sync queue. When the host has no local store (web or a database that
+     * could not be opened) the cloud service is used instead, preserving the
+     * previous behaviour for builds that still have one.
      */
-    const [localFirstRuntime] = useState<LocalFirstRuntime | undefined>(() => {
+    const [spacePageService] = useState(() => {
         const bridge = createDesktopBridge()
-        if (!bridge?.spacePage) return undefined
-        return createLocalFirstRuntime({
+        if (!bridge?.spacePage) return createSpacePageService()
+        return createLocalFirstSpacePageService({
             local: bridge.spacePage,
             remote: createSpacePageService(),
+            // Local-first data is never pushed to the cloud. Collaboration is a
+            // separate, opt-in cloud module; it does not ride on this store.
+            isSyncEnabled: () => false,
+            localOnly: true,
         })
     })
-    useEffect(() => {
-        if (!localFirstRuntime) return
-        // The engine waits for an access token on its own, so starting before
-        // login is a cheap no-op rather than an error.
-        localFirstRuntime.start()
-        return () => localFirstRuntime.stop()
-    }, [localFirstRuntime])
     const pluginManager = useMemo(() => {
         // Desktop capabilities are registered as a core service on Electron and
         // stay absent on the web, so plugins use useOptionalService("desktop").
@@ -379,9 +374,6 @@ export const App: React.FC<AppProps> = (props) => {
             logger.warn(`runtimeMenus: dropped "${key}" from ${owner} (${reason})`)
         })
         const pinnedPages = common.createPinnedPagesService({ storage, menus: runtimeMenus })
-        // Local-first on desktop, cloud-only elsewhere. Both expose the same
-        // `spacePageService` port, so no plugin has to check which one it got.
-        const spacePageService = localFirstRuntime?.service ?? createSpacePageService()
         const manager = new common.PluginManager({
             // Plugin artifacts are served from the public (no-auth) plugin endpoint
             // so script tags need no Authorization query param and SRI/CORS work.
@@ -395,8 +387,6 @@ export const App: React.FC<AppProps> = (props) => {
                 // this, so the file-manager plugin is not required for them to work.
                 fileService,
                 ...(desktop ? { desktop } : {}),
-                // 本地数据与云同步的状态/开关（设置面板用），桌面端才有本地库。
-                ...(localFirstRuntime ? { localFirst: localFirstRuntime } : {}),
             },
         }, plugins)
         // The plugin studio (and any future tooling plugin) hot-installs local
@@ -460,26 +450,9 @@ export const App: React.FC<AppProps> = (props) => {
             logger.warn('storage: legacy localStorage import failed', error)
         })
         return manager
-    }, [localFirstRuntime])
+    }, [spacePageService])
     const [pluginsReady, setPluginsReady] = useState(false)
     const [refreshFlag, setRefreshFlag] = useState(0)
-
-    useEffect(() => {
-        // A context change means a different session (logout, another account,
-        // another organization). The local database is per installation, so its
-        // cached spaces/pages and any queued edits belong to the previous
-        // session and are dropped before anything is read or pushed again.
-        // The sync engine waits for a token on its own, so ask it to look again
-        // immediately instead of waiting for the next interval tick.
-        localFirstRuntime?.sync.requestFlush()
-        return subscribeToContextChanges(() => {
-            void localFirstRuntime
-                ?.resetForSession()
-                .then(() => localFirstRuntime?.sync.requestFlush())
-                .catch(() => undefined)
-            if (window.location.pathname !== '/login') window.location.assign('/')
-        })
-    }, [localFirstRuntime])
 
     useEffect(() => {
         const unbind = common.bindServiceRegistry(pluginManager.serviceRegistry)
@@ -599,7 +572,7 @@ export const App: React.FC<AppProps> = (props) => {
                         path='/'
                         element={
                             <>
-                                <EntitlementsProvider><LocalFirstSyncPolicyBridge /><Layout onPluginsReady={setPluginsReady} /></EntitlementsProvider>
+                                <EntitlementsProvider><Layout onPluginsReady={setPluginsReady} /></EntitlementsProvider>
                                 {/* Host-owned publish UI (pluginMarketplace.openPublisher):
                                     its publish editors mount extension page footers that
                                     call useNavigator, so it must sit inside the router. */}
@@ -646,7 +619,7 @@ export const App: React.FC<AppProps> = (props) => {
             console.log('Creating minimal router (plugins not ready yet)')
             const minimalRouter = createBrowserRouter(createRoutesFromElements(
                 [
-                    <Route path='/' element={<EntitlementsProvider><LocalFirstSyncPolicyBridge /><Layout onPluginsReady={setPluginsReady} /></EntitlementsProvider>} errorElement={<ErrorPage />}>
+                    <Route path='/' element={<EntitlementsProvider><Layout onPluginsReady={setPluginsReady} /></EntitlementsProvider>} errorElement={<ErrorPage />}>
                         <Route path="*" element={<div className="flex items-center justify-center h-screen">Loading...</div>} />
                     </Route>,
                     <Route path='/login' element={<Login />} />,

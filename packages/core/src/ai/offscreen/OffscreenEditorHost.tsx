@@ -60,6 +60,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
     const { userInfo } = useSelector((state: GlobalState) => state)
     const { t } = useTranslation()
     const service = useSpacePageService()
+    const localFirst = service.localFirst === true
 
     /**
      * Reports are pinned to THIS mount. A stale mount's late error must not
@@ -228,7 +229,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
 
     // ---- Collaboration provider (same room as any visible editor of this page) ----
     useEffect(() => {
-        if (!page || !documentPage) {
+        if (localFirst || !page || !documentPage) {
             setProvider(undefined)
             return
         }
@@ -262,7 +263,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
             collabProvider.disconnect()
             collabProvider.destroy()
         }
-    }, [pageId, page?.id, page?.pageType, documentPage, getCollabToken])
+    }, [pageId, page?.id, page?.pageType, documentPage, getCollabToken, localFirst])
 
     useEffect(() => {
         if (page && !documentPage) return
@@ -272,11 +273,16 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
         // is recreated when the guest capability (and with it the room auth
         // envelope) appears, and the old room's success must not make the new,
         // unsynced one writable.
+        if (localFirst) {
+            setSynced(true)
+            setSyncTimedOut(false)
+            return
+        }
         setSynced(provider?.synced === true)
         setSyncTimedOut(false)
         const timer = setTimeout(() => setSyncTimedOut(true), 8000)
         return () => clearTimeout(timer)
-    }, [pageId, page?.pageType, documentPage, provider])
+    }, [pageId, page?.pageType, documentPage, provider, localFirst])
 
     // ---- Legacy fallback pre-processing ----
     const legacyContent = useMemo(() => {
@@ -358,13 +364,13 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
             && !trashed,
         // A room that never synced holds a placeholder, not the page; writing it
         // would reconcile the page down to nothing.
-        collaborationSynced: synced,
+        collaborationSynced: localFirst || synced,
         clientId,
         // An invited collaborator follows the guest lease rules (take the page
         // when nobody holds it, never latch "session ended").
         guest: isGuest,
         presence: { connected: connectionStatus === 'connected', hostPresent, hostSeen },
-        reconcileOnly: syncTimedOut && !synced,
+        reconcileOnly: localFirst || (syncTimedOut && !synced),
         documents,
     })
 
@@ -424,8 +430,8 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
     const reportedEditorRef = useRef<any>(null)
     const readinessErrorReportedRef = useRef(false)
     useEffect(() => {
-        if (!editorInstance || !contentReady || !seed || !(synced || syncTimedOut)) return
-        if (!canEdit || !synced) {
+        if (!editorInstance || !contentReady || !seed || !(localFirst || synced || syncTimedOut)) return
+        if (!canEdit || !(localFirst || synced)) {
             if (readinessErrorReportedRef.current) return
             readinessErrorReportedRef.current = true
             sessionApi.markError(
@@ -450,7 +456,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
                 await flushNowRef.current?.()
             },
         })
-    }, [editorInstance, contentReady, seed, synced, syncTimedOut, pageId, page?.title, canEdit, sessionApi])
+    }, [editorInstance, contentReady, seed, synced, syncTimedOut, pageId, page?.title, canEdit, sessionApi, localFirst])
 
     // Unmount safety net: the manager flushes before dropping a session, but
     // an eviction/teardown race could still leave unsaved ops behind. The
@@ -467,7 +473,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
         return { name: userInfo?.name || 'Anonymous', color: CURSOR_COLORS[hash % CURSOR_COLORS.length], id: userInfo?.id }
     }, [userInfo?.id, userInfo?.name])
 
-    if (pageTrashed || !page || !documentPage || !seed || !(synced || syncTimedOut)) return null
+    if (pageTrashed || !page || !documentPage || !seed || !(localFirst || synced || syncTimedOut)) return null
 
     return (
         <div style={{ width: 800, height: 600, overflow: 'hidden' }}>
@@ -483,7 +489,7 @@ const OffscreenSession: React.FC<{ pageId: string; generation: number }> = ({ pa
                     updateTime: page.updateTime == null ? undefined : String(page.updateTime),
                 }}
                 ref={handleEditorRef}
-                synced={synced}
+                synced={localFirst || synced}
                 provider={provider}
                 pageDocuments={documents}
                 id={pageId}

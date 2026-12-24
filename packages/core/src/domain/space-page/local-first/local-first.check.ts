@@ -1249,7 +1249,7 @@ async function localOnlyBehaviour(): Promise<void> {
         clientId: "c",
         ops: [{ op: "insert", blockId: "b" }],
     } as any);
-    checkEqual("document edits queue as well", queuedOps.metadata?.queued, true);
+    checkEqual("the local store answers ops with a reconcile request", queuedOps.results?.[0]?.status, "stale");
     checkEqual("still nothing sent", remote.calls.length, 0);
 
     local.upsertPages([pageRecord("p1", { spaceId: "s1", title: "Cached" })]);
@@ -1260,6 +1260,36 @@ async function localOnlyBehaviour(): Promise<void> {
         tree.some((node: any) => node.id === "p1"),
         tree.map((node: any) => node.id),
     );
+
+    console.log("\nLocal-only documents persist whole-document writes");
+    const docLocal = new MemoryLocalStore();
+    const docRemote = makeRemote();
+    const docService = createLocalFirstSpacePageService({
+        local: asLocal(docLocal),
+        remote: docRemote.service,
+        isOnline: online,
+        isSyncEnabled: () => false,
+        localOnly: true,
+    });
+    const freshPage: any = await docService.pages.createPage({ spaceId: "s1", title: "Fresh page" });
+    const seededDocument: any = await docService.documents.getPageDocument(freshPage.id);
+    checkEqual("a new local page seeds a document", seededDocument.rev, "1");
+    check(
+        "with a title block",
+        seededDocument.doc?.content?.[0]?.type === "title",
+        seededDocument.doc,
+    );
+    const nextDoc = { type: "doc", content: [{ type: "paragraph" }] };
+    const reconciled: any = await docService.documents.reconcilePageDocument(String(freshPage.id), {
+        baseRev: seededDocument.rev,
+        clientId: "c1",
+        doc: nextDoc,
+    } as any);
+    checkEqual("reconcile stores the document with the next local revision", reconciled.rev, "2");
+    const reread: any = await docService.documents.getPageDocument(freshPage.id);
+    checkEqual("reads return the stored document", JSON.stringify(reread.doc), JSON.stringify(nextDoc));
+    checkEqual("nothing is queued for a cloud", docLocal.countOutbox("pending"), 0);
+    checkEqual("and no cloud call was made", docRemote.calls.length, 0);
 
     console.log("\nTurning cloud sync on replays the queue");
     const toggleLocal = new MemoryLocalStore();

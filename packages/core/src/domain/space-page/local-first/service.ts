@@ -114,6 +114,13 @@ export interface LocalFirstServiceOptions {
     clientId?: string;
     onDiagnostic?: (event: LocalFirstDiagnostic) => void;
     /**
+     * The local database is the only destination: never build an outbox queue.
+     *
+     * The desktop app sets this. Without it, a media that may later enable cloud
+     * sync still records queued mutations while sync is off (the old behaviour).
+     */
+    localOnly?: boolean;
+    /**
      * Called after a mutation has been queued. `createLocalFirstRuntime` wires
      * this to the sync engine's "flush soon" hint; leaving it unset means the
      * next scheduled sync picks the change up.
@@ -254,6 +261,36 @@ const pageSummaryFrom = (record: LocalPageRecord): PageSummary =>
     stripMeta<PageSummary>(record as unknown as Record<string, unknown>);
 
 const localEdit = (now: number): LocalRecordMeta => ({ localUpdatedAt: now, dirty: true });
+
+/**
+ * A brand-new page needs a document before the editor can be trusted to save.
+ *
+ * The cloud creates one implicitly; a local-only database would otherwise have
+ * no document row, and `getPageDocument` would reject — leaving every freshly
+ * created page unopenable. The shape mirrors the editor's own default (a
+ * `title` block followed by an empty paragraph).
+ */
+const emptyPageDocument = (title: string): unknown => ({
+    type: "doc",
+    content: [
+        {
+            type: "title",
+            content: [
+                {
+                    type: "heading",
+                    content: title ? [{ type: "text", text: title }] : [],
+                },
+            ],
+        },
+        { type: "paragraph" },
+    ],
+});
+
+/** Next strictly larger local document revision (numeric strings, like history). */
+const bumpLocalRevision = (current: unknown): string => {
+    const numeric = Number(current);
+    return String(Number.isFinite(numeric) && numeric > 0 ? numeric + 1 : 1);
+};
 
 /**
  * `sync_state` key marking that a space's page tree has been pulled (or
@@ -498,6 +535,10 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         payload: Record<string, unknown>;
         coalesceKey?: string;
     }): Promise<void> => {
+        // A local-only workspace has no queue: the local database *is* the
+        // destination, so a mutation needs no replay log and must not accumulate
+        // one. The outbox remains for media that still mirror to a cloud.
+        if (options.localOnly) return;
         await local.enqueue([draft]);
         diagnose({ type: "write.queued", kind: draft.kind, entityId: draft.entityId });
         requestFlush();
@@ -969,15 +1010,20 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                 ...localEdit(now()),
             } as LocalPageRecord;
             await local.upsertPages([record]);
-            if (request.content !== undefined) {
-                await local.upsertDocument(
-                    toLocalDocumentRecord(
-                        localId,
-                        { pageId: localId, doc: request.content, rev: null },
-                        localEdit(now()),
-                    ),
-                );
-            }
+            // Always seed a document: a page with no content is opened in the
+            // editor like any other, and the local medium has no server to
+            // create the first document row for it.
+            await local.upsertDocument(
+                toLocalDocumentRecord(
+                    localId,
+                    {
+                        pageId: localId,
+                        doc: request.content ?? emptyPageDocument(request.title ?? ""),
+                        rev: "1",
+                    },
+                    localEdit(now()),
+                ),
+            );
             await enqueue({
                 kind: "page.create",
                 entity: "page",
@@ -1295,6 +1341,17 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         async getPageDocument(pageId) {
             const cached = await local.getDocument(String(pageId));
             if (cached && (cached.doc !== undefined || cached.content !== undefined)) {
+                // A local-only record must carry a usable revision, otherwise the
+                // editor (correctly) refuses to trust it and never saves.
+                if (!syncEnabled() && (cached.rev === null || cached.rev === undefined)) {
+                    const rev = "1";
+                    await local.upsertDocument({
+                        ...cached,
+                        rev,
+                        ...localEdit(now()),
+                    });
+                    return { ...fromLocalDocumentRecord(cached), rev, pageId: cached.pageId };
+                }
                 return { ...fromLocalDocumentRecord(cached), pageId: cached.pageId };
             }
             diagnose({ type: "cache.miss", entity: "document", id: String(pageId) });
@@ -1303,6 +1360,23 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             );
             if (!document) {
                 if (cached) return { ...fromLocalDocumentRecord(cached), pageId: cached.pageId };
+                if (!syncEnabled()) {
+                    // A local page created by an older build (or imported without
+                    // a body) still has to open: seed it from its page title and
+                    // treat that as the first local revision.
+                    const page = await local.getPage(String(pageId));
+                    if (page) {
+                        const doc = emptyPageDocument(page.title ?? "");
+                        await local.upsertDocument(
+                            toLocalDocumentRecord(
+                                page.id,
+                                { pageId: page.id, doc, rev: "1" },
+                                localEdit(now()),
+                            ),
+                        );
+                        return { pageId: page.id, doc, rev: "1" };
+                    }
+                }
                 throw new LocalFirstOfflineError(
                     `document ${String(pageId)} is not cached and the cloud is unreachable`,
                 );
@@ -1410,9 +1484,13 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                 throw new LocalFirstOfflineError(`checkpoint ${target} of page ${id} is not stored locally`);
             }
             const doc = record.doc ?? null;
-            // The local document becomes the restored content; the cloud is asked
-            // to adopt it (reconcile) as soon as syncing allows.
-            await local.upsertDocument(toLocalDocumentRecord(id, { pageId: id, doc }, localEdit(now())));
+            // The local document becomes the restored content. In local-only mode
+            // that is the whole story; when sync is on the reconcile is queued.
+            const existing = await local.getDocument(id);
+            const rev = bumpLocalRevision(existing?.rev);
+            await local.upsertDocument(
+                toLocalDocumentRecord(id, { pageId: id, doc, rev }, localEdit(now())),
+            );
             await enqueue({
                 kind: "document.reconcile",
                 entity: "document",
@@ -1428,7 +1506,9 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                 metadata: { restoredFromRev: target },
             });
             const result = {
-                metadata: { queued: true, localFirst: true, restoredFromRev: target },
+                rev,
+                opsApplied: 1,
+                metadata: { localFirst: true, restoredFromRev: target },
             } as ApplyPageOperationsResult;
             changes.emit("page.history.changed", { pageId: id, rev: target });
             changes.emit("page.document.changed", { pageId: id, scope: "content", result });
@@ -1479,6 +1559,25 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         },
 
         async applyPageOperations(pageId, request: ApplyPageOperationsRequest) {
+            if (!syncEnabled()) {
+                // The local medium has no server-side op reducer. Reporting the
+                // ops as stale is the contract's own "baseline is wrong" signal:
+                // the editor drops the batch and sends a whole-document reconcile,
+                // which this store persists. Nothing is queued for a cloud.
+                await applyPageMetadata(String(pageId), request.metadata);
+                const existing = await local.getDocument(String(pageId));
+                return {
+                    rev: existing?.rev ?? null,
+                    opsApplied: 0,
+                    results: (request.ops ?? []).map((op) => ({
+                        op: op.op,
+                        blockId: op.blockId,
+                        status: "stale",
+                        reason: "local-first store writes whole documents",
+                    })),
+                    metadata: { localFirst: true, needsReconcile: true },
+                } as ApplyPageOperationsResult;
+            }
             const result = await tryRemote("documents.applyPageOperations", () =>
                 remote.documents.applyPageOperations(pageId, request),
             );
@@ -1504,6 +1603,33 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         },
 
         async reconcilePageDocument(pageId, request) {
+            if (!syncEnabled()) {
+                const id = String(pageId);
+                const existing = await local.getDocument(id);
+                const existingDoc = existing?.doc ?? existing?.content ?? null;
+                const unchanged =
+                    existingDoc !== null &&
+                    JSON.stringify(existingDoc) === JSON.stringify(request.doc);
+                let rev: string | null = existing?.rev == null ? null : String(existing.rev);
+                if (!unchanged) {
+                    rev = bumpLocalRevision(rev);
+                    await local.upsertDocument(
+                        toLocalDocumentRecord(
+                            id,
+                            { pageId: id, doc: request.doc, rev },
+                            localEdit(now()),
+                        ),
+                    );
+                }
+                await applyPageMetadata(id, request.metadata);
+                const result: ApplyPageOperationsResult = {
+                    rev,
+                    opsApplied: unchanged ? 0 : 1,
+                    metadata: { localFirst: true },
+                };
+                changes.emit("page.document.changed", { pageId: id, scope: "content", result });
+                return result;
+            }
             const result = await tryRemote("documents.reconcilePageDocument", () =>
                 remote.documents.reconcilePageDocument(pageId, request),
             );
@@ -1539,6 +1665,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             // The page's identity rides along with the batch, so the local row is
             // right even when this last write never leaves the device.
             void applyPageMetadata(String(pageId), request.metadata).catch(() => undefined);
+            if (!syncEnabled()) return;
             if (isOnline()) {
                 try {
                     const result = remote.documents.flushPageOperations(pageId, request);
@@ -1580,6 +1707,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
     };
 
     const service: LocalFirstSpacePageService = {
+        localFirst: true,
         spaces: degradeNamespace("spaces", spaces),
         pages: degradeNamespace("pages", pages),
         // Cloud-only feature areas, delegated wholesale on purpose: an offline
