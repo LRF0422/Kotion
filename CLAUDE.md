@@ -145,8 +145,17 @@ pnpm clean:packages         # Clean all dist directories
 - **AI 模型直连**：`packages/core/src/ai/local-ai-config.ts` + `ai/host/local-llm-transport.ts`
   在 设置 → 账号 → AI 模型 配置 Provider（OpenAI-compatible）后直接流式调用厂商；
   API Key 走 `storage.secret*`（系统钥匙串），不可用时才明文落本地。无本地 Provider 配置时
-  仍回退旧的 LLM 代理。会话索引/转录、Memory/Goal/Team 仍走 `/knowledge-agent`，待后续本地化。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的会话/记忆/目标/团队，以及
+  仍回退旧的 LLM 代理。
+- **AI 会话**：`LocalAgentSessions`（`ai/host/local-agent-sessions.ts`）把会话元数据、
+  canonical model log、UI 投影、会话分组存 `app.agent`。`HostedAgentClient` 覆盖 session
+  方法，`createRun` 本地拼装历史（模型日志 + 当前轮 + 稳定技能/延迟工具目录 + context），
+  `finalizeRun` 把 run model log 投影回会话（`__context__*` 块对 UI 不可见）；
+  delegated child 的 `systemPrompt` 冻结为子会话首条 system 消息。run/session 大值分块存
+  `__large/`，绕开单值 2 MiB 限制。
+  - 仍走 `/knowledge-agent`：Memory / Profile / Goal / Team，以及服务端派生的长期记忆、
+    画像、会话摘要（本地 per-turn context 目前只有客户端 `contextNote`）。
+  - chat session 的 UI 索引仍有一份 localStorage 首屏缓存，SQLite 是权威。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、AI 的 Memory/Profile/Goal/Team，以及
   Anthropic Messages 协议适配，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；

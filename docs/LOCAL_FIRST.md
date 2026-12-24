@@ -5,8 +5,9 @@
 > 属于保留但未装配的可选实现。页面文档写入改为整文档 reconcile 并返回本地 rev，编辑器对
 > 本地页面不连接协作房间。**已本地化**：标签/评论/活动/模板/反向链接/空间图谱/块搜索
 > （文档保存时派生 blocks 索引）、文件（本地 files.db + blob + `knfile://` 协议）以及
-> Agent run 账本（`LocalAgentState`，`app.agent`）以及配置 Provider 后的 AI 模型直连调用。
-> **尚未本地化**：成员/邀请/分享，AI 的会话/记忆/目标/团队仍走云端，是后续阶段。
+> Agent run 账本（`LocalAgentState`，`app.agent`）、AI 会话/转录（`LocalAgentSessions`）
+> 以及配置 Provider 后的 AI 模型直连调用。
+> **尚未本地化**：成员/邀请/分享，AI 的 Memory/Profile/Goal/Team 仍走云端，是后续阶段。
 
 ## 一句话
 

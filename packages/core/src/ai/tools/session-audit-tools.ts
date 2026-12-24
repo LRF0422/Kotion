@@ -13,7 +13,7 @@
  * transcript.
  */
 import { z } from '@kn/ui'
-import { AgentClient } from '@kn/common'
+import { AgentClient, createConfiguredAgentClient } from '@kn/common'
 import type { AgentToolImplementation, ToolExecutionContext } from '@kn/common'
 import {
     buildAuditMessage,
@@ -24,7 +24,8 @@ import {
     summarizeAuditSession,
 } from './session-audit-format'
 
-const sessionClient = new AgentClient()
+let sessionClient: AgentClient | null = null
+const getSessionClient = (): AgentClient => (sessionClient ??= createConfiguredAgentClient() ?? new AgentClient())
 
 const MAX_SESSION_FETCH = 200
 const LIST_BUDGET_CHARS = 9_000
@@ -55,7 +56,7 @@ const listTool: AgentToolImplementation = {
         context?: ToolExecutionContext,
     ) => {
         try {
-            const rows = await sessionClient.listChatSessions(MAX_SESSION_FETCH)
+            const rows = await getSessionClient().listChatSessions(MAX_SESSION_FETCH)
             const currentId = typeof context?.conversationId === 'string' ? context.conversationId : undefined
             const needle = typeof params?.query === 'string' ? params.query.trim().toLocaleLowerCase() : ''
             const filtered = rows
@@ -127,7 +128,7 @@ const readTool: AgentToolImplementation = {
         const sessionId = targetSessionId(params ?? {}, context)
         if (!sessionId) return { success: false, error: 'sessionId 不能为空' }
         try {
-            const session = await sessionClient.getChatSession(sessionId, true)
+            const session = await getSessionClient().getChatSession(sessionId, true)
             if (!session) return { success: false, error: '会话不存在，或无权限读取' }
             const messages = readAuditMessages(session)
             const detail = params?.detail === 'detail' ? 'detail' : 'outline'
@@ -192,7 +193,7 @@ const searchTool: AgentToolImplementation = {
         const query = typeof params?.query === 'string' ? params.query.trim() : ''
         if (!query) return { success: false, error: 'query 不能为空' }
         try {
-            const session = await sessionClient.getChatSession(sessionId, true)
+            const session = await getSessionClient().getChatSession(sessionId, true)
             if (!session) return { success: false, error: '会话不存在，或无权限读取' }
             const messages = readAuditMessages(session)
             const limit = clampInt(params?.limit, 20, 1, 50)

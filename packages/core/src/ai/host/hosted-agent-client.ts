@@ -15,16 +15,22 @@ import {
     AgentStateError,
     defaultAgentPromptBuilder,
     notifyAgentSessionsChanged,
+    type AgentChatSession,
     type AgentEvent,
     type AgentHostStateApi,
     type AgentLlmClient,
     type AgentPromptBuilder,
+    type AgentSessionGroup,
+    type ImportAgentChatSessionInput,
+    type SaveAgentChatSessionInput,
+    type SaveAgentSessionGroupInput,
     type AgentStreamOptions,
     type CreateRunInput,
     type ResumePayload,
     type RunView,
 } from '@kn/common'
 import { callAgentTeamTool, createAgentWebPort } from './api-transport'
+import type { LocalAgentSessions } from './local-agent-sessions'
 
 export interface HostedAgentClientOptions {
     state: AgentHostStateApi
@@ -34,13 +40,17 @@ export interface HostedAgentClientOptions {
     deviceId?: string
     availableTools?: string[]
     heartbeatMs?: number
+    /** Local chat/session storage; when present the server session API is not used. */
+    sessions?: LocalAgentSessions
 }
 
 export class HostedAgentClient extends AgentClient {
     private readonly manager: AgentRunManager
+    private readonly sessions?: LocalAgentSessions
 
     constructor(options: HostedAgentClientOptions) {
         super()
+        this.sessions = options.sessions
         const hostId = options.hostId ?? resolveHostId()
         const deviceId = options.deviceId ?? resolveDeviceId()
         this.manager = new AgentRunManager({
@@ -85,6 +95,55 @@ export class HostedAgentClient extends AgentClient {
                 forget: memoryId => this.deleteMemory(memoryId),
             },
         })
+    }
+
+    // ------------------------------------------------------------------
+    // chat sessions (local-first: the store below replaces /sessions)
+    // ------------------------------------------------------------------
+
+    async listChatSessions(limit = 100, offset = 0): Promise<AgentChatSession[]> {
+        if (!this.sessions) return super.listChatSessions(limit, offset)
+        return this.sessions.listChatSessions(limit, offset)
+    }
+
+    async getChatSession(sessionId: string, _strict = false): Promise<AgentChatSession | null> {
+        if (!this.sessions) return super.getChatSession(sessionId, _strict)
+        return this.sessions.getChatSession(sessionId)
+    }
+
+    async saveChatSession(sessionId: string, input: SaveAgentChatSessionInput): Promise<void> {
+        if (!this.sessions) return super.saveChatSession(sessionId, input)
+        await this.sessions.saveChatSession(sessionId, input)
+    }
+
+    async deleteChatSession(sessionId: string): Promise<void> {
+        if (!this.sessions) return super.deleteChatSession(sessionId)
+        await this.sessions.deleteChatSession(sessionId)
+    }
+
+    async importChatSession(sessionId: string, input: ImportAgentChatSessionInput): Promise<boolean> {
+        if (!this.sessions) return super.importChatSession(sessionId, input)
+        return this.sessions.importChatSession(sessionId, input)
+    }
+
+    async clearChatSessionTranscript(sessionId: string): Promise<void> {
+        if (!this.sessions) return super.clearChatSessionTranscript(sessionId)
+        await this.sessions.clearChatSessionTranscript(sessionId)
+    }
+
+    async listSessionGroups(limit = 200): Promise<AgentSessionGroup[]> {
+        if (!this.sessions) return super.listSessionGroups(limit)
+        return this.sessions.listSessionGroups(limit)
+    }
+
+    async saveSessionGroup(groupId: string, input: SaveAgentSessionGroupInput): Promise<void> {
+        if (!this.sessions) return super.saveSessionGroup(groupId, input)
+        await this.sessions.saveSessionGroup(groupId, input)
+    }
+
+    async deleteSessionGroup(groupId: string): Promise<void> {
+        if (!this.sessions) return super.deleteSessionGroup(groupId)
+        await this.sessions.deleteSessionGroup(groupId)
     }
 
     // ------------------------------------------------------------------

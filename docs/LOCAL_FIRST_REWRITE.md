@@ -73,9 +73,20 @@
       API Key 优先存系统钥匙串（`storage.secret*`），仅在不可用时降级为本地 SQLite；
       设置 → 账号 → AI 模型 可添加 Provider / Base URL / Key / 模型 ID
 - [x] 本地模型目录：配置了 Provider 后 `fetchModels` 使用本地模型列表（否则保留旧后端回退）
+- [x] 本地 chat session：`LocalAgentSessions` 把会话元数据、canonical model log、
+      UI 投影和会话分组存进 `app.agent`（桌面 SQLite）。`HostedAgentClient` 覆盖
+      session 方法；`chat-session-api`、会话审计工具与 AI 面板改用配置好的本地客户端。
+- [x] 本地历史拼装：每次 create 把上轮模型日志、当前用户轮、稳定技能/延迟工具目录、
+      per-turn context 拼进 run envelope（等价于原服务端的 session projector），并在
+      finalize 时把 run 的 model log 投影回 session；delegated child 的 system prompt
+      冻结在该子会话的 model log 里。
+- [x] 超大 run/session 值按 UTF-8 安全分块存 `__large/...`，绕开 `StorageService`
+      单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
 - [ ] 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束（当前无本地 Provider 配置时仍回退代理）
 - [ ] Anthropic Messages 协议尚未适配（当前仅 OpenAI-compatible 厂商）
-- [ ] AI 会话索引/转录、Memory、Goal、Team 仍走 `/knowledge-agent`（待本地化）
+- [ ] Memory / Profile / Goal / Team 仍走 `/knowledge-agent`；服务端派生的长期记忆、
+      画像、会话摘要尚未注入本地 per-turn context（本地只注入客户端 `contextNote`）。
+- [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、

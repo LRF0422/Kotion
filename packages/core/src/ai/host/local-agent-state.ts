@@ -12,6 +12,8 @@
  * monotonic checkpoints. The browser is the only host in a local workspace, so
  * one write queue per run serialises state mutations inside the process.
  */
+import type { LocalAgentSessions } from "./local-agent-sessions";
+import { getLargeValue, setLargeValue } from "./large-value";
 import {
     AGENT_HOST_ERRORS,
     AgentStateError,
@@ -74,11 +76,13 @@ const newId = (prefix: string): string =>
 export class LocalAgentState implements AgentHostStateApi {
     private readonly storage: StorageService;
     private readonly now: () => number;
+    private readonly sessions?: LocalAgentSessions;
     private readonly chains = new Map<string, Promise<void>>();
 
-    constructor(storage: StorageService, options: { now?: () => number } = {}) {
+    constructor(storage: StorageService, options: { now?: () => number; sessions?: LocalAgentSessions } = {}) {
         this.storage = storage;
         this.now = options.now ?? (() => Date.now());
+        this.sessions = options.sessions;
     }
 
     /** Serialise mutations for one run (and the create-idempotency keys). */
@@ -90,8 +94,7 @@ export class LocalAgentState implements AgentHostStateApi {
     }
 
     private async readRun(runId: string): Promise<StoredRun | null> {
-        const entry = await this.storage.get<StoredRun>(NAMESPACE, runKey(runId));
-        return entry ? entry.value : null;
+        return getLargeValue<StoredRun>(this.storage, NAMESPACE, runKey(runId));
     }
 
     private async mustRun(runId: string): Promise<StoredRun> {
@@ -102,7 +105,7 @@ export class LocalAgentState implements AgentHostStateApi {
 
     private async writeRun(run: StoredRun): Promise<void> {
         run.updatedAt = this.now();
-        await this.storage.set(NAMESPACE, runKey(run.runId), run);
+        await setLargeValue(this.storage, NAMESPACE, runKey(run.runId), run);
     }
 
     private assertFence(run: StoredRun, fence: AgentFence, requireLive: boolean): void {
@@ -146,6 +149,33 @@ export class LocalAgentState implements AgentHostStateApi {
             }
             const runId = newId("run");
             const now = this.now();
+            // The client only sends the new user turn. Assemble the conversation
+            // history (and the per-turn context block) before freezing it into
+            // the envelope, exactly as the server's session projector used to.
+            // Delegated children belong to their parent's session tree; mark the
+            // child session so the local sidebar can render it under the parent.
+            if (request.parentRunId && this.sessions) {
+                const parent = await this.readRun(request.parentRunId);
+                if (parent) {
+                    await this.sessions.markChildSession(request.conversationId, {
+                        parentSessionId: parent.conversationId,
+                        agentName: request.agentName,
+                    });
+                }
+            }
+            const messages = this.sessions
+                ? await this.sessions.prepareHistory(
+                      request.conversationId,
+                      request.messages,
+                      request.contextNote,
+                      request.parentRunId ? request.systemPrompt : undefined,
+                      {
+                          skills: request.skills,
+                          deferredTools: request.deferredTools,
+                          toolNames: (request.tools ?? []).map((tool) => tool.name),
+                      },
+                  )
+                : request.messages;
             const envelope: AgentRunEnvelope = {
                 runId,
                 conversationId: request.conversationId,
@@ -155,7 +185,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 mode: request.mode ?? "execute",
                 ...(request.spaceId === undefined ? {} : { spaceId: request.spaceId }),
                 ...(request.pageId === undefined ? {} : { pageId: request.pageId }),
-                messages: request.messages,
+                messages,
                 toolCatalog: request.tools ?? [],
                 ...(request.deferredTools === undefined ? {} : { deferredTools: request.deferredTools }),
                 ...(request.skills === undefined ? {} : { skills: request.skills }),
@@ -330,7 +360,14 @@ export class LocalAgentState implements AgentHostStateApi {
         return this.serialize(runId, async () => {
             const run = await this.mustRun(runId);
             this.assertFence(run, fence, false);
-            if (projection) run.finalProjection = projection;
+            if (projection) {
+                run.finalProjection = projection;
+                if (this.sessions) {
+                    // Project the run's model log into the local chat session
+                    // before finalizing; a failure here retries the whole finalize.
+                    await this.sessions.recordProjection(run.conversationId, projection);
+                }
+            }
             run.finalized = true;
             await this.writeRun(run);
             return { finalized: true, projected: true, status: run.status };

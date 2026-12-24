@@ -39,6 +39,7 @@ import {
 import type { Editor } from '@kn/editor'
 import {
     AgentClient,
+    createConfiguredAgentClient,
     useEditorAgent,
     useCapabilityProviders,
     buildAgentRunInputs,
@@ -130,7 +131,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
 
     const inputRef = useRef<HTMLTextAreaElement>(null)
     const messagesEndRef = useRef<HTMLDivElement>(null)
-    const sessionClient = useMemo(() => new AgentClient(), [])
+    const sessionClient = useMemo(() => createConfiguredAgentClient() ?? new AgentClient(), [])
     const hydratedRef = useRef(false)
 
     // Hydrate the visible history from the engine-owned session projection.

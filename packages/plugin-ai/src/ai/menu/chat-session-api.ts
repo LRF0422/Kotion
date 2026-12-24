@@ -1,4 +1,4 @@
-import { AgentClient } from '@kn/common'
+import { AgentClient, createConfiguredAgentClient } from '@kn/common'
 import type { AgentChatSession, AgentSessionGroup } from '@kn/common'
 
 import type { Message } from './chat-types'
@@ -17,7 +17,8 @@ import type { ChatSessionGroup, ChatSessionMeta, ChatTargetPage } from './chat-s
  * `available` flips false after a hard failure so the hook stops retrying on
  * every change; a successful request resets it.
  */
-const client = new AgentClient()
+let clientInstance: AgentClient | null = null
+const client = (): AgentClient => (clientInstance ??= createConfiguredAgentClient() ?? new AgentClient())
 
 let available = true
 /**
@@ -100,7 +101,7 @@ function toMessages(value: unknown): Message[] {
 
 /** Fetch the caller's session index (metadata only), newest first. */
 export async function listRemoteSessions(limit = 100): Promise<ChatSessionMeta[]> {
-    const rows = await client.listChatSessions(limit)
+    const rows = await client().listChatSessions(limit)
     available = true
     return rows.map(toMeta)
 }
@@ -111,7 +112,7 @@ export async function listRemoteSessions(limit = 100): Promise<ChatSessionMeta[]
  * older chats once the active set grew past the cap.
  */
 export async function listAllRemoteSessions(): Promise<ChatSessionMeta[]> {
-    const rows = await client.listAllChatSessions(200)
+    const rows = await client().listAllChatSessions(200)
     available = true
     return rows.map(toMeta)
 }
@@ -121,7 +122,7 @@ export async function listAllRemoteSessions(): Promise<ChatSessionMeta[]> {
  * session does not exist; an empty array means it exists with no transcript yet.
  */
 export async function getRemoteMessages(sessionId: string): Promise<Message[] | null> {
-    const session = await client.getChatSession(sessionId)
+    const session = await client().getChatSession(sessionId)
     if (!session) return null
     available = true
     return toMessages(session.messages)
@@ -129,7 +130,7 @@ export async function getRemoteMessages(sessionId: string): Promise<Message[] | 
 
 /** Write client-owned UI metadata only. */
 export async function upsertRemoteSession(meta: ChatSessionMeta): Promise<void> {
-    await client.saveChatSession(meta.id, {
+    await client().saveChatSession(meta.id, {
         title: meta.title,
         targetPage: meta.targetPage ?? null,
         boundPage: meta.boundPage ?? null,
@@ -146,20 +147,20 @@ export async function upsertRemoteSession(meta: ChatSessionMeta): Promise<void> 
 
 /** The caller's conversation groups, in display order. */
 export async function listRemoteSessionGroups(limit = 200): Promise<ChatSessionGroup[]> {
-    const rows = await client.listSessionGroups(limit)
+    const rows = await client().listSessionGroups(limit)
     groupsAvailable = true
     return rows.map(toGroup)
 }
 
 /** Create / rename / reposition one group. `sortIndex` is always sent. */
 export async function upsertRemoteSessionGroup(group: ChatSessionGroup): Promise<void> {
-    await client.saveSessionGroup(group.id, { name: group.name, sortIndex: group.sortIndex })
+    await client().saveSessionGroup(group.id, { name: group.name, sortIndex: group.sortIndex })
     groupsAvailable = true
 }
 
 /** Delete one group; its sessions become ungrouped on the backend too. */
 export async function deleteRemoteSessionGroup(groupId: string): Promise<void> {
-    await client.deleteSessionGroup(groupId)
+    await client().deleteSessionGroup(groupId)
     groupsAvailable = true
 }
 
@@ -169,7 +170,7 @@ export async function deleteRemoteSessionGroup(groupId: string): Promise<void> {
  * can drop the local migration copy once the engine owns the history.
  */
 export async function importRemoteSession(meta: ChatSessionMeta, messages: Message[]): Promise<boolean> {
-    const imported = await client.importChatSession(meta.id, {
+    const imported = await client().importChatSession(meta.id, {
         title: meta.title,
         targetPage: meta.targetPage ?? null,
         boundPage: meta.boundPage ?? null,
@@ -182,11 +183,11 @@ export async function importRemoteSession(meta: ChatSessionMeta, messages: Messa
 
 /** Explicit user command: reset the engine-owned transcript. */
 export async function clearRemoteSession(sessionId: string): Promise<void> {
-    await client.clearChatSessionTranscript(sessionId)
+    await client().clearChatSessionTranscript(sessionId)
     available = true
 }
 
 export async function deleteRemoteSession(sessionId: string): Promise<void> {
-    await client.deleteChatSession(sessionId)
+    await client().deleteChatSession(sessionId)
     available = true
 }

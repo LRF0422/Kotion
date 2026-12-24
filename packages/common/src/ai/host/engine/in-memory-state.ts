@@ -122,7 +122,9 @@ export class InMemoryAgentState implements AgentHostStateApi {
             host: request.host,
             model: request.model,
             mode: request.mode ?? 'execute',
-            messages: request.messages,
+            messages: request.systemPrompt
+                ? [{ role: 'system' as const, content: request.systemPrompt }, ...request.messages]
+                : request.messages,
             toolCatalog: request.tools ?? [],
             deferredTools: request.deferredTools,
             skills: request.skills,
