@@ -376,11 +376,14 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 > 驱动：客户端每 20s 调 `POST /goals/tick`（条件抢占 → 建 client run → 客户端认领执行），
 > 跑完后再调同端点结算判据。服务端只做状态迁移，不跑 loop；没有客户端在线时目标保持待派发。
 >
-> **本地优先桌面端**：持久目标仍为云端/需登录功能；本地设置只在登录后显示 Goals tab，
-> 未登录时后台 goal tick 跳过。本地工作区目前不调度目标。
+> **本地优先桌面端**：本地 Goal 基础设施正在落地：`LocalAgentGoals`（`app.goal`）已实现
+> goal/attempt 存储、调度 tick、once/manual/interval 与 run_completed/text 验收；
+> 当前 UI 与 runner 尚未接入，Goals tab 仍走云端/登录后才显示，本地工作区暂不调度目标。
+> cron/event 调度待补。
 
 详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
-自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+本地自测 `pnpm --filter @kn/core check:agent-goals`；
+后端自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
 
 ## 常驻 Agent 团队（Team，客户端本地）
 

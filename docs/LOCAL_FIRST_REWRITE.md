@@ -117,7 +117,9 @@
       `ProfileExtractor` 删除；会话标题工具抽到 `SessionTitle`，服务端不再注入线程摘要。
       服务端画像 API（`UserProfileController`）、`ProfileInjector`、`ProfileStore` 及画像实体/mapper
       也已删除；桌面端本地画像为唯一实现。
-- [ ] Goal 仍走 `/knowledge-agent`（需登录）。
+- [ ] Goal 仍走 `/knowledge-agent`（需登录）。本地化进行中：`LocalAgentGoals`
+      （`app.goal`）已实现存储/调度/验收（once/manual/interval，run_completed/text）；
+      待接入 HostedAgentClient runner、Goals UI/创建入口，并补 cron/event。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
@@ -152,4 +154,4 @@
 - [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
