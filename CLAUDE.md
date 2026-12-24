@@ -190,19 +190,21 @@ pnpm clean:packages         # Clean all dist directories
   服务端插件配置 API 不再是桌面默认存储。
 - **插件 bundle**：本地安装的 bundle 存 `app.plugin-bundles`（StorageService/SQLite，大值走
   分块存储），重启后由 `PluginManager.restoreBundles()` 恢复，卸载时删除。远程安装会另拉取
-  一份代码并用 SRI 校验后持久化，因此离线也能加载。详见 **[docs/PLUGIN_BUNDLES.md](docs/PLUGIN_BUNDLES.md)**。
+  一份代码并用 SRI 校验后持久化，因此离线也能加载。未登录时 `/plugin-hub` 显示本地插件
+  管理，设置 → 本地插件也可离线查看/卸载；登录后才加载服务端插件市场。详见
+  **[docs/PLUGIN_BUNDLES.md](docs/PLUGIN_BUNDLES.md)**。
 - **可选云模块**：成员/邀请/分享协作已从 `SpacePageService` 拆出为 `SpaceCloudService`，
   宿主注册为 `spaceCloudService`（复用 remote transport），UI 用 `useCloudSpaceService()`。
   未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member，
   页面分享、空间成员 tab、团队空间成员面板、首页「与我共享」与消息中心入口隐藏；登录后恢复。
+  插件市场（Shop）也按登录态降级：未登录只显示本地插件管理，登录后才加载云市场。
   AgentAutomation 本地可用（本地目标与团队）。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
 - **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
   实体/mapper 与 `Goal*Test` 也已删除；桌面端本地画像与本地目标为唯一实现。
-- **尚未本地化**：chat session 的 localStorage 首屏缓存清理；插件市场/Shop 仍依赖服务端，
-  尚待移除或降级为可选云社区。
+- **尚未本地化**：chat session 的 localStorage 首屏缓存清理。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

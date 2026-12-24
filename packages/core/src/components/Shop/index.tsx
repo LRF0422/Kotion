@@ -3,12 +3,14 @@ import {
   APIS,
   event,
   getApiErrorMessage,
+  GlobalState,
   PLUGIN_CHANGED,
   Outlet,
   useApi,
   useLocation,
   useNavigator,
   usePluginState,
+  useSelector,
   useTranslation,
   useUploadFile,
 } from "@kn/common";
@@ -39,8 +41,26 @@ import React, {
   useState,
 } from "react";
 import { InstalledExtensionsSidebar } from "./InstalledExtensionsSidebar";
+import { LocalPluginManager } from "./LocalPluginManager";
 import { PluginHubTopBar } from "./PluginHubTopBar";
 import { PluginVersionRecord, pluginRuntimeIdentity } from "./plugin-model";
+
+/**
+ * Plugin hub route. Signed-out users get the local, offline plugin list; the
+ * marketplace (and its server calls) is an optional cloud feature and only
+ * mounts after an account is present.
+ */
+export const PluginHub: React.FC = () => {
+  const signedIn = useSelector((state: GlobalState) => Boolean(state.userInfo?.id));
+  if (signedIn) return <Shop />;
+  return (
+    <div className="h-full w-full overflow-y-auto bg-background">
+      <div className="mx-auto w-full max-w-3xl p-6">
+        <LocalPluginManager showMarketplaceHint />
+      </div>
+    </div>
+  );
+};
 
 const SIDEBAR_STORAGE_KEY = "kn:plugin-sidebar-collapsed";
 const pluginVersionKey = (plugin: PluginVersionRecord) =>

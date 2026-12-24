@@ -39,6 +39,7 @@ import { AIProviderSettings } from "./components/AIProviderSettings";
 import { MyProfile } from "./components/MyProfile";
 import { MyMemory } from "./components/MyMemory";
 import { AgentAutomation } from "./components/AgentAutomation";
+import { LocalPluginManager } from "../Shop/LocalPluginManager";
 import { Member } from "./components/Member";
 import { AgentManager } from "../Agents";
 import { PlanBadge } from "../subscription/PlanBadge";
@@ -178,6 +179,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                         ? [{ id: "Member", label: t("settings.nav.members"), icon: <UserCog />, contentKey: "Member" }]
                         : []),
                     { id: "LocalData", label: t("settings.nav.localData"), icon: <HardDrive />, contentKey: "LocalData" },
+                    { id: "LocalPlugins", label: t("settings.nav.localPlugins", "本地插件"), icon: <Puzzle />, contentKey: "LocalPlugins" },
                 ],
             },
         ];
@@ -253,6 +255,14 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 };
             case "LocalData":
                 return { title: t("settings.localData.title"), description: t("settings.localData.desc") };
+            case "LocalPlugins":
+                return {
+                    title: t("settings.localPlugins.title", "本地插件"),
+                    description: t(
+                        "settings.localPlugins.desc",
+                        "已安装在当前设备上的插件；无需登录即可使用和管理。",
+                    ),
+                };
             default:
                 return { title: t("settings.title"), description: "" };
         }
@@ -290,6 +300,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return <AgentAutomation />;
             case "LocalData":
                 return <LocalData />;
+            case "LocalPlugins":
+                return <LocalPluginManager showHeader={false} showMarketplaceHint />;
             case "MyAccount":
             default:
                 return <MyAccount />;

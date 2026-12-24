@@ -26,7 +26,7 @@ import * as common from "@kn/common"
 import * as legacyCoreApi from "./legacy-core-api"
 import * as icon from "@kn/icon"
 import * as editor from "@kn/editor"
-import { Shop } from "./components/Shop";
+import { PluginHub } from "./components/Shop";
 import { PluginDetail } from "./components/Shop/PluginDetail";
 import { Marketplace } from "./components/Shop/Marketplace";
 
@@ -662,7 +662,7 @@ export const App: React.FC<AppProps> = (props) => {
                         />
                         <Route
                             path="/plugin-hub"
-                            element={<Shop />}
+                            element={<PluginHub />}
                             handle={createRouteCacheHandle("/plugin-hub")}
                         >
                             <Route path="/plugin-hub" element={<Marketplace />} />

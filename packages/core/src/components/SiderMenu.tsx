@@ -139,7 +139,7 @@ export const SiderMenu: React.FC<{ size?: 'default' | 'md' | 'mini'; onItemClick
             ...pluginMenus as SiderMenuItemProps[],
             ...runtimeMenus,
             {
-                name: 'Shop',
+                name: signedIn ? 'Shop' : 'Plugins',
                 icon: <Blocks className="h-5 w-5" id="welcome-title" />,
                 key: '/plugin-hub',
                 attachTabs: true,

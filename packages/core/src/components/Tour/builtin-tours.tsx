@@ -29,8 +29,8 @@ export const WELCOME_TOUR: TourConfig = {
         {
             id: "shop",
             target: '[data-tour="/plugin-hub"]',
-            title: "插件市场",
-            description: "在这里安装思维导图、表格、流程图等插件,按需扩展能力。",
+            title: "插件",
+            description: "管理本地已安装插件；登录后还可从插件市场安装思维导图、表格、流程图等插件。",
             placement: "right",
         },
         {

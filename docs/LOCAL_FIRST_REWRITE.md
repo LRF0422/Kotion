@@ -142,8 +142,10 @@
 - [x] 本地安装的插件 bundle 持久化：`app.plugin-bundles`（StorageService/SQLite，大值分块）；
       `installBundle` 自动保存、`restoreBundles` 启动恢复、卸载删除；远程安装另拉取并校验
       SRI 后保存。详见 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md)。
-- [ ] 移除插件市场/Shop 的服务端依赖与 UI，或降级为可选云社区
-- [ ] `pluginMarketplace` 服务、`/plugin-hub` 路由、发布/审核相关后端调用清理
+- [x] 插件市场/Shop 降级为可选云：未登录时 `/plugin-hub` 和侧栏插件入口显示本地插件管理，
+      设置 → 本地插件可离线查看/卸载；登录后才挂载服务端市场。
+- [ ] （保留为可选云）`pluginMarketplace` 服务、`/plugin-hub` 云市场、发布/审核后端调用：
+      只要云市场继续存在，这些服务端代码就仍被登录用户使用；如需彻底移除市场再整体清理。
 
 ### P5 可选云模块（进行中）
 - [x] 未登录时隐藏账号/会员/协作入口：用户菜单显示「本地工作区 / 登录」，设置隐藏
