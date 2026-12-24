@@ -2,8 +2,9 @@
 
 > **2026-12 本地优先改造后更新**：桌面端 AI 已直连厂商，`/llm/stream` 代理已删除；常驻团队改为
 > 客户端 `LocalAgentTeams`（`app.team`），服务端 TeamService / TeamScheduler / TeamController /
-> TeamStore 与 V51/V56 表代码已移除；持久目标仍为云端/登录后可选。本文中的后端状态机/团队/
-> 代理描述为历史架构记录。
+> TeamStore 与 V51/V56 表代码已移除；持久目标也已在桌面端本地化（`LocalAgentGoals`，
+> once/manual/interval；cron/event 待补），服务端 Goal API 保留为 legacy。本文中的后端状态机/
+> 团队/代理描述为历史架构记录。
 >
 > 基于当前仓库真实代码（2026-12 工作区）整理。结论以代码为准，设计文档只作为佐证；文末列出关键文件索引与验证命令。
 >

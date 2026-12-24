@@ -89,21 +89,23 @@ interface StoredGoalRun extends AgentGoalRunView {
     endedAt?: number;
 }
 
+export interface LocalGoalRunStartInput {
+    goal: AgentGoalView;
+    conversationId: string;
+    title: string;
+    prompt: string;
+    contextNote: string;
+    attempt: number;
+    maxSteps: number;
+    model?: string;
+}
+
 export interface LocalGoalRunner {
     /**
      * Create a root run for this goal and start driving it. The runner owns the
      * session/run plumbing; this module only stores the returned run id.
      */
-    start(input: {
-        goal: AgentGoalView;
-        conversationId: string;
-        title: string;
-        prompt: string;
-        contextNote: string;
-        attempt: number;
-        maxSteps: number;
-        model?: string;
-    }): Promise<{ runId: string; conversationId?: string }>;
+    start(input: LocalGoalRunStartInput): Promise<{ runId: string; conversationId?: string }>;
     resolve(runId: string): Promise<RunView | null>;
     cancel(runId: string): Promise<void>;
     /** Optional guard: postpone dispatch when the goal conversation is busy. */
@@ -136,6 +138,8 @@ export interface LocalGoalOptions {
     maxActive?: number;
     maxBackoffMs?: number;
     judgeMaxTokens?: number;
+    /** Called after any public operation that changed goal/attempt state. */
+    onChanged?: () => void;
 }
 
 export interface LocalGoalTickResult {
@@ -244,6 +248,7 @@ export class LocalAgentGoals {
     private readonly maxBackoffMs: number;
     private readonly judgeMaxTokens: number;
     private readonly llm?: AgentLlmClient;
+    private readonly onChanged?: () => void;
     private chain: Promise<void> = Promise.resolve();
 
     constructor(
@@ -259,6 +264,11 @@ export class LocalAgentGoals {
         this.maxBackoffMs = Math.max(1_000, Math.round(options.maxBackoffMs ?? MAX_BACKOFF_MS));
         this.judgeMaxTokens = Math.max(64, Math.round(options.judgeMaxTokens ?? JUDGE_MAX_TOKENS));
         this.llm = options.llm;
+        this.onChanged = options.onChanged;
+    }
+
+    private notifyChanged(): void {
+        this.onChanged?.();
     }
 
     private serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -398,6 +408,7 @@ export class LocalAgentGoals {
             updateTime: now,
         };
         await this.serialize(() => this.writeGoal(goal));
+        this.notifyChanged();
         return this.toView(goal);
     }
 
@@ -425,6 +436,7 @@ export class LocalAgentGoals {
             if (isTerminalGoalStatus(goal.status)) throw fail("GOAL_TERMINAL", "目标已结束，不能暂停");
             const next: StoredGoal = { ...goal, paused: true, updateTime: this.now() };
             await this.writeGoal(next);
+            this.notifyChanged();
             return this.toView(next);
         });
     }
@@ -452,6 +464,7 @@ export class LocalAgentGoals {
                 updateTime: now,
             };
             await this.writeGoal(next);
+            this.notifyChanged();
             return this.toView(next);
         });
     }
@@ -487,6 +500,7 @@ export class LocalAgentGoals {
                     });
                 }
             }
+            this.notifyChanged();
             return this.toView(next);
         });
     }
@@ -515,6 +529,7 @@ export class LocalAgentGoals {
             if (!requeued.paused) {
                 await this.dispatchGoal(requeued, now);
             }
+            this.notifyChanged();
             return this.toView(await this.requireGoal(goalId));
         });
     }
@@ -550,6 +565,7 @@ export class LocalAgentGoals {
                     if (result.runId) startedRuns.push(result.runId);
                 }
             }
+            if (dispatched > 0 || settled > 0) this.notifyChanged();
             return { dispatched, settled, startedRuns };
         });
     }
@@ -562,7 +578,7 @@ export class LocalAgentGoals {
             if (!goal || goal.status !== GOAL_RUNNING) return;
             const resolved = view ?? (await this.runner.resolve(runId));
             if (!resolved || !RUN_TERMINAL.has(resolved.status)) return;
-            await this.settleGoal(goal, resolved, this.now());
+            if (await this.settleGoal(goal, resolved, this.now())) this.notifyChanged();
         });
     }
 

@@ -1,11 +1,10 @@
 import {
+    AGENT_GOALS_CHANGED_EVENT,
     createConfiguredAgentClient,
-    getAccessToken,
-    GlobalState,
-    useSelector,
     useTranslation,
 } from "@kn/common";
 import type {
+    AgentGoalCreateInput,
     AgentGoalDetail,
     AgentGoalRunView,
     AgentGoalView,
@@ -17,6 +16,7 @@ import {
     ChevronRight,
     Pause,
     Play,
+    Plus,
     RefreshCw,
     Square,
     Users,
@@ -26,10 +26,18 @@ import {
     Badge,
     Button,
     Empty,
+    Input,
+    Label,
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
     Tabs,
     TabsContent,
     TabsList,
     TabsTrigger,
+    Textarea,
     cn,
     useResponsive,
 } from "@kn/ui";
@@ -39,9 +47,8 @@ import { SettingsPanel, SettingsSection } from "./primitives";
 /**
  * Agent 自动化（持久目标 + 常驻团队）。
  *
- * 目标与团队都由**客户端 tick** 驱动：服务端只做状态迁移，run 由
- * `HostedAgentClient` 认领执行。所以这里不轮询——只在用户点按「刷新 / 立即调度」时
- * 请求后端，避免设置面板在后台持续打接口。
+ * 本地优先：目标由 `LocalAgentGoals`（`app.goal`）、团队由 `LocalAgentTeams`（`app.team`）
+ * 存储并由客户端 tick 驱动。面板只在用户操作时读写本地状态；有目标正在运行时短暂轮询其状态。
  */
 
 type TabKey = "goals" | "team";
@@ -53,6 +60,32 @@ type TeamAction = "ensure" | "refresh" | "tick" | "pause" | "resume";
 const GOAL_TERMINAL = new Set(["done", "failed", "cancelled"]);
 /** 目标正在链路中：此时 run 会被服务端以 GOAL_BUSY 拒绝。 */
 const GOAL_ACTIVE = new Set(["dispatching", "running", "settling"]);
+
+const parseCriteria = (
+    goal: AgentGoalView,
+): Array<{ type: string; rubric?: string }> => {
+    const raw = goal.criteriaJson ?? "";
+    if (raw.trim()) {
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            if (Array.isArray(parsed)) {
+                const rows = parsed
+                    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+                    .map((item) => ({
+                        type: typeof item.type === "string" ? item.type : "",
+                        ...(typeof item.rubric === "string" && item.rubric.trim()
+                            ? { rubric: item.rubric.trim() }
+                            : {}),
+                    }))
+                    .filter((item) => item.type);
+                if (rows.length > 0) return rows;
+            }
+        } catch {
+            // Fall through to the projected type list.
+        }
+    }
+    return (Array.isArray(goal.criteria) ? goal.criteria : []).map((type) => ({ type }));
+};
 
 const formatTime = (value: number | string | null | undefined): string => {
     if (value == null || value === "") return "—";
@@ -137,16 +170,23 @@ const Stat: React.FC<{ label: string; value: React.ReactNode }> = ({ label, valu
 export const AgentAutomation: React.FC = () => {
     const { t } = useTranslation();
     const { isMobile } = useResponsive();
-    const { userInfo } = useSelector((state: GlobalState) => state);
-    const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
-    // 必须走配置工厂：只有 HostedAgentClient 才能在 tick 后认领并执行 run。
+    // 必须走配置工厂：只有 HostedAgentClient 才能执行本地目标/团队 run。
     const client = useMemo(() => createConfiguredAgentClient(), []);
 
-    const [tab, setTab] = useState<TabKey>(signedIn ? "goals" : "team");
+    const [tab, setTab] = useState<TabKey>("goals");
 
     const [goals, setGoals] = useState<AgentGoalView[]>([]);
     const [goalsLoading, setGoalsLoading] = useState(true);
     const [goalsError, setGoalsError] = useState("");
+    const [showCreate, setShowCreate] = useState(false);
+    const [newGoalTitle, setNewGoalTitle] = useState("");
+    const [newGoalObjective, setNewGoalObjective] = useState("");
+    const [newGoalCriteria, setNewGoalCriteria] = useState("");
+    const [newGoalSchedule, setNewGoalSchedule] = useState<"once" | "manual" | "interval">("once");
+    const [newGoalInterval, setNewGoalInterval] = useState("1h");
+    const [newGoalAttempts, setNewGoalAttempts] = useState("3");
+    const [createBusy, setCreateBusy] = useState(false);
+    const [createError, setCreateError] = useState("");
     const [goalBusy, setGoalBusy] = useState<{ goalId: string; action: GoalAction } | null>(
         null,
     );
@@ -216,11 +256,13 @@ export const AgentAutomation: React.FC = () => {
                 ? t("settings.automation.schedule.once", "单次")
                 : kind === "interval"
                   ? t("settings.automation.schedule.interval", "间隔")
-                  : kind === "cron"
-                    ? t("settings.automation.schedule.cron", "定时")
-                    : kind === "event"
-                      ? t("settings.automation.schedule.event", "事件")
-                      : kind;
+                  : kind === "manual"
+                    ? t("settings.automation.schedule.manual", "手动")
+                    : kind === "cron"
+                      ? t("settings.automation.schedule.cron", "定时")
+                      : kind === "event"
+                        ? t("settings.automation.schedule.event", "事件")
+                        : kind;
         return goal.scheduleExpr ? `${kindLabel} · ${goal.scheduleExpr}` : kindLabel;
     };
 
@@ -248,25 +290,31 @@ export const AgentAutomation: React.FC = () => {
     }, [client, t]);
 
     useEffect(() => {
-        if (!signedIn) {
-            setGoalsLoading(false);
-            return;
-        }
         void loadGoals();
-    }, [loadGoals, signedIn]);
+    }, [loadGoals]);
 
+    // The local goal ticker can settle a run in the background; refresh when it
+    // reports a change instead of polling idle goals forever.
     useEffect(() => {
-        if (signedIn) return;
-        goalsSeq.current += 1;
-        detailSeq.current += 1;
-        setGoals([]);
-        setGoalsError("");
-        setGoalsLoading(false);
-        setDetail(null);
-        setDetailError("");
-        setExpandedId(null);
-        setTab("team");
-    }, [signedIn]);
+        if (typeof window === "undefined") return;
+        const onGoalsChanged = () => {
+            void loadGoals();
+        };
+        window.addEventListener(AGENT_GOALS_CHANGED_EVENT, onGoalsChanged);
+        return () => window.removeEventListener(AGENT_GOALS_CHANGED_EVENT, onGoalsChanged);
+    }, [loadGoals]);
+
+    // Only poll while a goal is actually running; idle automation settings make
+    // no background requests.
+    useEffect(() => {
+        if (!client) return;
+        const running = goals.some((goal) => GOAL_ACTIVE.has(goal.status ?? ""));
+        if (!running) return;
+        const timer = window.setInterval(() => {
+            void loadGoals();
+        }, 5_000);
+        return () => window.clearInterval(timer);
+    }, [client, goals, loadGoals]);
 
     const applyGoal = useCallback((updated: AgentGoalView) => {
         setGoals((prev) =>
@@ -310,6 +358,58 @@ export const AgentAutomation: React.FC = () => {
             );
         } finally {
             setGoalBusy(null);
+        }
+    };
+
+    const submitNewGoal = async () => {
+        if (!client || createBusy) return;
+        const objective = newGoalObjective.trim();
+        if (!objective) {
+            setCreateError(t("settings.automation.objectiveRequired", "请填写目标描述"));
+            return;
+        }
+        if (newGoalSchedule === "interval" && !newGoalInterval.trim()) {
+            setCreateError(t("settings.automation.intervalRequired", "请填写间隔（例如 1h）"));
+            return;
+        }
+        setCreateBusy(true);
+        setCreateError("");
+        try {
+            const criteria: Array<{ type: string; rubric?: string }> = [
+                { type: "run_completed" },
+            ];
+            for (const line of newGoalCriteria
+                .split(/\r?\n/)
+                .map((item) => item.trim())
+                .filter(Boolean)) {
+                criteria.push({ type: "text", rubric: line });
+            }
+            const attempts = Number.parseInt(newGoalAttempts, 10);
+            const input: AgentGoalCreateInput = {
+                ...(newGoalTitle.trim() ? { title: newGoalTitle.trim() } : {}),
+                objective,
+                criteriaJson: JSON.stringify(criteria),
+                scheduleKind: newGoalSchedule,
+                ...(newGoalSchedule === "interval"
+                    ? { scheduleExpr: newGoalInterval.trim() }
+                    : {}),
+                ...(Number.isFinite(attempts) ? { maxAttempts: attempts } : {}),
+            };
+            await client.createGoal(input);
+            setShowCreate(false);
+            setNewGoalTitle("");
+            setNewGoalObjective("");
+            setNewGoalCriteria("");
+            setNewGoalSchedule("once");
+            setNewGoalInterval("1h");
+            setNewGoalAttempts("3");
+            await loadGoals();
+        } catch (error) {
+            setCreateError(
+                errorText(error, t("settings.automation.createGoalFailed", "创建目标失败")),
+            );
+        } finally {
+            setCreateBusy(false);
         }
     };
 
@@ -515,6 +615,21 @@ export const AgentAutomation: React.FC = () => {
                         variant="outline"
                         size="sm"
                         className={cn("h-9 gap-1.5", isMobile && "flex-1")}
+                        disabled={createBusy}
+                        onClick={() => {
+                            setCreateError("");
+                            setShowCreate((open) => !open);
+                        }}
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                        {showCreate
+                            ? t("settings.automation.closeCreateGoal", "收起")
+                            : t("settings.automation.newGoal", "新建目标")}
+                    </Button>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className={cn("h-9 gap-1.5", isMobile && "flex-1")}
                         disabled={goalsLoading || ticking}
                         onClick={() => void loadGoals()}
                     >
@@ -539,6 +654,170 @@ export const AgentAutomation: React.FC = () => {
             bare
         >
             <div className="space-y-3">
+                {showCreate && (
+                    <form
+                        className="space-y-3 rounded-xl border bg-card p-4"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void submitNewGoal();
+                        }}
+                    >
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5">
+                                <Label htmlFor="goal-title">
+                                    {t("settings.automation.goalTitle", "标题（可选）")}
+                                </Label>
+                                <Input
+                                    id="goal-title"
+                                    value={newGoalTitle}
+                                    disabled={createBusy}
+                                    placeholder={t(
+                                        "settings.automation.goalTitlePlaceholder",
+                                        "例如：每周一汇总上周会议",
+                                    )}
+                                    onChange={(event) => setNewGoalTitle(event.target.value)}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="goal-schedule">
+                                    {t("settings.automation.goalSchedule", "调度")}
+                                </Label>
+                                <Select
+                                    value={newGoalSchedule}
+                                    disabled={createBusy}
+                                    onValueChange={(value) =>
+                                        setNewGoalSchedule(
+                                            value as "once" | "manual" | "interval",
+                                        )
+                                    }
+                                >
+                                    <SelectTrigger id="goal-schedule" className="h-9">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="once">
+                                            {t("settings.automation.schedule.once", "单次")}
+                                        </SelectItem>
+                                        <SelectItem value="manual">
+                                            {t(
+                                                "settings.automation.schedule.manual",
+                                                "手动",
+                                            )}
+                                        </SelectItem>
+                                        <SelectItem value="interval">
+                                            {t(
+                                                "settings.automation.schedule.interval",
+                                                "间隔",
+                                            )}
+                                        </SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label htmlFor="goal-objective">
+                                {t("settings.automation.goalObjective", "目标描述")}
+                            </Label>
+                            <Textarea
+                                id="goal-objective"
+                                required
+                                rows={3}
+                                value={newGoalObjective}
+                                disabled={createBusy}
+                                placeholder={t(
+                                    "settings.automation.goalObjectivePlaceholder",
+                                    "描述要完成的事情；目标运行时会把它交给 Agent 执行。",
+                                )}
+                                onChange={(event) => setNewGoalObjective(event.target.value)}
+                            />
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-[1fr_160px]">
+                            <div className="space-y-1.5">
+                                <Label htmlFor="goal-criteria">
+                                    {t(
+                                        "settings.automation.goalCriteria",
+                                        "验收标准（可选，每行一条）",
+                                    )}
+                                </Label>
+                                <Textarea
+                                    id="goal-criteria"
+                                    rows={2}
+                                    value={newGoalCriteria}
+                                    disabled={createBusy}
+                                    placeholder={t(
+                                        "settings.automation.goalCriteriaPlaceholder",
+                                        "例如：列出 3 条结论，每条带来源",
+                                    )}
+                                    onChange={(event) => setNewGoalCriteria(event.target.value)}
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    {t(
+                                        "settings.automation.goalCriteriaHint",
+                                        "运行正常完成始终是默认判据；每行额外文本会交给本地模型验收。",
+                                    )}
+                                </p>
+                            </div>
+                            <div className="space-y-3">
+                                {newGoalSchedule === "interval" && (
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="goal-interval">
+                                            {t("settings.automation.goalInterval", "间隔")}
+                                        </Label>
+                                        <Input
+                                            id="goal-interval"
+                                            value={newGoalInterval}
+                                            disabled={createBusy}
+                                            placeholder="1h"
+                                            onChange={(event) =>
+                                                setNewGoalInterval(event.target.value)
+                                            }
+                                        />
+                                    </div>
+                                )}
+                                <div className="space-y-1.5">
+                                    <Label htmlFor="goal-attempts">
+                                        {t("settings.automation.goalAttempts", "最多尝试")}
+                                    </Label>
+                                    <Input
+                                        id="goal-attempts"
+                                        type="number"
+                                        min={1}
+                                        max={10}
+                                        value={newGoalAttempts}
+                                        disabled={createBusy}
+                                        onChange={(event) => setNewGoalAttempts(event.target.value)}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                        {createError && (
+                            <ErrorBar message={createError} onDismiss={() => setCreateError("")} />
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                            <Button
+                                type="submit"
+                                size="sm"
+                                disabled={createBusy || !newGoalObjective.trim()}
+                            >
+                                {createBusy
+                                    ? t("settings.automation.creatingGoal", "创建中…")
+                                    : t("settings.automation.createGoal", "创建目标")}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={createBusy}
+                                onClick={() => {
+                                    setShowCreate(false);
+                                    setCreateError("");
+                                }}
+                            >
+                                {t("settings.automation.cancel", "取消")}
+                            </Button>
+                        </div>
+                    </form>
+                )}
                 {goalsError && (
                     <ErrorBar message={goalsError} onDismiss={() => setGoalsError("")} />
                 )}
@@ -555,7 +834,7 @@ export const AgentAutomation: React.FC = () => {
                             title={t("settings.automation.emptyGoals", "还没有目标")}
                             desc={t(
                                 "settings.automation.emptyGoalsDesc",
-                                "在对话里让 Agent 创建一个持久目标，它会出现在这里。",
+                                "点击“新建目标”创建一个本地目标；它会使用你配置的模型运行。",
                             )}
                         />
                     </div>
@@ -568,7 +847,7 @@ export const AgentAutomation: React.FC = () => {
                             const detailGoal =
                                 detail && detail.goal?.goalId === goal.goalId ? detail.goal : null;
                             const shown = detailGoal ?? goal;
-                            const criteria = Array.isArray(shown.criteria) ? shown.criteria : [];
+                            const criteria = parseCriteria(shown);
                             const runs: AgentGoalRunView[] = detail ? detail.runs : [];
                             return (
                                 <div key={goal.goalId} className="px-4 py-3">
@@ -735,7 +1014,10 @@ export const AgentAutomation: React.FC = () => {
                                                     <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
                                                         {criteria.map((item, index) => (
                                                             <li key={`${goal.goalId}-${index}`}>
-                                                                {item}
+                                                                <span className="font-mono">
+                                                                    {item.type}
+                                                                </span>
+                                                                {item.rubric ? `: ${item.rubric}` : ""}
                                                             </li>
                                                         ))}
                                                     </ul>
@@ -1046,35 +1328,20 @@ export const AgentAutomation: React.FC = () => {
         </SettingsSection>
     );
 
-    const activeTab: TabKey = signedIn ? tab : "team";
-
     return (
         <SettingsPanel>
-            <Tabs
-                value={activeTab}
-                onValueChange={(value) => setTab(value === "goals" && signedIn ? "goals" : "team")}
-            >
-                <TabsList
-                    className={cn(
-                        "grid h-9 w-full max-w-xs",
-                        signedIn ? "grid-cols-2" : "grid-cols-1",
-                        isMobile && "max-w-none",
-                    )}
-                >
-                    {signedIn && (
-                        <TabsTrigger value="goals">
-                            {t("settings.automation.tabGoals", "目标")}
-                        </TabsTrigger>
-                    )}
+            <Tabs value={tab} onValueChange={(value) => setTab(value as TabKey)}>
+                <TabsList className={cn("grid h-9 w-full max-w-xs grid-cols-2", isMobile && "max-w-none")}>
+                    <TabsTrigger value="goals">
+                        {t("settings.automation.tabGoals", "目标")}
+                    </TabsTrigger>
                     <TabsTrigger value="team">
                         {t("settings.automation.tabTeam", "团队")}
                     </TabsTrigger>
                 </TabsList>
-                {signedIn && (
-                    <TabsContent value="goals" className="mt-4">
-                        {renderGoals()}
-                    </TabsContent>
-                )}
+                <TabsContent value="goals" className="mt-4">
+                    {renderGoals()}
+                </TabsContent>
                 <TabsContent value="team" className="mt-4">
                     {renderTeam()}
                 </TabsContent>

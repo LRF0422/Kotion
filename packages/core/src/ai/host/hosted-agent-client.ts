@@ -14,9 +14,12 @@ import {
     AgentRunManager,
     AgentStateError,
     defaultAgentPromptBuilder,
-    getAccessToken,
+    notifyAgentGoalsChanged,
     notifyAgentSessionsChanged,
     type AgentActiveRun,
+    type AgentGoalCreateInput,
+    type AgentGoalDetail,
+    type AgentGoalView,
     type AgentChatSession,
     type AgentEvent,
     type AgentHostStateApi,
@@ -60,6 +63,11 @@ import type { LocalAgentToolCalls } from './local-agent-tool-calls'
 import { LocalProfileExtractor } from './local-profile-extractor'
 import { LocalThreadSummarizer } from './local-thread-summary'
 import {
+    LocalAgentGoals,
+    type LocalGoalRunStartInput,
+    type LocalGoalRunner,
+} from './local-agent-goals'
+import {
     LocalAgentTeams,
     type LocalTeamSpawnInput,
     type LocalTeamSpawnResult,
@@ -98,6 +106,7 @@ export class HostedAgentClient extends AgentClient {
     private readonly profileExtractor?: LocalProfileExtractor
     private readonly summaryService?: LocalThreadSummarizer
     private readonly teamService?: LocalAgentTeams
+    private readonly goalService?: LocalAgentGoals
 
     constructor(options: HostedAgentClientOptions) {
         super()
@@ -150,6 +159,14 @@ export class HostedAgentClient extends AgentClient {
                             console.warn('[agent] team settlement failed', error)
                         })
                     }
+                    if (this.goalService) {
+                        const goals = this.goalService
+                        void this.resolveGoalRun(runId)
+                            .then((resolved) => resolved ? goals.onRunTerminal(runId, resolved) : undefined)
+                            .catch((error) => {
+                                console.warn('[agent] goal settlement failed', error)
+                            })
+                    }
                 }
                 if (event.type !== 'run.completed') return
                 void this.maybeSummarizeSession(runId).catch((error) => {
@@ -182,6 +199,73 @@ export class HostedAgentClient extends AgentClient {
                 forget: memoryId => this.deleteMemory(memoryId),
             },
         })
+        const goalRunner: LocalGoalRunner = {
+            start: (input) => this.startGoalRun(input),
+            resolve: (runId) => this.resolveGoalRun(runId),
+            cancel: (runId) => this.cancelRun(runId),
+            isBusy: async (conversationId) => (await this.listActiveRuns(conversationId, 1)).length > 0,
+        }
+        this.goalService =
+            options.storage && options.sessions
+                ? new LocalAgentGoals(options.storage, goalRunner, {
+                      llm: options.llm,
+                      onChanged: () => notifyAgentGoalsChanged(),
+                  })
+                : undefined
+    }
+
+    /** Start one local goal attempt in its own chat session. */
+    private async startGoalRun(input: LocalGoalRunStartInput): Promise<{ runId: string; conversationId: string }> {
+        if (!this.sessions) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地会话存储')
+        }
+        const existing = await this.sessions.getChatSessionMeta(input.conversationId)
+        if (!existing || !existing.title || !existing.title.trim()) {
+            await this.sessions.saveChatSession(input.conversationId, { title: input.title })
+        }
+        const view = await this.manager.createRun({
+            conversationId: input.conversationId,
+            clientRequestId: `goal-${input.goal.goalId}-${input.attempt}-${Date.now().toString(36)}`,
+            messages: [{ role: 'user', content: input.prompt }],
+            tools: [],
+            skills: [],
+            contextNote: input.contextNote,
+            ...(input.model ? { model: input.model } : {}),
+            maxSteps: input.maxSteps,
+            skipTeamBinding: true,
+        })
+        try {
+            await this.manager.attach(view.runId)
+        } catch (error) {
+            console.warn('[agent] goal run attach failed', error)
+        }
+        notifyAgentSessionsChanged()
+        return {
+            runId: view.runId,
+            conversationId: view.conversationId ?? input.conversationId,
+        }
+    }
+
+    /**
+     * Read a goal run from the live manager or the durable local state, and
+     * recover the final answer from the projected session when the terminal
+     * RunView no longer carries `assistantText`.
+     */
+    private async resolveGoalRun(runId: string): Promise<RunView | null> {
+        try {
+            const view = await this.getRun(runId)
+            if (!view) return null
+            if (view.status === 'COMPLETED' && !(view.assistantText ?? '').trim() && this.sessions) {
+                const messages = await this.sessions.getProfileMessages(view.conversationId)
+                const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant')
+                if (lastAssistant?.content) {
+                    return { ...view, assistantText: lastAssistant.content }
+                }
+            }
+            return view
+        } catch {
+            return null
+        }
     }
 
     /** Best-effort rolling summary from the completed root chat session. */
@@ -526,6 +610,12 @@ export class HostedAgentClient extends AgentClient {
         // Read-only on purpose: getRun is called by watchdogs and other surfaces,
         // and claiming/attaching here could steal the lease or run a second
         // engine. Adoption belongs to streamEvents()/recoverOrphanedRuns().
+        try {
+            const snapshot = await this.state.getRunState(runId)
+            if (snapshot?.run) return snapshot.run
+        } catch {
+            // Fall through to the transport's own read path.
+        }
         return super.getRun(runId)
     }
 
@@ -560,21 +650,67 @@ export class HostedAgentClient extends AgentClient {
     // client-side scheduling
     // ------------------------------------------------------------------
 
-    /** One goal round; every run it creates is claimed and driven immediately. */
+    /** One local goal round: dispatch due goals and settle finished attempts. */
     async tickGoals(): Promise<{ dispatched: number; settled: number; startedRuns: string[] }> {
-        // Durable goals are still a server feature; a signed-out local
-        // workspace must not call the cloud on every background tick.
-        if (!getAccessToken()) return { dispatched: 0, settled: 0, startedRuns: [] }
-        const result = await super.tickGoals()
-        const started = result?.startedRuns ?? []
-        for (const runId of started) {
-            await this.manager.attach(runId).catch(() => undefined)
+        if (!this.goalService) return { dispatched: 0, settled: 0, startedRuns: [] }
+        const result = await this.goalService.tick()
+        if (result.startedRuns.length > 0) notifyAgentSessionsChanged()
+        return result
+    }
+
+    // ------------------------------------------------------------------
+    // durable goals (local-first when storage is available)
+    // ------------------------------------------------------------------
+
+    async createGoal(input: AgentGoalCreateInput): Promise<AgentGoalView> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
         }
-        return {
-            dispatched: result?.dispatched ?? 0,
-            settled: result?.settled ?? 0,
-            startedRuns: started,
+        return this.goalService.createGoal(input)
+    }
+
+    async listGoals(status?: string, limit = 50): Promise<AgentGoalView[]> {
+        if (!this.goalService) return []
+        return this.goalService.listGoals(status, limit)
+    }
+
+    async getGoal(goalId: string): Promise<AgentGoalDetail> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
         }
+        return this.goalService.getGoal(goalId)
+    }
+
+    async runGoalNow(goalId: string): Promise<AgentGoalView> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
+        }
+        const goal = await this.goalService.runGoalNow(goalId)
+        if (goal.status === 'running' && goal.lastRunId) {
+            await this.manager.attach(goal.lastRunId).catch(() => undefined)
+        }
+        return goal
+    }
+
+    async pauseGoal(goalId: string): Promise<AgentGoalView> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
+        }
+        return this.goalService.pauseGoal(goalId)
+    }
+
+    async resumeGoal(goalId: string): Promise<AgentGoalView> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
+        }
+        return this.goalService.resumeGoal(goalId)
+    }
+
+    async cancelGoal(goalId: string): Promise<AgentGoalView> {
+        if (!this.goalService) {
+            throw new Error('LOCAL_GOAL_UNAVAILABLE: 本地目标需要可用的本地存储')
+        }
+        return this.goalService.cancelGoal(goalId)
     }
 
     /** One team round; any run it creates is claimed and driven immediately. */

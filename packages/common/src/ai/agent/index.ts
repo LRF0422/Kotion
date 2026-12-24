@@ -8,9 +8,11 @@
  */
 
 export { AgentClient } from './client'
+export { AGENT_GOALS_CHANGED_EVENT, notifyAgentGoalsChanged } from './goal-events'
 export { configureAgentClientFactory, createConfiguredAgentClient } from './client-factory'
 export type { AgentClientOptions } from './client'
 export type {
+    AgentGoalCreateInput,
     AgentGoalDetail,
     AgentGoalRunView,
     AgentGoalView,

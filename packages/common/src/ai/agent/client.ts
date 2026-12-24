@@ -6,6 +6,7 @@
  */
 
 import type {
+    AgentGoalCreateInput,
     AgentGoalDetail,
     AgentGoalView,
 } from './goal-state'
@@ -71,7 +72,12 @@ import type {
     AgentToolDecisionInput,
 } from './runtime-state'
 
-export type { AgentGoalDetail, AgentGoalRunView, AgentGoalView } from './goal-state'
+export type {
+    AgentGoalCreateInput,
+    AgentGoalDetail,
+    AgentGoalRunView,
+    AgentGoalView,
+} from './goal-state'
 
 const MAX_RECONNECTS = 5
 const RECONNECT_BASE_DELAY_MS = 500
@@ -632,6 +638,14 @@ export class AgentClient {
         )
         if (Array.isArray(data)) return data
         return Array.isArray(data?.goals) ? data.goals : []
+    }
+
+    /** Create a durable goal; the first run is scheduled by the goal ticker. */
+    async createGoal(input: AgentGoalCreateInput): Promise<AgentGoalView> {
+        return await this.request<AgentGoalView>('/goals', {
+            method: 'POST',
+            body: JSON.stringify(input),
+        })
     }
 
     /** One goal plus its attempt history (`Detail { goal, runs }`). */

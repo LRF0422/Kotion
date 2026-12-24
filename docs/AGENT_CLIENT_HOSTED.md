@@ -16,7 +16,8 @@
 > 团队已完全本地化（`LocalAgentTeams`）；服务端 `/teams/*`、`/teams/tools` 与 TeamService /
 > TeamScheduler / TeamController 已移除。记忆/画像读写与画像抽取、会话摘要也已迁移到客户端
 > （`LocalAgentMemory` / `LocalProfileExtractor` / `LocalThreadSummarizer`）；文中“记忆/画像/
-> 摘要是服务端状态 API”的描述均为历史设计。目标仍由服务端状态机 + 客户端 `/goals/tick` 驱动。
+> 摘要是服务端状态 API”的描述均为历史设计。目标也已在桌面端本地化（`LocalAgentGoals`，
+> 支持 once/manual/interval；cron/event 待补），服务端 Goal API 仅保留为 legacy。
 
 ---
 
@@ -599,7 +600,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | **P1 客户端引擎**（已完成） | `RunEngine`：主循环、状态机、工具挂起/恢复、checkpoint、事件追加、取消、截断续写 | 内存状态 API + 脚本化 LLM 的端到端测试：文本 run / 工具 run / 崩溃重放 / 取消 / 截断（`check:agent-runtime` 35 项） | 引擎能在无服务端 loop 的情况下跑完一个 run |
 | **P2 状态 API + UI 接线**（接近完成） | V52 + 全部端点；`host=client` 只建档；reconcile 排除 client run；取消走 heartbeat；checkpoint 保留客户端 schema 并可投影；`HostedAgentClient` 已通过 `configureAgentClientFactory` 注册，`useEditorAgent` 自动使用本地引擎。**剩：`seqCounters` 下线、RunStreamer gap、真实浏览器冒烟** | 客户端引擎接真 API 端到端；新建 run 100% host=client | 已完成代码路径切换 |
 | **P3 LLM 代理 + prompt/工具平权**（进行中） | `/llm/stream`、prompt 已落地；引擎内联 todos/scratchpad/run_state/memory/web/plan/delegate/wait/team 工具已落地；客户端会每 20s 认领无人执行的 client run | 工具矩阵逐项一致；目标/团队 run 能被在线客户端接管 | 客户端能力覆盖现有功能 |
-| **P4 目标/团队客户端化**（团队已本地化；目标仍云端） | 团队改由 `LocalAgentTeams` 在客户端持久化并执行 tick，服务端 TeamService/TeamScheduler/TeamController 与 `/teams/*` 已移除；目标仍由客户端每 20s 调 `/goals/tick`，服务端只做条件抢占/派发/结算 | 目标到点触发并验收；团队事件唤醒、成员 spawn 与消息收发 | 调度器不再跑在服务端 |
+| **P4 目标/团队客户端化**（均本地化） | 团队由 `LocalAgentTeams`、目标由 `LocalAgentGoals` 在客户端持久化并执行 tick；服务端 TeamService/TeamScheduler/TeamController 与 `/teams/*` 已移除；桌面 Goal 改走本地存储/runner/验收（once/manual/interval，cron/event 待补），服务端 Goal API 保留为 legacy | 目标到点触发并验收；团队事件唤醒、成员 spawn 与消息收发 | 调度器不再跑在服务端 |
 | **P5 删除服务端 loop**（已完成删除） | `AgentLoop` / `LoopHandle` / `ResumeGate` / `Delegator` / `GoalDispatcher` / `TeamDispatcher` / SSE `RunStreamer` 已删除；supervisor 只剩建档/查询/取消；resume/messages 端点移除 | 全仓构建 + 后端 410 个单测通过；`grep` 只剩注释 | 循环只剩客户端一条路径 |
 
 **每阶段的硬门槛**：同一段 LLM chunk 脚本，Java 与 TS 产出的**事件序列逐条相等**（除时间戳）；

@@ -108,7 +108,7 @@
       团队存在时 root chat 由 `HostedAgentClient` 绑定为 coordinator 或成员会话，
       `team_spawn/publish/inbox` 走本地总线，`tickTeam` 本地唤醒，成员会话写
       `LocalAgentSessions`（`session_kind=team_member`）。未创建团队时 chat 仍是普通 root run。
-      AgentAutomation 未登录可用（本地团队）；Goals tab 仅登录后显示。
+      AgentAutomation 未登录可用（本地目标与团队）。
       服务端 TeamService / TeamScheduler / TeamController / TeamStore 与 V51/V56 表代码已移除。
 - [x] 本地会话摘要：根 chat run completed 后由 `LocalThreadSummarizer` 生成/滚动摘要
       （默认每 6 条新增可见消息），存 `app.agent`；下一次 run 注入 per-turn context。
@@ -117,9 +117,10 @@
       `ProfileExtractor` 删除；会话标题工具抽到 `SessionTitle`，服务端不再注入线程摘要。
       服务端画像 API（`UserProfileController`）、`ProfileInjector`、`ProfileStore` 及画像实体/mapper
       也已删除；桌面端本地画像为唯一实现。
-- [ ] Goal 仍走 `/knowledge-agent`（需登录）。本地化进行中：`LocalAgentGoals`
-      （`app.goal`）已实现存储/调度/验收（once/manual/interval，run_completed/text）；
-      待接入 HostedAgentClient runner、Goals UI/创建入口，并补 cron/event。
+- [x] 本地 Goal：`LocalAgentGoals`（`app.goal`）保存 goal/attempt；Goals tab 无需登录可见，
+      可新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地会话/run 执行，终态本地验收
+      （`run_completed` 确定性，`text` 走本地 LLM）。支持 once/manual/interval。
+- [ ] Goal 的 cron/event 调度待补；服务端 Goal API/代码仍为 legacy，桌面不再调用。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
@@ -141,7 +142,7 @@
 ### P5 可选云模块（进行中）
 - [x] 未登录时隐藏账号/会员/协作入口：用户菜单显示「本地工作区 / 登录」，设置隐藏
       Subscription / Member，页面分享按钮、空间成员 tab、团队空间成员面板、首页「与我共享」
-      与消息中心入口隐藏；AgentAutomation 仍显示（本地团队），Goals tab 仅登录后显示
+      与消息中心入口隐藏；AgentAutomation 仍显示（本地目标与团队）
 - [x] 登录/会员只影响云模块；本地工作区始终无需登录
 - [x] 云模块的数据不落到本地 `domain.db`（members/collaboration/shares 仍委派 remote，不写本地表）
 - [x] 成员/邀请/分享/协作从 `SpacePageService` 拆出为 `SpaceCloudService`：

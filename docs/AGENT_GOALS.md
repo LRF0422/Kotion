@@ -1,9 +1,9 @@
 # 持久目标（client-hosted goals）
 
-> **本地优先桌面端（2026-12）**：持久目标正在本地化。`LocalAgentGoals`（`app.goal`）已实现
-> 本地 goal/attempt 存储、调度 tick、once/manual/interval 以及 run_completed/text 验收；
-> 当前 UI 与 run runner 尚未接入，Goals tab 仍走云端/登录后才显示。本地实现暂不支持 cron
-> 与 event 调度（待补）。
+> **本地优先桌面端（2026-12）**：目标已本地化。`LocalAgentGoals`（`app.goal`）保存
+> goal/attempt 并由 `HostedAgentClient` 的本地 runner 执行/验收；Goals tab 无需登录即可见，
+> 可新建、立即运行、暂停/恢复/取消。当前支持 once/manual/interval 与 run_completed/text
+> 判据；cron/event 调度待补。服务端 Goal API/代码保留为 legacy，桌面不再调用。
 >
 > 本文的「事件驱动」是**目标触发器**（一条事件触发一次目标验收），不是 agent team 的通信总线。
 > 团队总线、常驻主 Agent 与插件事件源见 [AGENT_TEAM.md](AGENT_TEAM.md)。
@@ -282,8 +282,8 @@ agent:
 ## 已知边界（P0 有意不做）
 
 - **没有域工具**：tick 不携带客户端 catalog，目标 run 只有内置 native tools，不能改文档/表格。
-- **UI**：设置 → Agent 自动化 提供目标列表/暂停/恢复/立即运行/取消（只管理已有目标；
-  创建仍由对话或 API 发起）。
+- **UI**：设置 → Agent 自动化 提供本地目标的创建、列表、详情、暂停/恢复/立即运行/取消；
+  桌面端创建入口已内置（服务端 API 仍保留为 legacy）。
 - **没有推送**：`blocked` 只落库，不主动通知；等客户端轮询/列表展示。
 - **没有 token 预算**：只有 `maxAttempts` / `maxSteps` / `deadline`；token 上限属 P1。
 - **没有目标级记忆**：run 仍用现有三层记忆；跨目标共享事实属 P3 黑板。
