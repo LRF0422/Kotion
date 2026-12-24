@@ -193,7 +193,8 @@ pnpm clean:packages         # Clean all dist directories
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
 - **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
-  已删除；桌面端本地画像为唯一实现。
+  已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
+  实体/mapper 与 `Goal*Test` 也已删除；桌面端本地画像与本地目标为唯一实现。
 - **尚未本地化**：插件 bundle 持久化/插件配置 SQLite（P4）与 chat session 的
   localStorage 首屏缓存清理。
 
@@ -374,22 +375,18 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 
 ## 持久目标（Goals，P0）
 
-目标是一等公民，run 是它的一次尝试。服务端实现（legacy）为 `agent_goal` / `agent_goal_run` /
-`agent_goal_event`（V50）+ `com.knowledge.agent.core.goal`（`GoalService` / `GoalEvaluator` /
-判据 / 事件收件箱）；桌面端已改用本地 `LocalAgentGoals`。
+目标是一等公民，run 是它的一次尝试。**服务端 Goal 实现已移除**：`com.knowledge.agent.core.goal`
+（`GoalService` / `GoalEvaluator` / `GoalScheduler` 等）、`GoalController` / DTO、`AgentGoal*`
+实体/mapper 与 `Goal*Test` 均已删除；V50 表保留为数据历史。桌面端由本地 `LocalAgentGoals`
+（`app.goal`）作为唯一实现。
 
-> **服务端 legacy 现状**：`GoalDispatcher` 与 `host=server` 的执行路径已删除。旧服务端目标由
-> 客户端每 20s 调 `POST /goals/tick` 驱动；桌面端已改用本地 `LocalAgentGoals`，不再调用该端点。
->
-> **本地优先桌面端**：目标已本地化。`LocalAgentGoals`（`app.goal`）保存 goal/attempt；
-> Goals tab 无需登录即可见，支持新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地
-> 会话/run 执行，终态由本地验收（`run_completed` 确定性，`text` 走本地 LLM）。
-> 当前支持 `once`/`manual`/`interval`/`cron`/`event`；服务端 Goal API/代码保留为 legacy，
-> 桌面不再调用。
+> **本地优先桌面端**：`LocalAgentGoals` 保存 goal/attempt/event；Goals tab 无需登录即可见，
+> 支持新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地会话/run 执行，终态由本地
+> 验收（`run_completed` 确定性，`text` 走本地 LLM）。当前支持
+> `once`/`manual`/`interval`/`cron`/`event`；本地页面保存会发布 `wiki/page.updated` 事件。
 
 详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
-本地自测 `pnpm --filter @kn/core check:agent-goals`；
-后端自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+本地自测 `pnpm --filter @kn/core check:agent-goals`。
 
 ## 常驻 Agent 团队（Team，客户端本地）
 
@@ -413,7 +410,7 @@ coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tick
 agent 循环、子 agent、团队与目标调度已迁到客户端执行；服务端状态 API 保留给旧客户端/旧数据。
 后端保留**状态存储**（legacy）+ 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
 不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
-上下文压缩 / 已保存技能编译 / 目标评估使用（桌面会话摘要与画像抽取已本地化）。
+上下文压缩 / 已保存技能编译使用（桌面会话摘要与画像抽取已本地化）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）
@@ -426,8 +423,8 @@ agent 循环、子 agent、团队与目标调度已迁到客户端执行；服�
 > 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
 > 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
 > 桌面端团队与目标 tick 均已本地化（`LocalAgentTeams` / `LocalAgentGoals`）；Goal 支持
-> `once`/`manual`/`interval`/`cron`/`event`。服务端 `team_*` 工具、`/teams/tick` 与
-> TeamService 已移除；服务端 Goal API 仍保留为 legacy。
+> `once`/`manual`/`interval`/`cron`/`event`。服务端 `team_*` 工具、`/teams/tick`、
+> TeamService 与 Goal 服务端实现均已移除。
 > 新增 agent 代码必须按「循环在客户端」设计，不要绕开 host 契约直接写 `agent_run_event`。
 
 ## Responsive / 响应式规范

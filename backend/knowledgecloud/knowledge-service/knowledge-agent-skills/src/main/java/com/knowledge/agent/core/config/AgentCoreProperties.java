@@ -86,7 +86,6 @@ public class AgentCoreProperties {
     private Skill skill = new Skill();
     private SessionTasks sessionTasks = new SessionTasks();
     private BgTask bgTask = new BgTask();
-    private Goal goal = new Goal();
     private Host host = new Host();
 
     /** Run loop / task lifecycle settings. */
@@ -435,56 +434,6 @@ public class AgentCoreProperties {
         private int maxListLimit = 200;
         /** Rows examined per sweep tick (bounds one scheduler run). */
         private int sweepLimit = 100;
-    }
-
-    /**
-     * Durable goals (server-scheduled autonomous runs).
-     *
-     * <p>See {@code docs/SUPER_AGENT_ROADMAP.md}. P0 dispatches only
-     * {@code host=server} goals: the run gets backend tools (web/memory/
-     * delegate) and no client catalog, so it needs no open window. The switch
-     * exists so a deployment can ship code before applying V50.
-     */
-    @Data
-    public static class Goal {
-        /**
-         * Master switch for the dispatcher. Off by default: a deployment must
-         * apply V50 before turning it on, or every tick would query a missing
-         * table.
-         */
-        private boolean enabled = false;
-        /** Dispatcher tick. */
-        private long sweepMs = 5000;
-        /** Goals examined per tick (dispatch + settle each). */
-        private int batchSize = 20;
-        /** Non-terminal goals per user (0 = unlimited). */
-        private int maxActivePerUser = 20;
-        /** Default attempts per trigger when the request omits it. */
-        private int defaultMaxAttempts = 3;
-        /** Default step budget for a goal run. */
-        private int defaultMaxSteps = 100;
-        /** A run suspended longer than this is treated as blocked (needs a human). */
-        private long suspendTimeoutSeconds = 600;
-        /** A dispatcher/settler claim older than this is reclaimed after a crash. */
-        private long staleClaimSeconds = 180;
-        /** Judge model for {@code text} criteria; empty = the goal/run model. */
-        private String judgeModel = "";
-        /** Max output tokens for one judge call. */
-        private int judgeMaxTokens = 400;
-        /** Retry backoff base: attempt N waits N * base seconds. */
-        private long retryBackoffSeconds = 30;
-        /** Delay before the first run when the caller does not set nextRunAt. */
-        private long initialDelaySeconds = 5;
-        /** Max characters accepted for one goal's objective. */
-        private int maxObjectiveChars = 8000;
-        /** Max characters accepted for criteria JSON. */
-        private int maxCriteriaChars = 8000;
-        /** Pending events kept per goal before new ones are rejected (0 = unlimited). */
-        private int maxPendingEventsPerGoal = 50;
-        /** Max characters of one event payload (it goes into the prompt). */
-        private int maxEventPayloadChars = 16000;
-        /** Max goals one ingested event may fan out to (bounds one HTTP call). */
-        private int maxEventFanoutGoals = 50;
     }
 
     /**

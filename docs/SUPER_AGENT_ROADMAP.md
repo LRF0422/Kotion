@@ -14,9 +14,9 @@
 
 | 阶段 | 状态 | 落点 |
 |---|---|---|
-| **P0** server-hosted goal + 调度/事件 | ✅ 已落地（60 个单测） | `script/migration/V50__agent_goal.sql`、`com.knowledge.agent.core.goal`、`/api/agent/v1/goals`；详见 [AGENT_GOALS.md](AGENT_GOALS.md) |
+| **P0** server-hosted goal + 调度/事件 | ✅ 服务端实现已移除；改为客户端 `LocalAgentGoals` | `packages/core/src/ai/host/local-agent-goals.ts`、`app.goal`；V50 迁移表保留为历史；详见 [AGENT_GOALS.md](AGENT_GOALS.md) |
 | **Team P0** 常驻主 Agent + 团队总线 | ✅ 已落地（本地优先改造后改为客户端 `LocalAgentTeams`；服务端 Team 已移除） | `packages/core/src/ai/host/local-agent-team.ts`、`app.team`、成员会话；详见 [AGENT_TEAM.md](AGENT_TEAM.md) |
-| **P0b** client-hosted goal（能改文档） | 未开始 | 需要 host 认领/租约 + 前端目标面板 |
+| **P0b** client-hosted goal（能改文档） | 部分完成 | 目标已由客户端 `LocalAgentGoals` 执行/验收并接入 Goals UI；文档域工具（能改页面）尚未接入 |
 | **P1** 证据平面 | 未开始 | `agent_observation` + effect 元数据 + guard |
 | **P2** 世界之手 | 未开始 | sandbox / browser / MCP |
 | **P3** 团队 | 未开始 | role + verifier + 黑板 |
@@ -25,6 +25,10 @@
 > P0 实际字段比 §4.1 少：用 `max_attempts` / `max_steps` / `deadline_at` 表达预算，
 > 没有 `budget_json` / `safety_json`（token 预算与安全白名单留到 P1）。这是有意的：
 > 先让调度/恢复/验收闭环，再扩展预算模型。
+>
+> **2026-12 更新**：服务端 Goal 实现（V50 对应的 Java/mapper/HTTP/测试）已移除；下文
+> server-hosted goal 的设计描述作为历史记录，当前实现见 `LocalAgentGoals` 与
+> [AGENT_GOALS.md](AGENT_GOALS.md)。
 
 ## 1. 先把 B / C 定义成可验收的东西
 

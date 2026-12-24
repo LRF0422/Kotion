@@ -92,7 +92,7 @@ make clean
   `/runs/{id}/claim|heartbeat|release|events|checkpoint|finalize|inputs|todos|state`。
   事件由客户端编号、服务端用 `baseSeq` CAS 裁决；checkpoint 保留客户端 schema（含 `inputMessageCount`）。
 - **LLM 网关（仅服务端内部）**：桌面端已直连模型厂商，`POST /api/agent/v1/llm/stream` 控制器与
-  SSE bridge 已删除；`LlmGateway` 仅供服务端上下文压缩 / 已保存技能编译 / 目标评估等内部调用。
+  SSE bridge 已删除；`LlmGateway` 仅供服务端上下文压缩 / 已保存技能编译等内部调用。
 - **断点恢复**：客户端事件写入 `agent_run_event`（batch 幂等），checkpoint 写 `agent_run_checkpoint`；
   崩溃/换页后另一 host 通过 claim 拿 checkpoint + 未消费 inputs 继续。`agent_run_terminal` 保证 finalize 只投影一次。
 - **记忆三层**：工作记忆（checkpoint/工具）、会话记忆（桌面端 `LocalThreadSummarizer` + 本地
@@ -102,14 +102,15 @@ make clean
   （子 run 由同一 host 驱动，父子关系仍用 `parent_run_id`，子 run 不投影进会话）。
 - **Plan 模式**：客户端引擎已恢复 `present_plan` + 批准前只读门禁
   （`agent_run_input` 的 `plan_decision` 携带批准/拒绝）。
-- **持久目标（V50）**：`GoalDispatcher` 已删除；客户端每 20s 调 `POST /goals/tick`，
-  由 `GoalScheduler` 做一次有界的条件抢占/派发/结算（不跑 loop），run 由客户端认领执行。
+- **持久目标（V50）**：服务端 Goal 实现已删除（`com.knowledge.agent.core.goal`、`GoalController`、
+  `AgentGoal*` 实体/mapper、`Goal*Test`、`agent.goal` 配置）。桌面端由 `LocalAgentGoals` 本地执行；
+  V50 表保留为历史。
 - **常驻 Agent 团队**：已完全本地化到桌面端 `LocalAgentTeams`（`app.team`）。服务端
   TeamService / TeamScheduler / TeamController / TeamStore 与 `/teams/*`、`/teams/tools` 已移除；
   V51/V56 迁移保留为历史。
-- **API**：`/api/agent/v1/**` 保留会话/run 状态/表单/账本/记忆/目标状态等端点 +
-  web 工具端点；`/llm/stream`、`/teams/*` 与画像端点已删除；SSE run 事件流（`RunStreamer`）
-  已删除，客户端用本地事件 channel。
+- **API**：`/api/agent/v1/**` 保留会话/run 状态/表单/账本/记忆等端点 +
+  web 工具端点；`/llm/stream`、`/teams/*`、`/goals/*` 与画像端点已删除；SSE run 事件流
+  （`RunStreamer`）已删除，客户端用本地事件 channel。
 - **DB 迁移 V7**（`script/migration/V7__agentcore.sql`）：agent_run / agent_run_event /
   agent_run_checkpoint / agent_long_memory / agent_thread。旧表保留数据不删。
 - **会话日志 + 投影（V26–V28）**：`agent_chat_session.model_messages_json` 是引擎维护的

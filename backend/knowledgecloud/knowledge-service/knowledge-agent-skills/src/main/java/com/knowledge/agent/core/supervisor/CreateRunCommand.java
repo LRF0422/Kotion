@@ -99,8 +99,6 @@ public class CreateRunCommand {
     /**
      * Whether creating this run cancels other active runs in the same
      * conversation (default true — a new user turn supersedes the old one).
-     * Goal-dispatched runs set false: a scheduled goal firing must never kill
-     * the user's in-flight chat.
      */
     private boolean cancelActive = true;
 

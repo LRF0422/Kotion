@@ -1,30 +1,32 @@
 # 持久目标（client-hosted goals）
 
-> **本地优先桌面端（2026-12）**：目标已本地化。`LocalAgentGoals`（`app.goal`）保存
-> goal/attempt 并由 `HostedAgentClient` 的本地 runner 执行/验收；Goals tab 无需登录即可见，
-> 可新建、立即运行、暂停/恢复/取消。当前支持 once/manual/interval 与 run_completed/text
-> 判据；once/manual/interval/cron/event 均已支持，本地页面保存会发布 `wiki/page.updated`
-> 事件。服务端 Goal API/代码保留为 legacy，桌面不再调用。
+> **本地优先桌面端（2026-12）**：目标已本地化，且**服务端 Goal 实现已移除**
+> （`com.knowledge.agent.core.goal`、`GoalController`/DTO、`AgentGoal*` 实体/mapper、
+> `Goal*Test` 与 `agent.goal` 配置）。`LocalAgentGoals`（`app.goal`）保存
+> goal/attempt/event，由 `HostedAgentClient` 的本地 runner 执行并验收；Goals tab 无需登录
+> 即可见，可新建、立即运行、暂停/恢复/取消。支持
+> `once`/`manual`/`interval`/`cron`/`event`，本地页面保存会发布 `wiki/page.updated` 事件。
 >
 > 本文的「事件驱动」是**目标触发器**（一条事件触发一次目标验收），不是 agent team 的通信总线。
 > 团队总线、常驻主 Agent 与插件事件源见 [AGENT_TEAM.md](AGENT_TEAM.md)。
 
-> 实现：`knowledge-service/knowledge-agent-skills` 的 `com.knowledge.agent.core.goal`
-> 迁移：`script/migration/V50__agent_goal.sql`
+> 本地实现：`packages/core/src/ai/host/local-agent-goals.ts`（`app.goal`）
+> 历史迁移：`script/migration/V50__agent_goal.sql`（V50 表保留，服务端代码已删除）
 > 路线图：[SUPER_AGENT_ROADMAP.md](SUPER_AGENT_ROADMAP.md) · 设计约束见其 §2
+>
+> **第 1 节起是已删除的服务端 Goal 内核的历史设计记录**。当前实现以本页顶部和
+> `packages/core/src/ai/host/local-agent-goals.ts` / `check:agent-goals` 为准。
 
 ## 一句话
 
-**目标是一等公民，run 是它的一次尝试。** 用户写下一个目标（一次性 / cron / 手动 / **事件驱动**），
-客户端每 20s 调 `POST /goals/tick`，服务端 `GoalScheduler` 只做一次有界的条件抢占/派发/结算
-（**不跑 loop**），新 run 一律 `host=client`，由在线客户端认领执行。run 终态后再 tick 结算判据，
-未过就退避重试或标记 `blocked` 等人处理。关掉应用、重启服务，状态都在；没有客户端在线时目标
-保持待派发。
+**目标是一等公民，run 是它的一次尝试。** 桌面端 `LocalAgentGoals` 保存
+goal/attempt/event，`HostedAgentClient` 创建本地 chat session/run 执行并按
+`run_completed`（确定性）或 `text`（本地 LLM）验收；支持一次性 / 手动 / 间隔 / cron /
+**事件驱动**，失败按退避重试或标记 `blocked`。关闭应用再打开，状态都在；没有服务端目标调度器。
 
-目标 run 的能力边界：派发时**不冻结客户端工具目录**（`setTools(空)`），客户端认领后由
-`AgentRunManager` 注入内置 native tools（`web_search` / `web_fetch` / `remember` / `delegate` /
-`update_todos` 等），因此目标**不能直接改文档/表格**；需要域工具时由 tick 携带目标会话的 catalog，
-属后续阶段。
+目标 run 的能力边界：本地 runner 目前只注入内置 native tools（`web_search` / `web_fetch` /
+`remember` / `delegate` / `update_todos` 等），因此目标**不能直接改文档/表格**；事件 payload
+只提供页面 `pageId/title/rev` 等元数据。需要域工具属后续阶段。
 
 ## 为什么不是「再加一个定时器」
 
@@ -301,6 +303,10 @@ agent:
   大 payload 会被截断。
 
 ## 测试
+
+服务端 `Goal*Test` 已随服务端实现删除；当前自测是
+`pnpm --filter @kn/core check:agent-goals`（服务层 + HostedAgentClient 端到端）。
+以下为已删除服务端实现的测试记录。
 
 ```bash
 cd backend/knowledgecloud

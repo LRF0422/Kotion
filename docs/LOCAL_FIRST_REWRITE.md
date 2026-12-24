@@ -86,7 +86,7 @@
 - [x] 桌面端不再回退后端 LLM 流式代理：未配置 Provider 时直接给出本地错误；
       模型目录只来自本地 Provider（空列表，不再请求 `/api/v1/models`）。
       后端 `/llm/stream` 控制器、SSE bridge、请求 DTO 与对应契约测试已删除；
-      服务端内部 `LlmGateway` 仍用于上下文压缩 / 已保存技能编译 / 目标评估。
+      服务端内部 `LlmGateway` 仍用于上下文压缩 / 已保存技能编译。
 - [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
       thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
       stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
@@ -121,7 +121,8 @@
       可新建、立即运行、暂停/恢复/取消；`HostedAgentClient` 用本地会话/run 执行，终态本地验收
       （`run_completed` 确定性，`text` 走本地 LLM）。支持 once/manual/interval/cron/event；
       本地页面保存会作为 `wiki/page.updated` 事件发布给事件目标。
-- [ ] 服务端 Goal API/代码仍为 legacy，桌面不再调用，待清理。
+- [x] 服务端 Goal 实现已删除：`com.knowledge.agent.core.goal`、`GoalController`/DTO、
+      `AgentGoal*` 实体/mapper、`Goal*Test` 与 `agent.goal` 配置；V50 表保留为历史。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，

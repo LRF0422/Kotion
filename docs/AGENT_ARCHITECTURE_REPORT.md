@@ -3,12 +3,12 @@
 > **2026-12 本地优先改造后更新**：桌面端 AI 已直连厂商，`/llm/stream` 代理已删除；常驻团队改为
 > 客户端 `LocalAgentTeams`（`app.team`），服务端 TeamService / TeamScheduler / TeamController /
 > TeamStore 与 V51/V56 表代码已移除；持久目标也已在桌面端本地化（`LocalAgentGoals`，
-> once/manual/interval/cron/event），服务端 Goal API 保留为 legacy。本文中的后端状态机/
-> 团队/代理描述为历史架构记录。
+> once/manual/interval/cron/event）；服务端 Goal 实现也已移除（V50 表保留为历史）。本文中的
+> 后端状态机/团队/代理描述为历史架构记录。
 >
 > 基于当前仓库真实代码（2026-12 工作区）整理。结论以代码为准，设计文档只作为佐证；文末列出关键文件索引与验证命令。
 >
-> 一句话概括：**Agent 的"大脑"（循环、工具执行、子 Agent、prompt 装配）已经整体搬到客户端渲染进程；后端退化为「运行状态存储 + 单写者租约 + 无状态 LLM 流式代理 + 出网能力 + 目标/团队状态机」。没有客户端在线时，任何 run 都不会自己推进。**
+> 一句话概括：**Agent 的"大脑"（循环、工具执行、子 Agent、prompt 装配）已经整体搬到客户端渲染进程；后端退化为「运行状态存储 + 单写者租约 + 出网能力」。无状态 LLM 代理、服务端目标与团队内核均已移除；没有客户端在线时，任何 run 都不会自己推进。**
 >
 > 2026-12-02 已针对第 6 节 P0–P3 做一轮修复（计费、finalize、host 单测、目标语义、Grounding Phase 0/1、审批恢复、目标/团队 UI、todos fence、gate、配额、体积降级、host 默认）；逐项状态与剩余项见第 6 节。
 
