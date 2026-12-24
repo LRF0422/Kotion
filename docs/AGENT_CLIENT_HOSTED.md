@@ -18,6 +18,15 @@
 > （`LocalAgentMemory` / `LocalProfileExtractor` / `LocalThreadSummarizer`）；文中“记忆/画像/
 > 摘要是服务端状态 API”的描述均为历史设计。目标也已在桌面端本地化（`LocalAgentGoals`，
 > 支持 once/manual/interval/cron/event）；服务端 Goal 实现已移除（V50 表保留为历史）。
+>
+> **状态 API 已移除（2026-12）**：桌面端 `HostedAgentClient` 始终使用 `LocalAgentState`
+> （无存储时退回内存），不再回退 HTTP state API；服务端 `AgentHostController` /
+> `ChatSessionController` / `SessionGroupController` / `SessionTaskController` /
+> `AgentToolCallController` / `AgentFormController` / `BgTaskController` /
+> `EditorAgentController` / `AgentRunDiscoveryController` 已删除。服务端仍保留内部 run
+> store（供已保存技能编译/历史数据）、无状态 `WebToolsController`（web_search/web_fetch）
+> 与可选云模块；本文中的 HTTP state API、`host=server` 状态端点、租约/checkpoint 服务端
+> 端点描述均为历史设计。
 
 ---
 
@@ -690,16 +699,16 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/engine/run-manager.ts` | 传输无关的 run 管理（claim/attach/事件/串行驱动/心跳/恢复），`HostedAgentClient` 只剩产品端口 |
 | `packages/common/src/ai/host/engine/run-manager.check.ts` | 24 项适配器级集成自检：创建→流→工具→resume→换 host 恢复→取消 |
 | `packages/common/src/ai/host/engine/native-tools.ts` | 引擎内联工具：todos/scratchpad/run_state/memory/web/plan + `delegate` / `wait_for_children`（子 run） |
-| `packages/core/src/ai/host/api-transport.ts` | 状态 API 的 HTTP 实现（映射 `AgentStateError`） |
+| ~~`packages/core/src/ai/host/api-transport.ts` 状态 API 部分~~ | 已删除；现文件只保留无状态 web 能力端口 |
 | `packages/core/src/ai/host/local-llm-transport.ts` | 客户端直连 Provider 的流式客户端（OpenAI-compatible / Anthropic Messages；不再使用 `/llm/stream`） |
-| `packages/core/src/ai/host/api-transport.ts` | 状态 API + 无状态 web 能力（`/tools/web_search|web_fetch`） |
+| `packages/core/src/ai/host/api-transport.ts` | 仅无状态 web 能力（`/tools/web_search|web_fetch`）；HTTP state API 客户端已删除 |
 | `backend/.../core/web/WebToolsController.java` | 无状态出网能力端点（服务端 key / CORS） |
 | `packages/core/src/ai/host/run-host.ts` | 客户端 run 宿主：create/claim/attach/submit/tick/detach（拒绝 `host=server`） |
 | `packages/core/src/ai/host/hosted-agent-client.ts` | `AgentClient` 的本地实现：引擎 + 事件 channel + 心跳 + 恢复，已注册为宿主默认客户端 |
 | `packages/common/src/ai/agent/client-factory.ts` | 宿主客户端工厂缝（core 注册、hooks 取用，避免 common→core 依赖） |
 | `backend/.../script/migration/V52__agent_host.sql` | 租约/信封/输入/事件批次/终态/在线客户端 6 表 + 幂等 ALTER |
-| `backend/.../core/host/*` | 租约、事件追加 CAS、checkpoint、inputs、finalize 的服务端实现 |
-| `backend/.../core/web/AgentHostController.java` | 状态 API 端点（claim/heartbeat/release/events/checkpoint/finalize/inputs/todos/state） |
+| ~~`backend/.../core/host/*`~~ | HTTP state API 已删除；服务端内部 run store/已保存技能编译仍保留部分实现 |
+| ~~`backend/.../core/web/AgentHostController.java`~~ | 已删除；本地 `LocalAgentState` 承载状态 |
 | ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；桌面端改为直连厂商，`LlmGateway` 仅供服务端内部上下文压缩/已保存技能编译 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（76 passed）、

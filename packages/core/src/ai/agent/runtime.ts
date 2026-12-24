@@ -18,12 +18,12 @@ import {
     configureAgentStreamBudget,
     configureAgentTransport,
     createConfiguredAgentClient,
+    createMemoryStorage,
     resolveStorage,
     type AgentPersistence,
 } from '@kn/common'
 import { RunLock, RunStore } from './browser-persistence'
 import { SqliteAgentRunStore } from './sqlite-persistence'
-import { createAgentStateApi } from '../host/api-transport'
 import { createLocalFirstAgentLlmClient } from '../host/local-llm-transport'
 import { installLocalModelCatalog } from '../local-ai-config'
 import { LocalAgentState } from '../host/local-agent-state'
@@ -72,27 +72,22 @@ export function registerAgentRuntime(): void {
     // ready before the first client is constructed.
     configureAgentClientFactory(() => {
         if (!hosted) {
-            // The run ledger is local when the host has durable storage
-            // (Electron SQLite); only a build without storage falls back to the
-            // old HTTP state transport.
-            const storage = resolveStorage()
-            const sessions = storage ? new LocalAgentSessions(storage) : undefined
-            const memory = storage ? new LocalAgentMemory(storage) : undefined
-            const toolCalls = storage ? new LocalAgentToolCalls(storage) : undefined
+            // The run ledger is always local. Without a configured storage
+            // service (SSR, tests, a failed bootstrap) it falls back to session
+            // memory — never to the removed server state API.
+            const storage = resolveStorage() ?? createMemoryStorage()
+            const sessions = new LocalAgentSessions(storage)
+            const memory = new LocalAgentMemory(storage)
+            const toolCalls = new LocalAgentToolCalls(storage)
             hosted = new HostedAgentClient({
-                state: storage
-                    ? new LocalAgentState(storage, {
-                          ...(sessions ? { sessions } : {}),
-                          ...(memory ? { memory } : {}),
-                      })
-                    : createAgentStateApi(),
+                state: new LocalAgentState(storage, { sessions, memory }),
                 llm: createLocalFirstAgentLlmClient(),
-                ...(sessions ? { sessions } : {}),
-                ...(memory ? { memory } : {}),
-                ...(toolCalls ? { toolCalls } : {}),
-                ...(sessions && memory ? { profileExtraction: true } : {}),
-                ...(sessions ? { threadSummary: true } : {}),
-                ...(storage ? { storage } : {}),
+                sessions,
+                memory,
+                toolCalls,
+                profileExtraction: true,
+                threadSummary: true,
+                storage,
             })
         }
         return hosted

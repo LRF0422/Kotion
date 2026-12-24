@@ -35,7 +35,7 @@ class AgentCoreScanTest {
         for (Class<?> type : new Class<?>[] {
                 HostLeaseStore.class,
                 DefaultRunSupervisor.class,
-                com.knowledge.agent.core.web.EditorAgentController.class }) {
+                com.knowledge.agent.core.web.WebToolsController.class }) {
             assertTrue(type.getPackage().getName().startsWith("com.knowledge.agent."),
                     type.getName() + " must live inside com.knowledge.agent.*");
         }

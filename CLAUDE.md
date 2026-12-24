@@ -141,7 +141,8 @@ pnpm clean:packages         # Clean all dist directories
 - **文件**：本地 `files.db` + blob + `knfile://` 协议；fileService 与 file-manager 的
   file-center API 都走本地适配（`file.*` 能力组）。
 - **AI 运行账本**：`LocalAgentState`（`app.agent` 命名空间，桌面 SQLite）承载
-  run/事件/lease/checkpoint/input；`HostedAgentClient` 有本地存储时不再把状态写到服务端。
+  run/事件/lease/checkpoint/input；`HostedAgentClient` 始终使用本地状态（无存储时内存），
+  不再回退 HTTP state API；服务端 agent 状态 HTTP 控制器已删除。
 - **AI 模型直连**：`packages/core/src/ai/local-ai-config.ts` + `ai/host/local-llm-transport.ts`
   在 设置 → 账号 → AI 模型 配置 Provider 后直接流式调用厂商；支持 OpenAI-compatible
   `/chat/completions` 与 Anthropic Messages `/v1/messages`（Claude），设置面板可选协议。
@@ -210,7 +211,9 @@ pnpm clean:packages         # Clean all dist directories
 - **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
-  实体/mapper 与 `Goal*Test` 也已删除；桌面端本地画像与本地目标为唯一实现。
+  实体/mapper 与 `Goal*Test` 也已删除；agent 状态 HTTP 控制器（AgentHost/ChatSession/
+  SessionGroup/SessionTask/ToolCall/Form/BgTask/EditorAgent/RunDiscovery）已删除；桌面端
+  本地画像、本地目标与本地 run/tool 状态的唯一实现。
 - **仍留在 localStorage 的桌面协调键**：Agent SDK 的跨标签锁心跳（`agentcore:lock:*`，Web Locks
   的兼容回退）、`HostedAgentClient` 的 host/device id、AI Assistant 的编辑器会话 id 等；
   run 句柄/工具结果恢复缓存已迁到 `app.agent-run`。这些不是核心数据，详见
@@ -425,11 +428,15 @@ coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tick
 
 ## 客户端宿主化 / 存算分离（P0 契约）
 
-agent 循环、子 agent、团队与目标调度已迁到客户端执行；服务端状态 API 保留给旧客户端/旧数据。
-后端保留**状态存储**（legacy）+ 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
-不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
-上下文压缩 / 已保存技能编译使用（桌面会话摘要与画像抽取已本地化）。
-单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
+agent 循环、子 agent、团队与目标调度已迁到客户端执行；桌面端 `HostedAgentClient` 始终使用
+本地 `LocalAgentState`（无存储时内存），不再回退服务端状态 API；AgentHost/ChatSession/
+SessionGroup/SessionTask/ToolCall/Form/BgTask/EditorAgent/RunDiscovery HTTP 控制器已删除。
+后端保留出网能力端点（web_search/web_fetch）、可选云（账号/会员/协作/插件市场/已保存技能/用量）
+与内部 run store（供已保存技能编译/历史数据）；桌面端 AI 已直连厂商，不再调用后端的无状态
+LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部上下文压缩 / 已保存
+技能编译使用（桌面会话摘要与画像抽取已本地化）。
+单写者靠本地/服务端状态层的租约 + `fencingToken`，事件由客户端编号、状态层用
+`baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）
 - 宿主实现：`packages/core/src/ai/host/`（状态与 LLM 传输、`HostedAgentClient`、`ClientRunHost`）
@@ -439,7 +446,7 @@ agent 循环、子 agent、团队与目标调度已迁到客户端执行；服�
 
 > 服务端 `AgentLoop` / 循环调度 / `GoalDispatcher` / `TeamDispatcher` / SSE run 流 / 服务端委派已删除；
 > 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
-> 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
+> 新 run（含目标/团队 run）只落本地状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
 > 桌面端团队与目标 tick 均已本地化（`LocalAgentTeams` / `LocalAgentGoals`）；Goal 支持
 > `once`/`manual`/`interval`/`cron`/`event`。服务端 `team_*` 工具、`/teams/tick`、
 > TeamService 与 Goal 服务端实现均已移除。

@@ -167,7 +167,13 @@
 
 ### P6 后端清理与验证
 - [x] 删除桌面端不再使用的后端 `/llm/stream` 控制器、SSE bridge、请求 DTO、工具参数索引器与 `LlmProxyContractTest`
-- [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
+- [x] 删除服务端 agent 状态 HTTP 控制器：`AgentHostController`、`ChatSessionController`、
+      `SessionGroupController`、`SessionTaskController`、`AgentToolCallController`、
+      `AgentFormController`、`BgTaskController`、`EditorAgentController`、
+      `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
+      `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端内部 run store /
+      已保存技能编译、无状态 web 能力与可选云模块保留。
+- [ ] 文件中心/插件市场/已保存技能等可选云控制器保留（登录后使用）；不再有 AI 核心状态 HTTP API。
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
 - 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
