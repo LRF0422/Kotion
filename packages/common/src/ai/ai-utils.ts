@@ -7,7 +7,7 @@
  * text-delta events are surfaced; run.failed rejects the stream.
  */
 
-import { AgentClient } from './agent'
+import { AgentClient, createConfiguredAgentClient } from './agent'
 import type { AgentChatMessage } from './agent/types'
 
 export interface StreamTextOptions {
@@ -20,9 +20,18 @@ export interface StreamTextOptions {
 }
 
 // Constructed lazily: AgentClient resolves the host transport on first use, and
-// this module may be imported before the app registers the runtime.
+// this module may be imported before the app registers the runtime. Prefer the
+// configured client (client-hosted run loop + local LLM) once it exists; only
+// a build without a registered runtime falls back to the direct HTTP client.
 let defaultClient: AgentClient | null = null
-const getDefaultClient = (): AgentClient => (defaultClient ??= new AgentClient())
+const getDefaultClient = (): AgentClient => {
+    const configured = createConfiguredAgentClient()
+    if (configured) {
+        defaultClient = configured
+        return configured
+    }
+    return (defaultClient ??= new AgentClient())
+}
 
 /**
  * Stream plain text from the AgentCore backend given a full message list

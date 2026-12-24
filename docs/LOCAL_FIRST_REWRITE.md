@@ -89,8 +89,16 @@
       设置面板、starter suggestions、原生 `remember/recall_memory/forget_memory` 都走本地。
       root run 的 per-turn context 注入本地长期记忆（user/space/page，top 5）与已同意画像
       （confidence ≥ 55，top 6，最多 600 字符）。
+- [x] 内联 AI（translate / polish / 文本生成等 noTools run）通过配置好的
+      `HostedAgentClient` 走本地 run + 本地 LLM；这类运行不创建 chat session，
+      也不注入 root 记忆上下文。
+- [x] 会话恢复：`HostedAgentClient.getThread` / `listActiveRuns` 改查本地
+      session + run 账本（chunked run 也按 chunk-aware 方式读取），刷新/崩溃后的
+      活动 run 发现、接管和 orphan recovery 不再依赖 `/threads` 与 `/runs`。
 - [ ] Goal / Team 仍走 `/knowledge-agent`；会话摘要（thread summary）尚未本地化；
       画像目前只有用户手写 trait，没有本地抽取模型。
+- [ ] 前端工具调用账本仍先调用 `/runs/{id}/tool-calls/*`，失败才回退到本地 journal
+      （执行本身可离线，但审批/中断状态的跨刷新恢复还不完整）。
 - [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
 - 保留后端 LLM 代理代码仅用于可选云模块或删除
 

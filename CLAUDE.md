@@ -154,7 +154,12 @@ pnpm clean:packages         # Clean all dist directories
   `__large/`，绕开单值 2 MiB 限制。
   - per-turn context 现在包含客户端 `contextNote`、本地长期记忆（user/space/page，top 5）
     与已同意画像（confidence ≥ 55，top 6，最多 600 字符）。
+  - `HostedAgentClient.getThread` / `listActiveRuns` 也查本地 session/run（含 chunked run 的
+    chunk-aware 读取），刷新后的活动 run 发现、接管与 orphan recovery 不再打 `/threads`、`/runs`。
+  - 内联 AI（translate/polish 等 `noTools` run）通过配置好的宿主客户端走本地 run/本地 LLM；
+    这类运行不建 chat session、不注入 root 记忆。
   - chat session 的 UI 索引仍有一份 localStorage 首屏缓存，SQLite 是权威。
+  - 前端工具调用账本仍先调 `/runs/{id}/tool-calls/*`，失败才回到本地 journal。
 - **AI 记忆 / 画像**：`LocalAgentMemory`（`ai/host/local-agent-memory.ts`）把长期记忆存
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生

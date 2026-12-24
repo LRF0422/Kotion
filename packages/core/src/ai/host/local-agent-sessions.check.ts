@@ -39,7 +39,10 @@ class MemoryStorage {
         const limit = options.limit ?? 500;
         const page = keys.slice(0, limit);
         return {
-            entries: page.map((key) => ({ key, value: this.entries.get(key) })),
+            entries: page.map((key) => ({
+                key: key.slice(options.namespace.length + 1),
+                value: this.entries.get(key),
+            })),
             cursor: keys.length > limit ? "next" : null,
         };
     }
@@ -264,6 +267,20 @@ async function main(): Promise<void> {
             childSession?.sessionKind === "subagent" &&
             childSession?.agentName === "Nova",
         childSession,
+    );
+
+    await state.createRun({
+        clientRequestId: "req-inline-1",
+        conversationId: "inline-test",
+        host: "client",
+        mode: "execute",
+        noTools: true,
+        instruction: "translate",
+        messages: [{ role: "user", content: "hello" }],
+    } as any);
+    check(
+        "an inline noTools run does not create a chat session",
+        (await sessions.getChatSession("inline-test")) === null,
     );
 
     console.log("\n" + pass + " passed, " + fail + " failed");

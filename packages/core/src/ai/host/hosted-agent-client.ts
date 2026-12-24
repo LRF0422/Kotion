@@ -15,6 +15,7 @@ import {
     AgentStateError,
     defaultAgentPromptBuilder,
     notifyAgentSessionsChanged,
+    type AgentActiveRun,
     type AgentChatSession,
     type AgentEvent,
     type AgentHostStateApi,
@@ -24,6 +25,8 @@ import {
     type AgentProfileTrait,
     type AgentPromptBuilder,
     type AgentSessionGroup,
+    type AgentActiveRunView,
+    type ThreadView,
     type CreateMemoryInput,
     type ListMemoryParams,
     type MemoryItem,
@@ -56,11 +59,13 @@ export interface HostedAgentClientOptions {
 
 export class HostedAgentClient extends AgentClient {
     private readonly manager: AgentRunManager
+    private readonly state: AgentHostStateApi
     private readonly sessions?: LocalAgentSessions
     private readonly memory?: LocalAgentMemory
 
     constructor(options: HostedAgentClientOptions) {
         super()
+        this.state = options.state
         this.sessions = options.sessions
         this.memory = options.memory
         const hostId = options.hostId ?? resolveHostId()
@@ -220,6 +225,53 @@ export class HostedAgentClient extends AgentClient {
     async setProfileConsent(enabled: boolean): Promise<void> {
         if (!this.memory) return super.setProfileConsent(enabled)
         await this.memory.setProfileConsent(enabled)
+    }
+
+    // ------------------------------------------------------------------
+    // local run discovery / thread pointer
+    // ------------------------------------------------------------------
+
+    async listActiveRuns(conversationId?: string | null, limit = 20): Promise<AgentActiveRunView[]> {
+        const local = (this.state as AgentHostStateApi & { listActiveRuns?: () => Promise<AgentActiveRun[]> }).listActiveRuns;
+        if (!local) return super.listActiveRuns(conversationId, limit);
+        const runs = await local.call(this.state);
+        return runs
+            .filter((run) => !conversationId || run.conversationId === conversationId)
+            .sort((a, b) => (b.updateTime ?? 0) - (a.updateTime ?? 0))
+            .slice(0, Math.max(1, limit))
+            .map((run) => ({
+                runId: run.runId,
+                conversationId: run.conversationId,
+                status: run.status,
+                lastSeq: run.lastSeq,
+                updatedAt: run.updateTime,
+            }));
+    }
+
+    async getThread(conversationId: string, strict = false): Promise<ThreadView | null> {
+        if (!this.sessions) return super.getThread(conversationId, strict);
+        try {
+            const [session, active] = await Promise.all([
+                this.sessions.getChatSessionMeta(conversationId),
+                this.listActiveRuns(conversationId, 1),
+            ]);
+            if (!session && !active.length) return null;
+            const lastUpdate = Math.max(
+                session?.updatedAt ?? 0,
+                active[0]?.updatedAt ?? 0,
+                session?.createdAt ?? 0,
+            );
+            return {
+                threadId: conversationId,
+                ...(session?.title ? { title: session.title } : {}),
+                ...(active[0]?.runId ? { activeRunId: active[0].runId } : {}),
+                ...(session?.createdAt ? { createTime: session.createdAt } : {}),
+                ...(lastUpdate ? { updateTime: lastUpdate } : {}),
+            };
+        } catch (error) {
+            if (strict) throw error;
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------

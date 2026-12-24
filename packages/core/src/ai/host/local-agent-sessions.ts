@@ -630,6 +630,11 @@ export class LocalAgentSessions {
         return { ...session, messages, messageCount: messages.length };
     }
 
+    /** Metadata-only lookup for thread pointers and recovery. */
+    async getChatSessionMeta(sessionId: string): Promise<AgentChatSession | null> {
+        return this.readSession(sessionId);
+    }
+
     async saveChatSession(sessionId: string, input: SaveAgentChatSessionInput): Promise<void> {
         await this.serialize(`session/${sessionId}`, async () => {
             const now = this.now();

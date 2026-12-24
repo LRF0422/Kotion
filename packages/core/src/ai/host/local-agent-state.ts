@@ -128,14 +128,19 @@ export class LocalAgentState implements AgentHostStateApi {
         const runs: StoredRun[] = [];
         let cursor: string | null = null;
         do {
-            const page: { entries: Array<{ value: StoredRun }>; cursor: string | null } =
+            const page: { entries: Array<{ key: string; value: StoredRun }>; cursor: string | null } =
                 await this.storage.list<StoredRun>({
                     namespace: NAMESPACE,
                     prefix: "run/",
                     limit: 200,
                     cursor,
                 });
-            for (const entry of page.entries) runs.push(entry.value);
+            for (const entry of page.entries) {
+                // Large run records are chunk manifests at the primary key; read
+                // them through the chunk-aware helper so recovery sees the run.
+                const run = await getLargeValue<StoredRun>(this.storage, NAMESPACE, entry.key);
+                if (run) runs.push(run);
+            }
             cursor = page.cursor;
         } while (cursor);
         return runs;
@@ -158,9 +163,13 @@ export class LocalAgentState implements AgentHostStateApi {
             // The client only sends the new user turn. Assemble the conversation
             // history (and the per-turn context block) before freezing it into
             // the envelope, exactly as the server's session projector used to.
+            // Pure-text (`noTools`) runs are inline helper calls (translate,
+            // polish, …), not chat turns. Keep their run durable, but do not
+            // create a chat session or inject root memory/profile context.
+            const persistSession = Boolean(this.sessions && !request.noTools);
             // Delegated children belong to their parent's session tree; mark the
             // child session so the local sidebar can render it under the parent.
-            if (request.parentRunId && this.sessions) {
+            if (request.parentRunId && persistSession && this.sessions) {
                 const parent = await this.readRun(request.parentRunId);
                 if (parent) {
                     await this.sessions.markChildSession(request.conversationId, {
@@ -175,7 +184,7 @@ export class LocalAgentState implements AgentHostStateApi {
             // chat, so it fails open to no lines.
             let memoryLines: string[] = [];
             let profileLines: string[] = [];
-            if (rootRun && this.memory) {
+            if (rootRun && persistSession && this.memory) {
                 try {
                     const injection = await this.memory.buildInjection({
                         spaceId: request.spaceId,
@@ -187,7 +196,7 @@ export class LocalAgentState implements AgentHostStateApi {
                     console.warn("[agent] memory injection failed", error);
                 }
             }
-            const messages = this.sessions
+            const messages = persistSession && this.sessions
                 ? await this.sessions.prepareHistory(
                       request.conversationId,
                       request.messages,
@@ -388,7 +397,7 @@ export class LocalAgentState implements AgentHostStateApi {
             this.assertFence(run, fence, false);
             if (projection) {
                 run.finalProjection = projection;
-                if (this.sessions) {
+                if (this.sessions && !run.envelope.noTools) {
                     // Project the run's model log into the local chat session
                     // before finalizing; a failure here retries the whole finalize.
                     await this.sessions.recordProjection(run.conversationId, projection);

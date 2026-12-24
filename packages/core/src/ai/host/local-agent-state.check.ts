@@ -44,7 +44,10 @@ class MemoryStorage {
         const limit = options.limit ?? 500;
         const page = keys.slice(0, limit);
         return {
-            entries: page.map((key) => ({ key, value: this.entries.get(key) })),
+            entries: page.map((key) => ({
+                key: key.slice(options.namespace.length + 1),
+                value: this.entries.get(key),
+            })),
             cursor: keys.length > limit ? "next" : null,
         };
     }
@@ -167,6 +170,21 @@ async function main(): Promise<void> {
     const restored = await second.readEvents(created.runId, 0);
     checkEqual("events survive a reload", restored.map((event) => event.seq), [1, 2, 3]);
     checkEqual("terminal status survives a reload", (await second.getRunState(created.runId)).status, "COMPLETED");
+
+    console.log("\nChunked run discovery");
+    const big = await second.createRun({
+        clientRequestId: "req-big",
+        conversationId: "conv-big",
+        host: "client",
+        mode: "execute",
+        messages: [{ role: "user", content: "x".repeat(1_200_000) }],
+    } as any);
+    const active = await second.listActiveRuns();
+    check(
+        "a large chunked run is still found by the active-run scan",
+        active.some((run) => run.runId === big.runId),
+        active.map((run) => run.runId),
+    );
 
     console.log("\n" + pass + " passed, " + fail + " failed");
     if (fail > 0) process.exit(1);

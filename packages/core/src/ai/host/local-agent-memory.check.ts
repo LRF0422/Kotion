@@ -41,7 +41,10 @@ class MemoryStorage {
         const start = options.cursor ? Number(options.cursor) : 0;
         const page = keys.slice(start, start + limit);
         return {
-            entries: page.map((key) => ({ key, value: this.entries.get(key) })),
+            entries: page.map((key) => ({
+                key: key.slice(options.namespace.length + 1),
+                value: this.entries.get(key),
+            })),
             cursor: start + limit < keys.length ? String(start + limit) : null,
         };
     }
