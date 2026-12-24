@@ -11,24 +11,25 @@
 > **本地优先改造后（2026-12）**：桌面端模型调用已改为**客户端直连厂商**（OpenAI-compatible /
 > Anthropic Messages，见 `packages/core/src/ai/host/local-llm-transport.ts` 与
 > [LOCAL_FIRST_REWRITE.md](../LOCAL_FIRST_REWRITE.md)），不再调用 `/llm/stream`。本文中
-> D1 的后端无状态 LLM 代理描述保留为历史设计；HTTP 代理控制器/SSE bridge 已删除，
-> `LlmGateway` 仅供服务端内部上下文压缩与已保存技能编译使用（桌面会话摘要与画像抽取已本地化）。
+> D1 的后端无状态 LLM 代理描述保留为历史设计；服务端 LLM/模型目录/SavedSkill/RemoteSkill/
+> 上下文压缩代码也已删除，桌面模型调用与本地 Provider 目录是唯一实现。
 > 团队已完全本地化（`LocalAgentTeams`）；服务端 `/teams/*`、`/teams/tools` 与 TeamService /
 > TeamScheduler / TeamController 已移除。记忆/画像读写与画像抽取、会话摘要也已迁移到客户端
 > （`LocalAgentMemory` / `LocalProfileExtractor` / `LocalThreadSummarizer`）；文中“记忆/画像/
 > 摘要是服务端状态 API”的描述均为历史设计。目标也已在桌面端本地化（`LocalAgentGoals`，
 > 支持 once/manual/interval/cron/event）；服务端 Goal 实现已移除（V50 表保留为历史）。
 >
-> **状态 API 已移除（2026-12）**：桌面端 `HostedAgentClient` 始终使用 `LocalAgentState`
-> （无存储时退回内存），不再回退 HTTP state API；服务端 `AgentHostController` /
+> **状态 API/AI 后端已移除（2026-12）**：桌面端 `HostedAgentClient` 始终使用
+> `LocalAgentState`（无存储时退回内存），不再回退 HTTP state API；服务端 `AgentHostController` /
 > `ChatSessionController` / `SessionGroupController` / `SessionTaskController` /
 > `AgentToolCallController` / `AgentFormController` / `BgTaskController` /
-> `EditorAgentController` / `AgentRunDiscoveryController` 已删除。服务端仍保留内部 run
-> store（供已保存技能编译/历史数据）、无状态 `WebToolsController`（web_search/web_fetch）
-> 与可选云模块；对应 host/supervisor/session/task/bgtask/state/memory/run-event 服务、
-> 实体/mapper 与测试已清理（仅保留 `RunStore`/`CheckpointStore`/`AgentRun` 供已保存技能编译
-> 与用量统计）。本文中的 HTTP state API、`host=server` 状态端点、租约/checkpoint 服务端
-> 端点描述均为历史设计。
+> `EditorAgentController` / `AgentRunDiscoveryController` 已删除。对应 host/supervisor/session/
+> task/bgtask/state/memory/run-event 服务、`LlmGateway`/`LlmClientFactory`/`/llm/stream`/
+> `ChatEndpoint`/`ModelController`、`SavedSkill*`/`RemoteSkill*`、`ContextManager`/
+> `ToolGateway`/`RunStore`/`CheckpointStore` 及其实体/mapper/测试也已清理。服务端只保留
+> 无状态 `WebToolsController`（web_search/web_fetch）、用量/订阅接口，以及账号/会员/协作/
+> 插件市场等可选云。本文中的 HTTP state API、`host=server` 状态端点、租约/checkpoint、
+> 服务端 LLM 与已保存技能编译描述均为历史设计。
 
 ---
 
@@ -702,16 +703,16 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/engine/run-manager.check.ts` | 24 项适配器级集成自检：创建→流→工具→resume→换 host 恢复→取消 |
 | `packages/common/src/ai/host/engine/native-tools.ts` | 引擎内联工具：todos/scratchpad/run_state/memory/web/plan + `delegate` / `wait_for_children`（子 run） |
 | ~~`packages/core/src/ai/host/api-transport.ts` 状态 API 部分~~ | 已删除；现文件只保留无状态 web 能力端口 |
-| `packages/core/src/ai/host/local-llm-transport.ts` | 客户端直连 Provider 的流式客户端（OpenAI-compatible / Anthropic Messages；不再使用 `/llm/stream`） |
+| `packages/core/src/ai/host/local-llm-transport.ts` | 客户端直连 Provider 的流式客户端（OpenAI-compatible / Anthropic Messages；服务端 LLM 代码已删除） |
 | `packages/core/src/ai/host/api-transport.ts` | 仅无状态 web 能力（`/tools/web_search|web_fetch`）；HTTP state API 客户端已删除 |
 | `backend/.../core/web/WebToolsController.java` | 无状态出网能力端点（服务端 key / CORS） |
 | `packages/core/src/ai/host/run-host.ts` | 客户端 run 宿主：create/claim/attach/submit/tick/detach（拒绝 `host=server`） |
 | `packages/core/src/ai/host/hosted-agent-client.ts` | `AgentClient` 的本地实现：引擎 + 事件 channel + 心跳 + 恢复，已注册为宿主默认客户端 |
 | `packages/common/src/ai/agent/client-factory.ts` | 宿主客户端工厂缝（core 注册、hooks 取用，避免 common→core 依赖） |
 | `backend/.../script/migration/V52__agent_host.sql` | 租约/信封/输入/事件批次/终态/在线客户端 6 表 + 幂等 ALTER |
-| ~~`backend/.../core/host/*`~~ | HTTP state API 已删除；服务端内部 run store/已保存技能编译仍保留部分实现 |
+| ~~`backend/.../core/host/*`~~ | 已删除；服务端不再保留 run/checkpoint store 或已保存技能编译 |
 | ~~`backend/.../core/web/AgentHostController.java`~~ | 已删除；本地 `LocalAgentState` 承载状态 |
-| ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；桌面端改为直连厂商，`LlmGateway` 仅供服务端内部上下文压缩/已保存技能编译 |
+| ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；服务端 `LlmGateway`/`LlmClientFactory`/`ChatEndpoint`/`ModelController` 及已保存技能编译也已删除 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（76 passed）、
 `pnpm --filter @kn/common check:agent-runtime`（112 passed）、

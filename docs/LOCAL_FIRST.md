@@ -25,8 +25,8 @@
 > **AI 已安装技能**由 `StorageServiceSkillStorage` 写 `app.skills`；旧的 `kn_installed_skills`
 > 首次加载迁移后删除，无 storage 时才回退 `LocalSkillStorage`。
 > `HostedAgentClient` 始终使用本地 `LocalAgentState`（无存储时内存），服务端 agent 状态
-> HTTP 控制器已删除；服务端只保留无状态 web 能力、可选云与内部已保存技能/历史 run store
-> （`RunStore`/`CheckpointStore`/`AgentRun`）。host/session/task/memory 等状态服务已清理。
+> HTTP 控制器、host/session/task/memory、服务端 LLM/模型目录/已保存/远程技能代码均已删除；
+> 服务端只保留无状态 web 能力、用量/订阅统计与账号/会员/协作/插件市场等可选云。
 
 ## 一句话
 

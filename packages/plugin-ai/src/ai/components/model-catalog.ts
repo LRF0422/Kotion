@@ -1,15 +1,13 @@
 /**
  * Shared model catalog + vision-capability lookup.
  *
- * `/api/v1/models` carries `supportsVision` per model (ModelController). The
- * chat needs that capability *before* the picker is ever opened: the composer
- * has to disable image upload for a model that cannot see images, instead of
- * letting the user attach one and only learn from the answer "我看不到图片"
- * (the backend drops non-vision image parts and degrades to a text notice).
+ * The locally configured provider catalog carries `supportsVision` per model.
+ * The chat needs that capability *before* the picker is ever opened: the
+ * composer has to disable image upload for a model that cannot see images,
+ * instead of letting the user attach one and only learn from the answer.
  *
- * The catalog therefore lives here as one module-level cache shared by every
- * consumer (model picker + composer): one request per page, refreshed never —
- * the model list is static for a deployment.
+ * The catalog is local-first: `fetchModels` reads the desktop provider config,
+ * not a server endpoint. The cache is shared by the picker and composer.
  */
 
 import { useEffect, useState } from 'react'
@@ -83,11 +81,11 @@ export interface ModelVisionSupport {
     known: boolean
     /** Meaningful only when {@link known}; false otherwise. */
     supportsVision: boolean
-    /** The catalog entry the answer came from, when there was one. */
+    /** The local catalog entry the answer came from, when there was one. */
     modelInfo?: ModelInfo
 }
 
-/** Whether `model` can accept image input, per the backend catalog. */
+/** Whether `model` can accept image input, per the local provider catalog. */
 export function useModelVisionSupport(model: string): ModelVisionSupport {
     const models = useModelCatalog()
     const modelInfo = model && models ? models.find((item) => item.id === model) : undefined

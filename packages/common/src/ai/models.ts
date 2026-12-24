@@ -1,11 +1,11 @@
 /**
- * Model discovery — the kept /api/v1/models endpoint (ModelController).
+ * Model discovery for the local-first client.
  *
- * The legacy chat-client owned model discovery; after its removal this small
- * helper keeps the OpenAI-compatible models list available to the AI plugin.
+ * The desktop agent calls model vendors directly from its local provider
+ * configuration and registers that catalog through
+ * {@link setModelCatalogProvider}. The old server /api/v1/models fallback was
+ * removed with the server LLM/model code.
  */
-
-import { authorizedFetch } from '../utils/session'
 
 export interface ModelInfo {
     /** Model identifier (e.g. 'deepseek-chat', 'gpt-4o') */
@@ -24,58 +24,31 @@ export interface ModelInfo {
     contextLength?: number
 }
 
-export interface ModelsResponse {
-    /** List of available models */
-    data: ModelInfo[]
-}
-
-/** A host-installed catalog (local providers). Returns undefined to fall back. */
+/** A host-installed catalog (local providers). Returns undefined when not configured. */
 export type ModelCatalogProvider = () => Promise<ModelInfo[] | undefined> | ModelInfo[] | undefined;
 
 let catalogProvider: ModelCatalogProvider | null = null;
 
 /**
  * Install a local model catalog. The desktop app registers this from its local
- * provider configuration; when it returns `undefined` (not configured yet),
- * `fetchModels` keeps its historical backend fallback.
+ * provider configuration; when it returns `undefined` or fails, `fetchModels`
+ * returns an empty list (not configured).
  */
 export function setModelCatalogProvider(provider: ModelCatalogProvider | null): void {
     catalogProvider = provider;
 }
 
 /**
- * Fetch available models from the backend /api/v1/models endpoint
- * (ModelController contract is unchanged: { object, data: [{ id, provider, ... }] }).
- *
- * Falls back to an empty list on failure.
+ * Fetch the locally configured model catalog. No server call is made: the
+ * desktop owns providers and model metadata.
  */
 export async function fetchModels(): Promise<ModelInfo[]> {
-    if (catalogProvider) {
-        try {
-            const local = await catalogProvider();
-            if (local !== undefined) return local;
-        } catch (error) {
-            console.warn('[Models] Local model catalog failed; falling back:', error);
-        }
-    }
+    if (!catalogProvider) return []
     try {
-        const response = await authorizedFetch('/api/knowledge-agent/api/v1/models', {
-            method: 'GET',
-            headers: {},
-        })
-
-        if (!response.ok) {
-            console.warn(`[Models] Failed to fetch models (${response.status})`)
-            return []
-        }
-
-        const json: ModelsResponse | ModelInfo[] = await response.json()
-
-        // Support both { data: [...] } and flat array formats
-        const models = Array.isArray(json) ? json : (json.data || [])
-        return models
+        const local = await catalogProvider()
+        return local ?? []
     } catch (error) {
-        console.warn('[Models] Failed to fetch models:', error)
+        console.warn('[Models] Local model catalog failed:', error)
         return []
     }
 }

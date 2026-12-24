@@ -38,7 +38,7 @@ import com.knowledge.core.tool.request.XssHttpServletRequestWrapper;
 import com.knowledge.core.tool.request.XssProperties;
 
 /**
- * Agent run bodies must reach Jackson byte-for-byte.
+ * Agent API bodies must reach Jackson byte-for-byte.
  *
  * <p>The platform's global {@link KnowledgeRequestFilter} wraps every request
  * and, unless the path is skipped, runs the raw body through an HTML/XSS
@@ -77,9 +77,9 @@ class AgentRequestBodyXssExclusionTest {
     void agentBodiesBypassHtmlMutation() throws Exception {
         KnowledgeRequestFilter filter = filterFromApplicationYaml();
 
-        assertPreserved(filter, "/api/agent/v1/runs/123/resume");
-        assertPreserved(filter, "/api/agent/v1/runs");
-        assertPreserved(filter, "/api/agent/v1/threads/abc/messages");
+        assertPreserved(filter, "/api/agent/v1/tools/web_search");
+        assertPreserved(filter, "/api/agent/v1/tools/web_fetch");
+        assertPreserved(filter, "/api/agent/v1/usage/ai-runs");
     }
 
     /**

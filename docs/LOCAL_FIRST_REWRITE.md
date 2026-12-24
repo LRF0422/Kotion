@@ -73,7 +73,7 @@
       （文本/reasoning/tool_call/usage/finish 归一化）；Provider 配置存 `app.ai`，
       API Key 优先存系统钥匙串（`storage.secret*`），仅在不可用时降级为本地 SQLite；
       设置 → 账号 → AI 模型 可添加 Provider / Base URL / Key / 模型 ID
-- [x] 本地模型目录：配置了 Provider 后 `fetchModels` 使用本地模型列表（否则保留旧后端回退）
+- [x] 本地模型目录：`fetchModels` 只读本地 Provider 列表；未配置或失败时返回空列表，不再请求服务端 `/api/v1/models`
 - [x] 本地 chat session：`LocalAgentSessions` 把会话元数据、canonical model log、
       UI 投影和会话分组存进 `app.agent`（桌面 SQLite）。`HostedAgentClient` 覆盖
       session 方法；`chat-session-api`、会话审计工具与 AI 面板改用配置好的本地客户端。
@@ -85,8 +85,8 @@
       单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
 - [x] 桌面端不再回退后端 LLM 流式代理：未配置 Provider 时直接给出本地错误；
       模型目录只来自本地 Provider（空列表，不再请求 `/api/v1/models`）。
-      后端 `/llm/stream` 控制器、SSE bridge、请求 DTO 与对应契约测试已删除；
-      服务端内部 `LlmGateway` 仍用于上下文压缩 / 已保存技能编译。
+      后端 `/llm/stream` 控制器、SSE bridge、请求 DTO 与对应契约测试已删除；服务端
+      `LlmGateway`/`LlmClientFactory`/上下文压缩/已保存技能编译也已删除。
 - [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
       thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
       stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
@@ -134,7 +134,7 @@
       `SqliteAgentRunStore` write-behind 迁到 `app.agent-run`（旧键迁移后删除；权威 run/tool
       状态仍在 `LocalAgentState` / `LocalAgentToolCalls`）。RunLock 的 Web Locks/localStorage
       心跳仍是临时协调，不是核心数据。
-- 后端 LLM 代理 HTTP 端点已删除；`LlmGateway` 保留为服务端内部调用
+- 后端 LLM 代理 HTTP 端点、`LlmGateway`/`LlmClientFactory`/模型目录/已保存/远程技能与上下文压缩已删除
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、
 > `packages/common/src/core/desktop/files.ts`（能力契约）、
@@ -171,17 +171,22 @@
       `SessionGroupController`、`SessionTaskController`、`AgentToolCallController`、
       `AgentFormController`、`BgTaskController`、`EditorAgentController`、
       `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
-      `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端内部 run store /
-      已保存技能编译、无状态 web 能力与可选云模块保留。
+      `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端只保留无状态 web
+      能力、用量/订阅统计与可选云模块。
 - [x] AI 已安装技能迁到 StorageService：`StorageServiceSkillStorage` 写 `app.skills`
       （StorageService/SQLite），旧 `kn_installed_skills` 首次加载迁移后删除；无 storage 时
       回退 `LocalSkillStorage`，API/Hybrid 适配器仅在显式 `apiBase` 时使用。
 - [x] 清理已无消费方的服务端状态实现：`core/host`、`core/supervisor`、`core/session`、
       `core/task`、`core/bgtask`、`core/state` 状态存储、`core/memory`、`core/event` 及其
-      实体/mapper/测试已删除（仅保留 WebTools 身份校验用的 `AgentStateException`）；仅保留
-      `RunStore`/`CheckpointStore`/`AgentRun` 供已保存技能编译与用量统计。
-      无状态 `WebToolsController`、模型/已保存技能/远程技能/用量等服务端可选能力仍在。
-- [ ] 文件中心/插件市场/已保存技能等可选云控制器保留（登录后使用）；不再有 AI 核心状态 HTTP API。
+      实体/mapper/测试已删除（仅保留 WebTools 身份校验用的 `AgentStateException`）。
+- [x] 清理服务端 AI 执行/模型/技能代码：`core/llm`、`core/context`、`core/savedskill`、
+      `core/skill`（RemoteSkill）、`core/tool`、`core/checkpoint`、`core/run`、`llm`（ChatEndpoint/
+      LlmClientFactory/ModelConfig）、`ModelController`、`SavedSkillController`；仅保留
+      `AgentRun`/`AgentLlmCall`/`AgentModelPrice` 历史表读模型给用量/订阅接口。桌面端
+      `fetchModels` 不再回退服务端模型目录。
+      无状态 `WebToolsController` 与用量/订阅接口仍在；模型/已保存技能/远程技能已删除。
+- [ ] 文件中心/插件市场等可选云控制器保留（登录后使用）；不再有 AI 核心状态 HTTP API、
+      服务端 LLM/模型目录/已保存技能。
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:skill-registry`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:models`、`check:skill-registry`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

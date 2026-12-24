@@ -11,11 +11,9 @@ import org.springframework.context.annotation.Configuration;
 /**
  * AgentCore wiring.
  *
- * <p>The runtime lives in {@code com.knowledge.agent.core} — INSIDE the agent
- * module's conventional package tree ({@code com.knowledge.agent}, the app's
- * component-scan base), so every runtime bean (stores / event log / gateway /
- * loop / supervisor / controllers) is registered by the application's own
- * component scan. No spring.factories, no extra @ComponentScan.
+ * <p>The remaining server surface is stateless (web search/fetch and usage
+ * statistics). The desktop owns the agent loop, state and model calls; no
+ * server loop/store/supervisor beans are registered here.
  *
  * <p>This configuration also declares the module's own {@code @MapperScan}:
  * the platform's global scan lives in a framework auto-configuration whose

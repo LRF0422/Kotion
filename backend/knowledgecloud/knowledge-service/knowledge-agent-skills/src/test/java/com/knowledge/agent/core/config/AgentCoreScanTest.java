@@ -1,7 +1,5 @@
 package com.knowledge.agent.core.config;
 
-import com.knowledge.agent.core.run.DefaultRunStore;
-import com.knowledge.agent.core.savedskill.SavedSkillService;
 import com.knowledge.core.secure.provider.JwtTokenProvider;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.annotation.MapperScan;
@@ -33,9 +31,8 @@ class AgentCoreScanTest {
     @Test
     void runtimeClassesLiveInsideAgentModulePackage() {
         for (Class<?> type : new Class<?>[] {
-                DefaultRunStore.class,
-                SavedSkillService.class,
-                com.knowledge.agent.core.web.WebToolsController.class }) {
+                com.knowledge.agent.core.web.WebToolsController.class,
+                com.knowledge.agent.core.web.AgentUsageController.class }) {
             assertTrue(type.getPackage().getName().startsWith("com.knowledge.agent."),
                     type.getName() + " must live inside com.knowledge.agent.*");
         }
