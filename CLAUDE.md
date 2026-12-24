@@ -153,8 +153,11 @@ pnpm clean:packages         # Clean all dist directories
   `finalizeRun` 把 run model log 投影回会话（`__context__*` 块对 UI 不可见）；
   delegated child 的 `systemPrompt` 冻结为子会话首条 system 消息。run/session 大值分块存
   `__large/`，绕开单值 2 MiB 限制。
-  - per-turn context 现在包含客户端 `contextNote`、本地长期记忆（user/space/page，top 5）
-    与已同意画像（confidence ≥ 55，top 6，最多 600 字符）。
+  - per-turn context 现在包含客户端 `contextNote`、本地长期记忆（user/space/page，top 5）、
+    已同意画像（confidence ≥ 55，top 6，最多 600 字符）与本地会话摘要。
+  - 会话摘要：根 chat run completed 后由 `LocalThreadSummarizer` 生成/滚动（默认每 6 条新增可见消息），
+    存 `app.agent` 的 summary key，下一次 run 以【本次会话的近期进展（会话记忆）】注入；
+    清空/删除/导入会话时会清理摘要。
   - `HostedAgentClient.getThread` / `listActiveRuns` 也查本地 session/run（含 chunked run 的
     chunk-aware 读取），刷新后的活动 run 发现、接管与 orphan recovery 不再打 `/threads`、`/runs`。
   - 内联 AI（translate/polish 等 `noTools` run）通过配置好的宿主客户端走本地 run/本地 LLM；
@@ -184,7 +187,7 @@ pnpm clean:packages         # Clean all dist directories
   页面分享、空间成员 tab、团队空间成员面板、首页「与我共享」与消息中心入口隐藏；登录后恢复。
   AgentAutomation 本地可用（本地团队）；其中的 Goals tab 仅登录后显示。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
-- **尚未本地化**：Goal（云端）与会话摘要，是后续阶段。
+- **尚未本地化**：Goal（云端），是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；
@@ -398,7 +401,7 @@ coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tick
 agent 循环、子 agent 与团队调度已迁到客户端执行；目标仍由服务端状态机 + 客户端 tick 驱动。
 后端保留**状态存储**（含目标状态 API）+ 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
 不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
-摘要 / 画像抽取 / 目标评估使用。
+上下文压缩 / 目标评估使用（桌面会话摘要与画像抽取已本地化）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）

@@ -12,7 +12,7 @@
 > Anthropic Messages，见 `packages/core/src/ai/host/local-llm-transport.ts` 与
 > [LOCAL_FIRST_REWRITE.md](../LOCAL_FIRST_REWRITE.md)），不再调用 `/llm/stream`。本文中
 > D1 的后端无状态 LLM 代理描述保留为历史设计；HTTP 代理控制器/SSE bridge 已删除，
-> `LlmGateway` 仅供服务端内部摘要、画像抽取与目标评估使用。
+> `LlmGateway` 仅供服务端内部上下文压缩与目标评估使用（桌面会话摘要与画像抽取已本地化）。
 > 团队已完全本地化（`LocalAgentTeams`）；服务端 `/teams/*`、`/teams/tools` 与 TeamService /
 > TeamScheduler / TeamController 已移除。目标仍由服务端状态机 + 客户端 `/goals/tick` 驱动。
 

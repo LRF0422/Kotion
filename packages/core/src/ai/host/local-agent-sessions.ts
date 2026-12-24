@@ -30,6 +30,7 @@ import {
 const NAMESPACE = appStorageNamespace("agent");
 const sessionKey = (sessionId: string): string => `session/${sessionId}`;
 const modelKey = (sessionId: string): string => `session-model/${sessionId}`;
+const summaryKey = (sessionId: string): string => `summary/${sessionId}`;
 const groupKey = (groupId: string): string => `session-group/${groupId}`;
 
 const ENGINE_AUTHORED = new Set([
@@ -79,6 +80,13 @@ interface StoredSession {
 interface StoredModelLog {
     messages: AgentChatMessage[];
     times: number[];
+}
+
+export interface LocalThreadSummary {
+    summary: string;
+    /** Visible messages covered by this summary. */
+    messageCount: number;
+    updatedAt: number;
 }
 
 interface UiMessage {
@@ -539,6 +547,12 @@ export class LocalAgentSessions {
                     "【用户画像（低敏感，仅供参考）】" + stable.profileLines.filter((line) => line.trim()).map((line) => `\n- ${line.trim()}`).join(""),
                 );
             }
+            const threadSummary = await this.getThreadSummary(conversationId);
+            if (threadSummary?.summary?.trim()) {
+                perTurnParts.push(
+                    "【本次会话的近期进展（会话记忆）】\n" + threadSummary.summary.trim(),
+                );
+            }
             pushContext(messages, times, "__context__", perTurnParts.length ? perTurnParts.join("\n\n") : null, now);
 
             if (!hadHistory) {
@@ -665,6 +679,28 @@ export class LocalAgentSessions {
     }
 
     /**
+     * Rolling conversation memory for this session. Kept separate from the
+     * metadata so list/lookup payloads stay small.
+     */
+    async getThreadSummary(sessionId: string): Promise<LocalThreadSummary | null> {
+        const entry = await this.storage.get<LocalThreadSummary>(NAMESPACE, summaryKey(sessionId));
+        return entry?.value ?? null;
+    }
+
+    async setThreadSummary(sessionId: string, summary: string, messageCount: number): Promise<void> {
+        const text = summary.trim();
+        if (!text) {
+            await this.storage.delete(NAMESPACE, summaryKey(sessionId));
+            return;
+        }
+        await this.storage.set(NAMESPACE, summaryKey(sessionId), {
+            summary: text,
+            messageCount: Math.max(0, Math.floor(messageCount)),
+            updatedAt: this.now(),
+        });
+    }
+
+    /**
      * Visible user/assistant turns from the canonical model log. Profile
      * extraction must read the same text the next run would see, not the UI
      * projection; injected context and engine-authored turns are excluded.
@@ -717,12 +753,14 @@ export class LocalAgentSessions {
         await this.serialize(`session/${sessionId}`, async () => {
             await this.storage.delete(NAMESPACE, sessionKey(sessionId));
             await this.storage.delete(NAMESPACE, modelKey(sessionId));
+            await this.storage.delete(NAMESPACE, summaryKey(sessionId));
         });
     }
 
     async clearChatSessionTranscript(sessionId: string): Promise<void> {
         await this.serialize(`session/${sessionId}`, async () => {
             await this.storage.delete(NAMESPACE, modelKey(sessionId));
+            await this.storage.delete(NAMESPACE, summaryKey(sessionId));
             const session = await this.readSession(sessionId);
             if (session) {
                 await this.writeSession({ ...session, messageCount: 0, updatedAt: this.now() });
@@ -750,6 +788,7 @@ export class LocalAgentSessions {
             if (!converted.length) return false;
             if (existing && existing.messages.length >= converted.length) return false;
             await this.writeModel(sessionId, { messages: converted, times });
+            await this.storage.delete(NAMESPACE, summaryKey(sessionId));
             const existingSession = await this.readSession(sessionId);
             const session: StoredSession = existingSession
                 ? {

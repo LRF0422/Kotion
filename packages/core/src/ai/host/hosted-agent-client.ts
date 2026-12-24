@@ -58,6 +58,7 @@ import type { LocalAgentSessions } from './local-agent-sessions'
 import type { LocalAgentMemory } from './local-agent-memory'
 import type { LocalAgentToolCalls } from './local-agent-tool-calls'
 import { LocalProfileExtractor } from './local-profile-extractor'
+import { LocalThreadSummarizer } from './local-thread-summary'
 import {
     LocalAgentTeams,
     type LocalTeamSpawnInput,
@@ -80,6 +81,10 @@ export interface HostedAgentClientOptions {
     toolCalls?: LocalAgentToolCalls
     /** Enable post-run local profile extraction (needs sessions + memory). */
     profileExtraction?: boolean
+    /** Enable rolling local conversation memory (needs sessions). */
+    threadSummary?: boolean
+    /** Threshold used by the rolling summary; mostly for tests. */
+    threadSummaryMinMessages?: number
     /** Durable storage for the local resident team (needs sessions). */
     storage?: StorageService
 }
@@ -91,6 +96,7 @@ export class HostedAgentClient extends AgentClient {
     private readonly memory?: LocalAgentMemory
     private readonly toolCalls?: LocalAgentToolCalls
     private readonly profileExtractor?: LocalProfileExtractor
+    private readonly summaryService?: LocalThreadSummarizer
     private readonly teamService?: LocalAgentTeams
 
     constructor(options: HostedAgentClientOptions) {
@@ -102,6 +108,14 @@ export class HostedAgentClient extends AgentClient {
         this.profileExtractor =
             options.profileExtraction && options.memory
                 ? new LocalProfileExtractor(options.memory, options.llm)
+                : undefined
+        this.summaryService =
+            options.threadSummary && options.sessions
+                ? new LocalThreadSummarizer(options.sessions, options.llm, {
+                      ...(options.threadSummaryMinMessages === undefined
+                          ? {}
+                          : { minNewMessages: options.threadSummaryMinMessages }),
+                  })
                 : undefined
         this.teamService =
             options.storage && options.sessions
@@ -138,6 +152,9 @@ export class HostedAgentClient extends AgentClient {
                     }
                 }
                 if (event.type !== 'run.completed') return
+                void this.maybeSummarizeSession(runId).catch((error) => {
+                    console.warn('[agent] thread summary failed', error)
+                })
                 void this.maybeExtractProfile(runId).catch((error) => {
                     console.warn('[agent] profile extraction failed', error)
                 })
@@ -164,6 +181,18 @@ export class HostedAgentClient extends AgentClient {
                 },
                 forget: memoryId => this.deleteMemory(memoryId),
             },
+        })
+    }
+
+    /** Best-effort rolling summary from the completed root chat session. */
+    private async maybeSummarizeSession(runId: string): Promise<void> {
+        if (!this.summaryService || !this.sessions) return
+        const view = this.manager.getView(runId)
+        if (!view || view.parentRunId) return
+        const session = await this.sessions.getChatSessionMeta(view.conversationId)
+        if (!session || session.sessionKind === 'subagent') return
+        await this.summaryService.maybeSummarize(view.conversationId, {
+            ...(view.model ? { model: view.model } : {}),
         })
     }
 
@@ -438,9 +467,10 @@ export class HostedAgentClient extends AgentClient {
     async getThread(conversationId: string, strict = false): Promise<ThreadView | null> {
         if (!this.sessions) return super.getThread(conversationId, strict);
         try {
-            const [session, active] = await Promise.all([
+            const [session, active, summary] = await Promise.all([
                 this.sessions.getChatSessionMeta(conversationId),
                 this.listActiveRuns(conversationId, 1),
+                this.sessions.getThreadSummary(conversationId),
             ]);
             if (!session && !active.length) return null;
             const lastUpdate = Math.max(
@@ -451,6 +481,7 @@ export class HostedAgentClient extends AgentClient {
             return {
                 threadId: conversationId,
                 ...(session?.title ? { title: session.title } : {}),
+                ...(summary?.summary ? { summary: summary.summary } : {}),
                 ...(active[0]?.runId ? { activeRunId: active[0].runId } : {}),
                 ...(session?.createdAt ? { createTime: session.createdAt } : {}),
                 ...(lastUpdate ? { updateTime: lastUpdate } : {}),

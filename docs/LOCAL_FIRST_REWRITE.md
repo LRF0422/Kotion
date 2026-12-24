@@ -86,7 +86,7 @@
 - [x] 桌面端不再回退后端 LLM 流式代理：未配置 Provider 时直接给出本地错误；
       模型目录只来自本地 Provider（空列表，不再请求 `/api/v1/models`）。
       后端 `/llm/stream` 控制器、SSE bridge、请求 DTO 与对应契约测试已删除；
-      服务端内部 `LlmGateway` 仍用于摘要 / 画像抽取 / 目标评估。
+      服务端内部 `LlmGateway` 仍用于上下文压缩 / 目标评估。
 - [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
       thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
       stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
@@ -110,7 +110,10 @@
       `LocalAgentSessions`（`session_kind=team_member`）。未创建团队时 chat 仍是普通 root run。
       AgentAutomation 未登录可用（本地团队）；Goals tab 仅登录后显示。
       服务端 TeamService / TeamScheduler / TeamController / TeamStore 与 V51/V56 表代码已移除。
-- [ ] Goal 仍走 `/knowledge-agent`（需登录）；会话摘要（thread summary）尚未本地化。
+- [x] 本地会话摘要：根 chat run completed 后由 `LocalThreadSummarizer` 生成/滚动摘要
+      （默认每 6 条新增可见消息），存 `app.agent`；下一次 run 注入 per-turn context。
+      清空/删除/导入会话会清理摘要。
+- [ ] Goal 仍走 `/knowledge-agent`（需登录）。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
@@ -145,4 +148,4 @@
 - [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-team`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
