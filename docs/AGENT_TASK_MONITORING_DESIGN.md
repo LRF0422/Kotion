@@ -244,7 +244,7 @@ Authorization: 现有 JWT（owner-scoped）
 → 200 { "text": "…", "usage": { … } }   // text ≤ 200 字；失败 204，客户端落到模板
 ```
 
-- 实现照 `ThreadSummarizer`（`memory/ThreadSummarizer.java`）的形态：`LlmGateway` 单次调用、
+- 实现照原 `ThreadSummarizer` 的形态（该类已删除，参考其旁路 LLM 调用方式）：`LlmGateway` 单次调用、
   固定 system prompt、`maxTokens` 硬顶、单线程池、异常只 log。**不建 run、不进 checkpoint、不写 transcript、不计 run 配额。**
 - 独立限流：Redis `INCR/EXPIRE` 分钟窗（照 `RunQuota:52-72`），key 换成 `agent:monitor:{userId}`，默认 6 次/分钟。
 - 服务端开关 `agent.monitor.narration-enabled: false`；模型可配 `agent.monitor.model`。

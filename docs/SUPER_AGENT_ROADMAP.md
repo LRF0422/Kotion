@@ -390,8 +390,8 @@ interface ToolExecutionResult {
 ### P4 · 学习与评估（C3/C4，持续）
 
 **做**
-1. 记忆巩固：run 终态后异步抽 0–3 条长期事实 + 失败教训（复用 `ProfileExtractionService`
-   的异步模式），去重合并；`EmbeddingMemoryRetriever` 替换关键词打分（接口已留）。
+1. 记忆巩固：run 终态后异步抽 0–3 条长期事实 + 失败教训（复用本地 `LocalThreadSummarizer`/
+   `LocalProfileExtractor` 的旁路 LLM 调用模式），去重合并；`EmbeddingMemoryRetriever` 替换关键词打分（接口已留）。
 2. 技能蒸馏：目标成功且用户开启时，`SavedSkillCompiler` 生成技能**草稿**（不自动启用），
    带来源与适用范围。
 3. Eval：`agent_eval_case`（YAML/DB）+ 回放器（mock LLM + mock tools，断言事件序列）+

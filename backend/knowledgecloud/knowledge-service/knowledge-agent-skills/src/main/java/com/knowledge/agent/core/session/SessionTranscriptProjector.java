@@ -11,7 +11,7 @@ import com.knowledge.agent.core.checkpoint.Checkpoint;
 import com.knowledge.agent.core.checkpoint.CheckpointStore;
 import com.knowledge.agent.core.context.ContextManager;
 import com.knowledge.agent.core.entity.AgentChatSessionEntity;
-import com.knowledge.agent.core.memory.ThreadSummarizer;
+import com.knowledge.agent.core.session.SessionTitle;
 import com.knowledge.agent.core.run.AgentRun;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -297,7 +297,7 @@ public class SessionTranscriptProjector {
             if (name == null || name.isEmpty()) {
                 name = subAgentName(run.getRunId());
             }
-            String title = ThreadSummarizer.titleFrom(history);
+            String title = SessionTitle.from(history);
             if (title == null || title.trim().isEmpty()) {
                 title = name;
             }
@@ -1269,7 +1269,7 @@ public class SessionTranscriptProjector {
         if (existing != null && existing.getTitle() != null && !existing.getTitle().trim().isEmpty()) {
             return existing.getTitle();
         }
-        return input != null ? ThreadSummarizer.titleFrom(input) : null;
+        return input != null ? SessionTitle.from(input) : null;
     }
 
     // ==================== json / misc ====================

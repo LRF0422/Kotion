@@ -197,15 +197,6 @@ public class AgentCoreProperties {
          * plus a note rather than cut.
          */
         private int clientToolPayloadMaxChars = 48000;
-        /**
-         * How many trailing messages of a finished run feed the conversation
-         * (thread) summary. The summary is the only thing carried across runs, so
-         * a window too small — or one that ends mid-tool-call — describes the
-         * middle of the work instead of its outcome.
-         */
-        private int threadSummaryTailMessages = 24;
-        /** Max characters of one message inside the thread summary prompt. */
-        private int threadSummaryMessageMaxChars = 1200;
         /** Model used for L2 summarization; empty = follow the run model. */
         private String compactionModel = "";
         /** Max output tokens for one L2 summarization call. */
@@ -395,38 +386,20 @@ public class AgentCoreProperties {
     }
 
     /**
-     * Derived low-sensitivity user profile settings. Disabled by default so the
-     * feature ships behind an opt-in; when off, no extraction or injection
-     * happens and existing behaviour is unchanged.
+     * Server-side low-sensitivity profile injection settings for legacy
+     * server-hosted runs. The local-first desktop derives and stores its
+     * profile locally; server profile extraction was removed.
      */
     @Data
     public static class Profile {
-        /** Master switch. False = no derivation and no injection at all. */
+        /** Master switch. False = no server-side profile injection. */
         private boolean enabled = false;
-        /** Extraction model; empty = follow the triggering run's model. */
-        private String model = "";
-        /** Max characters of redacted transcript sent to the model. */
-        private int maxTranscriptChars = 24000;
-        /** Max output tokens for one extraction call. */
-        private int maxOutputTokens = 1024;
-        /** Do not re-extract a session until this many new messages arrived. */
-        private int minNewMessages = 8;
         /** Minimum confidence for a trait to be injected into agent context. */
         private int injectMinConfidence = 55;
         /** Maximum traits injected into one run. */
         private int injectTopK = 6;
         /** Maximum characters of the injected profile block. */
         private int injectMaxChars = 600;
-        /** Age after which redacted evidence rows are purged. */
-        private int evidenceRetentionDays = 90;
-        /** Cron for the (P1) daily decay/reap task. */
-        private String decayCron = "0 30 3 * * ?";
-        /** Hard cap on active traits per user. */
-        private int maxTraitsPerUser = 200;
-        /** Evidence rows kept per trait. */
-        private int maxEvidencePerTrait = 20;
-        /** Sessions processed per backfill batch (P1). */
-        private int backfillBatchSize = 50;
     }
 
     /**

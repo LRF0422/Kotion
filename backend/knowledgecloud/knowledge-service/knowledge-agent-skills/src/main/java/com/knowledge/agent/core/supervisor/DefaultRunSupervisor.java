@@ -22,6 +22,7 @@ import com.knowledge.agent.core.run.RunStatus;
 import com.knowledge.agent.core.run.RunStore;
 import com.knowledge.agent.core.run.RunView;
 import com.knowledge.agent.core.savedskill.SavedSkillInjector;
+import com.knowledge.agent.core.session.SessionTitle;
 import com.knowledge.agent.core.session.SessionTranscriptProjector;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -187,10 +188,7 @@ public class DefaultRunSupervisor {
         if (root) {
             threadStore.upsertActive(run.getConversationId(), run.getUserId(), run.getTenantId(), run.getRunId());
             AgentThreadEntity thread = threadStore.get(run.getConversationId());
-            if (thread != null && thread.getSummary() != null && !thread.getSummary().trim().isEmpty()) {
-                cmd.setThreadSummary(thread.getSummary().trim());
-            }
-            String title = com.knowledge.agent.core.memory.ThreadSummarizer.titleFrom(cmd.getMessages());
+            String title = SessionTitle.from(cmd.getMessages());
             if (title != null && (thread == null || thread.getTitle() == null || thread.getTitle().trim().isEmpty())) {
                 threadStore.updateMeta(run.getConversationId(), title, null);
             }
@@ -201,7 +199,7 @@ public class DefaultRunSupervisor {
                     contextManager.buildDeferredToolsContext(cmd.getSkillTools()));
             ChatMessage perTurnContext = contextManager.buildInjectedContextMessage(
                     contextManager.buildPerTurnContext(cmd.getMemoryLines(), cmd.getProfileLines(),
-                            cmd.getThreadSummary(), cmd.getContextNote()));
+                            null, cmd.getContextNote()));
             history = transcriptProjector.prepareHistory(
                     run, cmd.getMessages(), stableSkills, stableTools, perTurnContext);
             cmd.setContextInHistory(containsInjectedContext(history));

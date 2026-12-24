@@ -1,6 +1,5 @@
 package com.knowledge.agent.core.profile;
 
-import com.knowledge.agent.core.entity.AgentProfileExtractionEntity;
 import com.knowledge.agent.core.entity.AgentUserProfileConsentEntity;
 import com.knowledge.agent.core.entity.AgentUserProfileEntity;
 import com.knowledge.agent.core.entity.AgentUserProfileEvidenceEntity;
@@ -208,35 +207,12 @@ public class ProfileStore {
         consentMapper.upsertConsent(entity);
     }
 
-    // ==================== reset / watermark ====================
+    // ==================== reset ====================
 
     /** Full physical purge of the derived data (user opt-out / reset). */
     public void purgeAll(Long tenantId, Long userId) {
         evidenceMapper.deleteByOwner(tenantId, userId);
         traitMapper.deleteByOwner(tenantId, userId);
         extractionMapper.deleteByOwner(tenantId, userId);
-    }
-
-    public AgentProfileExtractionEntity getWatermark(Long tenantId, Long userId, String sessionId) {
-        if (tenantId == null || userId == null || sessionId == null || sessionId.trim().isEmpty()) {
-            return null;
-        }
-        return extractionMapper.selectBySession(tenantId, userId, sessionId.trim());
-    }
-
-    public void saveWatermark(Long tenantId, Long userId, String sessionId, int extractedCount,
-                              String runId, String model, String status) {
-        long now = System.currentTimeMillis();
-        AgentProfileExtractionEntity entity = new AgentProfileExtractionEntity();
-        entity.setTenantId(tenantId);
-        entity.setUserId(userId);
-        entity.setSessionId(sessionId);
-        entity.setExtractedMessageCount(extractedCount);
-        entity.setLastRunId(runId);
-        entity.setModel(model);
-        entity.setStatus(status);
-        entity.setCreateTime(now);
-        entity.setUpdateTime(now);
-        extractionMapper.upsertWatermark(entity);
     }
 }

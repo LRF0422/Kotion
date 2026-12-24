@@ -100,10 +100,6 @@ agent:
     # read. L1 caps each tool result by its own size, not by its age.
     keep-recent-messages: 16
     tool-result-max-chars: 12000
-    # Trailing messages of a finished run that feed the cross-run thread summary
-    # — the only context carried into the next run of the same conversation.
-    thread-summary-tail-messages: 24
-    thread-summary-message-max-chars: 1200
     # Optional cheaper model for L2 summarization; empty = follow the run model.
     compaction-model:
     summary-max-tokens: 1024
@@ -138,18 +134,9 @@ agent:
   # inferred — see core/profile/ProfileSensitivity.
   profile:
     enabled: true
-    model:            # empty = follow the triggering run's model
-    max-transcript-chars: 24000
-    max-output-tokens: 1024
-    min-new-messages: 8
     inject-min-confidence: 55
     inject-top-k: 6
     inject-max-chars: 600
-    evidence-retention-days: 90
-    decay-cron: "0 30 3 * * ?"
-    max-traits-per-user: 200
-    max-evidence-per-trait: 20
-    backfill-batch-size: 50
   saved-skills:
     enabled: true
     top-k: 3

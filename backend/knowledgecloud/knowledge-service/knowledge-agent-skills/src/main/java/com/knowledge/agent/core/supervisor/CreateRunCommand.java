@@ -57,13 +57,6 @@ public class CreateRunCommand {
      */
     private List<String> profileLines = new ArrayList<>();
 
-    /**
-     * Rolling session-memory summary of this conversation (thread summary,
-     * continuously updated on each completed run) — injected into the system
-     * prompt of fresh runs so continuity survives client-side history loss.
-     */
-    private String threadSummary;
-
     /** Personal saved skills selected for this fresh run. */
     private List<SavedSkillProvenance> savedSkillProvenance = new ArrayList<>();
 

@@ -187,6 +187,8 @@ pnpm clean:packages         # Clean all dist directories
   页面分享、空间成员 tab、团队空间成员面板、首页「与我共享」与消息中心入口隐藏；登录后恢复。
   AgentAutomation 本地可用（本地团队）；其中的 Goals tab 仅登录后显示。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
+- **后端清理**：服务端无调用方的 `ThreadSummarizer`、`ProfileExtractionService`、
+  `ProfileExtractor` 已删除；服务器手动画像 API 与 `ProfileInjector` 保留为 legacy。
 - **尚未本地化**：Goal（云端），是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
@@ -401,7 +403,7 @@ coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tick
 agent 循环、子 agent 与团队调度已迁到客户端执行；目标仍由服务端状态机 + 客户端 tick 驱动。
 后端保留**状态存储**（含目标状态 API）+ 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
 不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
-上下文压缩 / 目标评估使用（桌面会话摘要与画像抽取已本地化）。
+上下文压缩 / 已保存技能编译 / 目标评估使用（桌面会话摘要与画像抽取已本地化）。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）
