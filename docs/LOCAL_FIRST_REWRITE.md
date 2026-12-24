@@ -68,7 +68,8 @@
       （run/envelope、事件流、lease+fencing、batch 幂等、baseSeq CAS、checkpoint、
       inputs、todos、create 幂等），落在 `StorageService` 的 `app.agent` 命名空间（桌面=SQLite）
 - [x] `HostedAgentClient` 在有本地存储时改用本地账本；无存储时才回退 HTTP 状态接口
-- [x] AI 客户端直连模型厂商：OpenAI-compatible `/chat/completions` 流式客户端
+- [x] AI 客户端直连模型厂商：OpenAI-compatible `/chat/completions` 与
+      Anthropic Messages `/v1/messages` 两种流式客户端
       （文本/reasoning/tool_call/usage/finish 归一化）；Provider 配置存 `app.ai`，
       API Key 优先存系统钥匙串（`storage.secret*`），仅在不可用时降级为本地 SQLite；
       设置 → 账号 → AI 模型 可添加 Provider / Base URL / Key / 模型 ID
@@ -83,7 +84,9 @@
 - [x] 超大 run/session 值按 UTF-8 安全分块存 `__large/...`，绕开 `StorageService`
       单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
 - [ ] 移除 LLM 流式代理；取消订阅/权益拦截对本地 AI 的约束（当前无本地 Provider 配置时仍回退代理）
-- [ ] Anthropic Messages 协议尚未适配（当前仅 OpenAI-compatible 厂商）
+- [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
+      thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
+      stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
 - [x] 本地 Memory / Profile：`LocalAgentMemory` 把长期记忆存 `app.memory`、画像 trait
       与 consent 存 `app.profile`；`HostedAgentClient` 覆盖 `/memory` 与 `/profile` API，
       设置面板、starter suggestions、原生 `remember/recall_memory/forget_memory` 都走本地。

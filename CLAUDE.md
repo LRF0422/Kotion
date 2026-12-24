@@ -143,7 +143,8 @@ pnpm clean:packages         # Clean all dist directories
 - **AI 运行账本**：`LocalAgentState`（`app.agent` 命名空间，桌面 SQLite）承载
   run/事件/lease/checkpoint/input；`HostedAgentClient` 有本地存储时不再把状态写到服务端。
 - **AI 模型直连**：`packages/core/src/ai/local-ai-config.ts` + `ai/host/local-llm-transport.ts`
-  在 设置 → 账号 → AI 模型 配置 Provider（OpenAI-compatible）后直接流式调用厂商；
+  在 设置 → 账号 → AI 模型 配置 Provider 后直接流式调用厂商；支持 OpenAI-compatible
+  `/chat/completions` 与 Anthropic Messages `/v1/messages`（Claude），设置面板可选协议。
   API Key 走 `storage.secret*`（系统钥匙串），不可用时才明文落本地。无本地 Provider 配置时
   仍回退旧的 LLM 代理。
 - **AI 会话**：`LocalAgentSessions`（`ai/host/local-agent-sessions.ts`）把会话元数据、
@@ -168,8 +169,7 @@ pnpm clean:packages         # Clean all dist directories
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生
   `remember/recall_memory/forget_memory` 都走本地。画像目前只有用户手写 trait，没有本地抽取。
-- **尚未本地化**：成员/邀请/分享（可选云协作模块）、Goal / Team、会话摘要，以及
-  Anthropic Messages 协议适配，是后续阶段。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、Goal / Team、会话摘要，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

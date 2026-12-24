@@ -1,5 +1,5 @@
 /**
- * Checks for local provider config + direct OpenAI-compatible streaming.
+ * Checks for local provider config + direct OpenAI-compatible / Anthropic streaming.
  *
  * Run with: pnpm --filter @kn/core check:local-llm
  */
@@ -69,6 +69,7 @@ async function main(): Promise<void> {
     );
     const config = await loadLocalAiConfig();
     check("provider metadata is stored locally", config.providers.length === 1 && config.providers[0].id === "deepseek");
+    check("legacy providers default to the OpenAI protocol", config.providers[0].protocol === "openai", config.providers[0].protocol);
     const runtime = await loadLocalAiRuntimeConfig();
     check("the API key is available to the runtime", runtime.providers[0].apiKey === "sk-test");
     check("model ids are normalized", runtime.providers[0].models[0].id === "deepseek-chat");
@@ -144,6 +145,122 @@ async function main(): Promise<void> {
     check("arguments are streamed", toolDeltas[1].argumentsDelta?.includes("p1"));
     check("usage is normalised", events.some((event) => event.type === "usage" && event.usage.promptTokens === 10 && event.usage.cachedPromptTokens === 3));
     check("finish reason is forwarded", events.some((event) => event.type === "finish" && event.reason === "tool_calls"));
+
+    console.log("\nAnthropic Messages");
+    await saveLocalAiConfig(
+        {
+            providers: [
+                {
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    baseUrl: "https://api.deepseek.com/v1",
+                    models: [{ id: "deepseek-chat" }],
+                },
+                {
+                    id: "anthropic",
+                    name: "Anthropic",
+                    baseUrl: "https://api.anthropic.com",
+                    protocol: "anthropic",
+                    models: [{ id: "claude-sonnet-4-5", maxTokens: 1024 }],
+                },
+            ],
+        },
+        { anthropic: "sk-ant" },
+    );
+    const withAnthropic = await loadLocalAiConfig();
+    check(
+        "the Anthropic protocol is stored",
+        withAnthropic.providers.find((provider) => provider.id === "anthropic")?.protocol === "anthropic",
+    );
+
+    captured = undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        captured = { url: String(input), init: init ?? {} };
+        return sseResponse([
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":12,"cache_read_input_tokens":4,"output_tokens":1}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"analyze"}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"getPage","input":{}}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"id\\":"}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\\"p1\\"}"}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"hello"}}\n\n',
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+    }) as typeof fetch;
+
+    const anthropicEvents: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient().stream({
+        model: "claude-sonnet-4-5",
+        temperature: 0.2,
+        messages: [
+            { role: "system", content: "sys one" },
+            { role: "system", content: "sys two" },
+            {
+                role: "user",
+                content: "hello",
+                contentParts: [
+                    { type: "text", text: "hello" },
+                    { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+                ],
+            },
+            {
+                role: "assistant",
+                content: "",
+                tool_calls: [{ id: "tool_0", function: { name: "getPage", arguments: '{"id":"p1"}' } }],
+            },
+            { role: "tool", tool_call_id: "tool_0", content: '{"title":"Notes"}' },
+        ],
+        tools: [
+            {
+                name: "getPage",
+                description: "Read a page",
+                inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+                kind: "frontend",
+                readOnly: true,
+                source: "client",
+            },
+        ],
+        toolChoice: "auto",
+    } as any)) {
+        anthropicEvents.push(event);
+    }
+
+    const anthropicCaptured = captured as { url: string; init: RequestInit } | undefined;
+    check("Anthropic requests go to the Messages endpoint", anthropicCaptured?.url === "https://api.anthropic.com/v1/messages", anthropicCaptured?.url);
+    const anthropicHeaders = (anthropicCaptured?.init.headers ?? {}) as Record<string, string>;
+    check("Anthropic receives x-api-key", anthropicHeaders["x-api-key"] === "sk-ant", anthropicHeaders);
+    check("Anthropic receives its version header", anthropicHeaders["anthropic-version"] === "2023-06-01", anthropicHeaders);
+    check("Anthropic does not receive a Bearer header", anthropicHeaders.Authorization === undefined, anthropicHeaders);
+    const anthropicBody = JSON.parse(String(anthropicCaptured?.init.body ?? "{}"));
+    check("the system prompt is a top-level field", anthropicBody.system === "sys one\n\nsys two", anthropicBody.system);
+    check("Anthropic max_tokens falls back to the model/default", anthropicBody.max_tokens === 1024, anthropicBody.max_tokens);
+    check("Anthropic sends the model and temperature", anthropicBody.model === "claude-sonnet-4-5" && anthropicBody.temperature === 0.2);
+    check("Anthropic receives tool input_schema", anthropicBody.tools?.[0]?.input_schema?.required?.[0] === "id", anthropicBody.tools);
+    check("Anthropic tool choice maps to auto", anthropicBody.tool_choice?.type === "auto", anthropicBody.tool_choice);
+    check("the image part becomes an Anthropic image block", anthropicBody.messages?.[0]?.content?.[1]?.source?.type === "base64", anthropicBody.messages?.[0]);
+    check(
+        "the history becomes tool_use / tool_result blocks",
+        anthropicBody.messages?.[1]?.content?.[0]?.type === "tool_use" &&
+            anthropicBody.messages?.[1]?.content?.[0]?.input?.id === "p1" &&
+            anthropicBody.messages?.[2]?.content?.[0]?.type === "tool_result" &&
+            anthropicBody.messages?.[2]?.content?.[0]?.tool_use_id === "tool_0",
+        anthropicBody.messages,
+    );
+
+    check("a start frame names the Anthropic model", anthropicEvents.some((event) => event.type === "start" && event.model === "claude-sonnet-4-5"));
+    check("thinking deltas become reasoning", anthropicEvents.some((event) => event.type === "reasoning.delta" && event.content === "analyze"));
+    check("text deltas are forwarded", anthropicEvents.some((event) => event.type === "text.delta" && event.content === "hello"));
+    const anthropicToolDeltas = anthropicEvents.filter((event) => event.type === "tool_call.delta");
+    check("Anthropic tool blocks are indexed", anthropicToolDeltas.some((event) => event.index === 1 && event.id === "toolu_1" && event.name === "getPage"));
+    check("Anthropic argument fragments are forwarded", anthropicToolDeltas.some((event) => event.index === 1 && event.argumentsDelta?.includes("p1")));
+    check(
+        "Anthropic usage includes cached prompt tokens",
+        anthropicEvents.some((event) => event.type === "usage" && event.usage.promptTokens === 12 && event.usage.completionTokens === 8 && event.usage.cachedPromptTokens === 4),
+        anthropicEvents.filter((event) => event.type === "usage"),
+    );
+    check("stop_reason tool_use maps to tool_calls", anthropicEvents.some((event) => event.type === "finish" && event.reason === "tool_calls"));
 
     // Missing key on a non-loopback provider must be a clear, local error.
     await saveLocalAiConfig(

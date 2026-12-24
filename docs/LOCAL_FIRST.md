@@ -7,7 +7,7 @@
 > （文档保存时派生 blocks 索引）、文件（本地 files.db + blob + `knfile://` 协议）以及
 > Agent run 账本（`LocalAgentState`，`app.agent`）、AI 会话/转录（`LocalAgentSessions`）、
 > 长期记忆/用户画像（`LocalAgentMemory`，`app.memory` / `app.profile`）以及配置 Provider 后的
-> AI 模型直连调用。
+> AI 模型直连调用（OpenAI-compatible / Anthropic Messages）。
 > **尚未本地化**：成员/邀请/分享，AI 的 Goal/Team 与会话摘要仍走云端，是后续阶段。
 
 ## 一句话

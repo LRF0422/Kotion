@@ -1443,7 +1443,10 @@ export const resources = {
         },
         aiModels: {
           title: "AI 模型",
-          desc: "直接连接模型厂商。支持 OpenAI 兼容接口（DeepSeek、OpenAI、Ollama 等）",
+          desc: "直接连接模型厂商。支持 OpenAI 兼容接口（DeepSeek、OpenAI、Ollama 等）和 Anthropic Messages（Claude）",
+          protocol: "协议",
+          protocolOpenAi: "OpenAI 兼容（/chat/completions）",
+          protocolAnthropic: "Anthropic Messages（/v1/messages）",
           loading: "读取中…",
           empty: "还没有配置模型供应商。添加一个供应商，填入 API Key 和模型 ID 即可在本地直连模型。",
           addProvider: "添加供应商",
@@ -3334,7 +3337,10 @@ export const resources = {
         },
         aiModels: {
           title: "AI Models",
-          desc: "Connect directly to model providers. OpenAI-compatible endpoints are supported (DeepSeek, OpenAI, Ollama, …).",
+          desc: "Connect directly to model providers. Supports OpenAI-compatible endpoints (DeepSeek, OpenAI, Ollama, …) and Anthropic Messages (Claude).",
+          protocol: "Protocol",
+          protocolOpenAi: "OpenAI-compatible (/chat/completions)",
+          protocolAnthropic: "Anthropic Messages (/v1/messages)",
           loading: "Loading…",
           empty: "No provider configured yet. Add one, enter an API key and model ids, then the app talks to the model directly from this device.",
           addProvider: "Add provider",

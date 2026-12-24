@@ -3,9 +3,9 @@
  *
  * Local-first means the model call goes from this device to the vendor, with
  * the user's own key; the stateless server proxy is only a fallback for builds
- * with no local provider configured. The wire format is OpenAI-compatible
- * chat-completions streaming (DeepSeek, OpenAI, Ollama, GLM, …), matching the
- * provider configuration the old backend used.
+ * with no local provider configured. OpenAI-compatible chat-completions
+ * streaming (DeepSeek, OpenAI, Ollama, GLM, …) and Anthropic Messages streaming
+ * (Claude) are both supported, with one normalised event stream.
  */
 import {
     LlmProxyError,
@@ -16,7 +16,12 @@ import {
     type LlmStreamRequest,
     type RunUsage,
 } from "@kn/common";
-import { loadLocalAiRuntimeConfig, localProviderChatUrl, type LocalAiProviderWithKey } from "../local-ai-config";
+import {
+    loadLocalAiRuntimeConfig,
+    localProviderChatUrl,
+    localProviderMessagesUrl,
+    type LocalAiProviderWithKey,
+} from "../local-ai-config";
 
 const stringifyError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -119,6 +124,410 @@ function parseUsage(usage: Record<string, unknown>): RunUsage {
     };
 }
 
+
+function asNumber(value: unknown): number {
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function extractTextContent(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content
+        .filter((part): part is { type: "text"; text: unknown } => Boolean(part && typeof part === "object" && (part as { type?: unknown }).type === "text"))
+        .map((part) => (typeof part.text === "string" ? part.text : ""))
+        .join("");
+}
+
+function anthropicContentBlocks(content: unknown): Array<Record<string, unknown>> {
+    if (typeof content === "string") {
+        return content ? [{ type: "text", text: content }] : [];
+    }
+    if (!Array.isArray(content)) return [];
+    const blocks: Array<Record<string, unknown>> = [];
+    for (const raw of content) {
+        if (!raw || typeof raw !== "object") continue;
+        const part = raw as Record<string, unknown>;
+        if (part.type === "text") {
+            const text = typeof part.text === "string" ? part.text : "";
+            if (text) blocks.push({ type: "text", text });
+            continue;
+        }
+        if (part.type !== "image_url") continue;
+        const image = part.image_url;
+        const url = image && typeof image === "object" ? (image as Record<string, unknown>).url : undefined;
+        if (typeof url !== "string") continue;
+        const data = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+        if (data) {
+            blocks.push({
+                type: "image",
+                source: { type: "base64", media_type: data[1], data: data[2] },
+            });
+            continue;
+        }
+        if (/^https?:\/\//i.test(url)) {
+            blocks.push({ type: "image", source: { type: "url", url } });
+        }
+    }
+    return blocks;
+}
+
+function parseToolArguments(value: unknown): Record<string, unknown> {
+    if (typeof value !== "string" || !value.trim()) return {};
+    try {
+        const parsed = JSON.parse(value);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Anthropic Messages API: system is a top-level field, tool calls are
+ * `tool_use` content blocks and results are `tool_result` blocks in a user
+ * message. Consecutive same-role turns are merged because the API alternates.
+ */
+function buildAnthropicMessages(messages: AgentChatMessage[]): {
+    system?: string;
+    messages: Array<Record<string, unknown>>;
+} {
+    const normalized = buildMessages(messages);
+    const systemParts: string[] = [];
+    const out: Array<Record<string, unknown>> = [];
+    const append = (role: string, blocks: Array<Record<string, unknown>>): void => {
+        if (!blocks.length) return;
+        const last = out[out.length - 1];
+        if (last && last.role === role) {
+            const existing = Array.isArray(last.content) ? (last.content as Array<Record<string, unknown>>) : [];
+            last.content = [...existing, ...blocks];
+            return;
+        }
+        out.push({ role, content: blocks });
+    };
+
+    for (const record of normalized) {
+        const role = String(record.role ?? "");
+        const content = record.content;
+        if (role === "system") {
+            const text = extractTextContent(content);
+            if (text) systemParts.push(text);
+            continue;
+        }
+        if (role === "user") {
+            append("user", anthropicContentBlocks(content));
+            continue;
+        }
+        if (role === "assistant") {
+            const blocks: Array<Record<string, unknown>> = [];
+            if (typeof content === "string" && content) blocks.push({ type: "text", text: content });
+            if (Array.isArray(content)) {
+                for (const part of content) {
+                    if (!part || typeof part !== "object") continue;
+                    const item = part as Record<string, unknown>;
+                    if (item.type === "text" && typeof item.text === "string" && item.text) {
+                        blocks.push({ type: "text", text: item.text });
+                    }
+                }
+            }
+            const calls = Array.isArray(record.tool_calls) ? (record.tool_calls as Array<Record<string, unknown>>) : [];
+            for (const call of calls) {
+                if (!call || typeof call !== "object") continue;
+                const fn = call.function && typeof call.function === "object"
+                    ? (call.function as Record<string, unknown>)
+                    : {};
+                const id = typeof call.id === "string" && call.id ? call.id : `tool_${out.length}_${blocks.length}`;
+                blocks.push({
+                    type: "tool_use",
+                    id,
+                    name: typeof fn.name === "string" ? fn.name : "",
+                    input: parseToolArguments(fn.arguments),
+                });
+            }
+            append("assistant", blocks);
+            continue;
+        }
+        if (role === "tool") {
+            const toolUseId = typeof record.tool_call_id === "string" ? record.tool_call_id : "";
+            if (!toolUseId) continue;
+            append("user", [
+                {
+                    type: "tool_result",
+                    tool_use_id: toolUseId,
+                    content: typeof content === "string" ? content : "",
+                },
+            ]);
+        }
+    }
+    const system = systemParts.join("\n\n").trim();
+    return { ...(system ? { system } : {}), messages: out };
+}
+
+function buildAnthropicTools(tools: AgentToolSpec[] | undefined): Array<Record<string, unknown>> | undefined {
+    if (!tools?.length) return undefined;
+    return tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        input_schema: tool.inputSchema ?? { type: "object", properties: {} },
+    }));
+}
+
+function buildAnthropicToolChoice(choice: LlmStreamRequest["toolChoice"]): unknown {
+    if (choice == null) return undefined;
+    if (choice === "auto") return { type: "auto" };
+    if (choice === "none") return { type: "none" };
+    if (choice === "required") return { type: "any" };
+    return { type: "tool", name: choice.name };
+}
+
+function mapAnthropicStopReason(reason: unknown): string {
+    if (typeof reason !== "string" || !reason) return "stop";
+    switch (reason) {
+        case "end_turn":
+        case "stop_sequence":
+            return "stop";
+        case "tool_use":
+            return "tool_calls";
+        case "max_tokens":
+            return "length";
+        default:
+            return reason;
+    }
+}
+
+async function* streamAnthropic(
+    provider: LocalAiProviderWithKey,
+    model: string,
+    modelConfig: LocalAiProviderWithKey["models"][number] | undefined,
+    request: LlmStreamRequest,
+    signal?: AbortSignal,
+): AsyncGenerator<LlmStreamEvent> {
+    const localLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(provider.baseUrl);
+    const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+        "anthropic-version": "2023-06-01",
+        ...(provider.headers ?? {}),
+    };
+    const hasAuthHeader = Object.keys(headers).some((name) => {
+        const lower = name.toLowerCase();
+        return lower === "x-api-key" || lower === "authorization";
+    });
+    if (provider.apiKey && !hasAuthHeader) headers["x-api-key"] = provider.apiKey;
+    if (!provider.apiKey && !hasAuthHeader && !localLoopback) {
+        throw new LlmProxyError(
+            "LOCAL_AI_KEY_MISSING",
+            `模型供应商 ${provider.name || provider.id} 还没有配置 API Key，请在 设置 → AI 模型 中填写`,
+        );
+    }
+
+    const { system, messages } = buildAnthropicMessages(request.messages);
+    const body: Record<string, unknown> = {
+        model,
+        max_tokens: Math.max(1, Math.floor(request.maxTokens ?? modelConfig?.maxTokens ?? 4096)),
+        messages,
+        stream: true,
+    };
+    if (system) body.system = system;
+    const temperature = request.temperature ?? modelConfig?.temperature;
+    if (typeof temperature === "number" && Number.isFinite(temperature)) body.temperature = temperature;
+    const tools = buildAnthropicTools(request.tools);
+    if (tools) {
+        body.tools = tools;
+        const toolChoice = buildAnthropicToolChoice(request.toolChoice);
+        if (toolChoice !== undefined) body.tool_choice = toolChoice;
+    }
+
+    let response: Response;
+    try {
+        response = await fetch(localProviderMessagesUrl(provider), {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+            signal,
+        });
+    } catch (error) {
+        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        throw new LlmProxyError(
+            "LOCAL_AI_NETWORK",
+            `无法连接模型供应商 ${provider.name || provider.id}：${stringifyError(error)}`,
+            true,
+        );
+    }
+    if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        let message = text;
+        try {
+            const parsed = JSON.parse(text) as Record<string, unknown>;
+            const nested = parsed.error as Record<string, unknown> | undefined;
+            const candidate =
+                (nested && typeof nested.message === "string" && nested.message) ||
+                (typeof parsed.message === "string" && parsed.message) ||
+                (typeof parsed.msg === "string" && parsed.msg);
+            if (candidate) message = candidate;
+        } catch {
+            // body was not JSON
+        }
+        throw new LlmProxyError(
+            `LOCAL_AI_HTTP_${response.status}`,
+            message || `模型供应商返回 HTTP ${response.status}`,
+            response.status === 429 || response.status >= 500,
+            response.status,
+        );
+    }
+    if (!response.body) throw new LlmProxyError("LOCAL_AI_NO_BODY", "模型供应商返回了空响应流");
+
+    const requestId =
+        request.requestId ??
+        `local-${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
+    yield { type: "start", requestId, model, provider: provider.name || provider.id };
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finishReason: string | undefined;
+    let sawFinish = false;
+    let done = false;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cachedTokens = 0;
+    let sawUsage = false;
+
+    try {
+        while (!done) {
+            const { done: streamDone, value } = await reader.read();
+            if (streamDone) break;
+            buffer += decoder.decode(value, { stream: true });
+            let newline: number;
+            while ((newline = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, newline).replace(/\r$/, "");
+                buffer = buffer.slice(newline + 1);
+                if (!line || line.startsWith(":") || line.startsWith("event:")) continue;
+                if (!line.startsWith("data:")) continue;
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                let json: Record<string, unknown>;
+                try {
+                    json = JSON.parse(raw) as Record<string, unknown>;
+                } catch {
+                    continue;
+                }
+                const type = typeof json.type === "string" ? json.type : "";
+                if (type === "error") {
+                    const error = json.error as Record<string, unknown> | undefined;
+                    yield {
+                        type: "error",
+                        code: "LOCAL_AI_STREAM_ERROR",
+                        message: typeof error?.message === "string" ? error.message : "模型供应商返回错误",
+                        retryable: false,
+                        stage: "after_first_delta",
+                    };
+                    return;
+                }
+                if (type === "message_start") {
+                    const message = json.message as Record<string, unknown> | undefined;
+                    const usage = message?.usage as Record<string, unknown> | undefined;
+                    if (usage) {
+                        inputTokens = asNumber(usage.input_tokens);
+                        cachedTokens = asNumber(usage.cache_read_input_tokens);
+                        outputTokens = asNumber(usage.output_tokens);
+                        sawUsage = true;
+                    }
+                    continue;
+                }
+                if (type === "content_block_start" || type === "content_block_delta") {
+                    const index = asNumber(json.index);
+                    const block =
+                        type === "content_block_start"
+                            ? (json.content_block as Record<string, unknown> | undefined)
+                            : (json.delta as Record<string, unknown> | undefined);
+                    if (block) {
+                        if (type === "content_block_start") {
+                            if (block.type === "tool_use") {
+                                const id = typeof block.id === "string" ? block.id : undefined;
+                                const name = typeof block.name === "string" ? block.name : undefined;
+                                if (id || name) {
+                                    yield {
+                                        type: "tool_call.delta",
+                                        index,
+                                        ...(id ? { id } : {}),
+                                        ...(name ? { name } : {}),
+                                    };
+                                }
+                            } else if (block.type === "text" && typeof block.text === "string" && block.text) {
+                                yield { type: "text.delta", content: block.text };
+                            } else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking) {
+                                yield { type: "reasoning.delta", content: block.thinking };
+                            }
+                        } else if (block.type === "text_delta" && typeof block.text === "string" && block.text) {
+                            yield { type: "text.delta", content: block.text };
+                        } else if (block.type === "thinking_delta" && typeof block.thinking === "string" && block.thinking) {
+                            yield { type: "reasoning.delta", content: block.thinking };
+                        } else if (block.type === "input_json_delta" && typeof block.partial_json === "string" && block.partial_json) {
+                            yield { type: "tool_call.delta", index, argumentsDelta: block.partial_json };
+                        }
+                    }
+                    continue;
+                }
+                if (type === "message_delta") {
+                    const delta = json.delta as Record<string, unknown> | undefined;
+                    if (delta && typeof delta.stop_reason === "string" && delta.stop_reason) {
+                        finishReason = mapAnthropicStopReason(delta.stop_reason);
+                        if (!sawFinish) {
+                            sawFinish = true;
+                            yield { type: "finish", reason: finishReason };
+                        }
+                    }
+                    const usage = json.usage as Record<string, unknown> | undefined;
+                    if (usage) {
+                        if (usage.output_tokens !== undefined) {
+                            outputTokens = asNumber(usage.output_tokens);
+                            sawUsage = true;
+                        }
+                        if (usage.input_tokens !== undefined) {
+                            inputTokens = asNumber(usage.input_tokens);
+                            sawUsage = true;
+                        }
+                    }
+                    continue;
+                }
+                if (type === "message_stop") {
+                    done = true;
+                    break;
+                }
+            }
+        }
+    } catch (error) {
+        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        if (error instanceof LlmProxyError) throw error;
+        yield {
+            type: "error",
+            code: "LOCAL_AI_STREAM_ERROR",
+            message: stringifyError(error),
+            retryable: false,
+            stage: "after_first_delta",
+        };
+        return;
+    } finally {
+        try {
+            reader.releaseLock();
+        } catch {
+            // ignore
+        }
+    }
+    if (sawUsage) {
+        yield {
+            type: "usage",
+            usage: {
+                promptTokens: inputTokens,
+                completionTokens: outputTokens,
+                cachedPromptTokens: cachedTokens,
+            },
+        };
+    }
+    if (!sawFinish) yield { type: "finish", reason: finishReason ?? "stop" };
+}
+
 function resolveProvider(
     providers: LocalAiProviderWithKey[],
     request: LlmStreamRequest,
@@ -149,6 +558,10 @@ async function* streamLocal(
     signal?: AbortSignal,
 ): AsyncGenerator<LlmStreamEvent> {
     const { provider, model, modelConfig } = resolveProvider(providers, request, defaultProviderId);
+    if (provider.protocol === "anthropic") {
+        yield* streamAnthropic(provider, model, modelConfig, request, signal);
+        return;
+    }
     const localLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(provider.baseUrl);
     const headers: Record<string, string> = {
         "Content-Type": "application/json",

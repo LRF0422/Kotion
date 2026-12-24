@@ -27,11 +27,15 @@ export interface LocalAiProviderModel {
     temperature?: number;
 }
 
+export type LocalAiProtocol = "openai" | "anthropic";
+
 export interface LocalAiProvider {
     id: string;
     name: string;
     baseUrl: string;
     models: LocalAiProviderModel[];
+    /** Wire protocol. Omitted (old configs) means OpenAI-compatible. */
+    protocol?: LocalAiProtocol;
     /** Extra provider headers (e.g. a vendor-specific API key header). */
     headers?: Record<string, string>;
 }
@@ -105,6 +109,7 @@ export function normalizeLocalAiConfig(input: unknown): LocalAiConfig {
             name: typeof provider.name === "string" && provider.name.trim() ? provider.name.trim() : id,
             baseUrl,
             models,
+            protocol: provider.protocol === "anthropic" ? "anthropic" : "openai",
             ...(Object.keys(headers).length ? { headers } : {}),
         });
     }
@@ -259,6 +264,14 @@ export async function loadLocalAiRuntimeConfig(): Promise<LocalAiRuntimeConfig> 
 export function localProviderChatUrl(provider: Pick<LocalAiProvider, "baseUrl">): string {
     const clean = provider.baseUrl.trim().replace(/\/+$/, "");
     return /\/chat\/completions$/.test(clean) ? clean : `${clean}/chat/completions`;
+}
+
+/** Anthropic Messages endpoint. `baseUrl` may be the host or already end in `/v1`. */
+export function localProviderMessagesUrl(provider: Pick<LocalAiProvider, "baseUrl">): string {
+    const clean = provider.baseUrl.trim().replace(/\/+$/, "");
+    if (/\/v1\/messages$/.test(clean) || /\/messages$/.test(clean)) return clean;
+    if (/\/v1$/.test(clean)) return `${clean}/messages`;
+    return `${clean}/v1/messages`;
 }
 
 /** Model catalog for the picker; undefined means "not configured, use fallback". */

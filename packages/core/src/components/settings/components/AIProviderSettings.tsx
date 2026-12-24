@@ -7,6 +7,7 @@ import {
     loadLocalAiConfig,
     localAiSecretsAvailable,
     saveLocalAiConfig,
+    type LocalAiProtocol,
     type LocalAiProviderModel,
 } from "../../../ai/local-ai-config";
 import { SettingsPanel, SettingsSection } from "./primitives";
@@ -16,10 +17,12 @@ interface ProviderDraft {
     name: string;
     baseUrl: string;
     modelsText: string;
+    protocol: LocalAiProtocol;
     apiKey: string;
     hasKey: boolean;
     clearKey: boolean;
     originalModels: LocalAiProviderModel[];
+    originalHeaders?: Record<string, string>;
 }
 
 const splitModels = (value: string): string[] => {
@@ -55,10 +58,12 @@ export const AIProviderSettings: React.FC = () => {
                 name: provider.name,
                 baseUrl: provider.baseUrl,
                 modelsText: provider.models.map((model) => model.id).join(", "),
+                protocol: provider.protocol ?? "openai",
                 apiKey: "",
                 hasKey: await hasLocalAiKey(provider.id),
                 clearKey: false,
                 originalModels: provider.models,
+                ...(provider.headers ? { originalHeaders: provider.headers } : {}),
             })),
         );
         setDrafts(next);
@@ -93,6 +98,7 @@ export const AIProviderSettings: React.FC = () => {
                 name: "",
                 baseUrl: "",
                 modelsText: "",
+                protocol: "openai",
                 apiKey: "",
                 hasKey: false,
                 clearKey: false,
@@ -110,7 +116,9 @@ export const AIProviderSettings: React.FC = () => {
                     id: draft.id,
                     name: draft.name.trim() || draft.id,
                     baseUrl: draft.baseUrl.trim(),
+                    protocol: draft.protocol,
                     models: splitModels(draft.modelsText).map((id) => existing.get(id) ?? { id }),
+                    ...(draft.originalHeaders ? { headers: draft.originalHeaders } : {}),
                 };
             });
             const keys: Record<string, string | null | undefined> = {};
@@ -137,7 +145,7 @@ export const AIProviderSettings: React.FC = () => {
                 title={t("settings.aiModels.title", "AI 模型")}
                 description={t(
                     "settings.aiModels.desc",
-                    "直接连接模型厂商。支持 OpenAI 兼容的 /chat/completions 接口（如 DeepSeek、OpenAI、Ollama）。",
+                    "直接连接模型厂商。支持 OpenAI 兼容接口（DeepSeek、OpenAI、Ollama 等）和 Anthropic Messages（Claude）。",
                 )}
                 action={
                     <div className="flex items-center gap-2">
@@ -200,10 +208,36 @@ export const AIProviderSettings: React.FC = () => {
                                             <Input
                                                 id={`${draft.id}-base`}
                                                 value={draft.baseUrl}
-                                                placeholder="https://api.deepseek.com/v1"
+                                                placeholder={
+                                                    draft.protocol === "anthropic"
+                                                        ? "https://api.anthropic.com"
+                                                        : "https://api.deepseek.com/v1"
+                                                }
                                                 onChange={(event) => patch(draft.id, { baseUrl: event.target.value })}
                                             />
                                         </div>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Label htmlFor={`${draft.id}-protocol`}>
+                                            {t("settings.aiModels.protocol", "协议")}
+                                        </Label>
+                                        <select
+                                            id={`${draft.id}-protocol`}
+                                            className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+                                            value={draft.protocol}
+                                            onChange={(event) =>
+                                                patch(draft.id, {
+                                                    protocol: event.target.value === "anthropic" ? "anthropic" : "openai",
+                                                })
+                                            }
+                                        >
+                                            <option value="openai">
+                                                {t("settings.aiModels.protocolOpenAi", "OpenAI 兼容（/chat/completions）")}
+                                            </option>
+                                            <option value="anthropic">
+                                                {t("settings.aiModels.protocolAnthropic", "Anthropic Messages（/v1/messages）")}
+                                            </option>
+                                        </select>
                                     </div>
                                     <div className="space-y-1">
                                         <Label htmlFor={`${draft.id}-key`}>
@@ -252,7 +286,11 @@ export const AIProviderSettings: React.FC = () => {
                                         <Input
                                             id={`${draft.id}-models`}
                                             value={draft.modelsText}
-                                            placeholder="deepseek-chat, deepseek-reasoner"
+                                            placeholder={
+                                                draft.protocol === "anthropic"
+                                                    ? "claude-sonnet-4-5, claude-opus-4-1"
+                                                    : "deepseek-chat, deepseek-reasoner"
+                                            }
                                             onChange={(event) => patch(draft.id, { modelsText: event.target.value })}
                                         />
                                     </div>
