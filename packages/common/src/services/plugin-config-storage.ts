@@ -64,6 +64,27 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
         private readonly secrets?: SecretBridge,
     ) {}
 
+    /** Per-plugin write chain; a quick uninstall + reinstall must not let the
+     *  old removal land after the new save. */
+    private readonly writeQueues = new Map<string, Promise<void>>()
+
+    private enqueueWrite(pluginKey: string, work: () => Promise<void>): Promise<void> {
+        const previous = this.writeQueues.get(pluginKey) ?? Promise.resolve()
+        const next = previous.then(work)
+        this.writeQueues.set(pluginKey, next.catch(() => undefined))
+        return next
+    }
+
+    private async awaitPending(pluginKey: string): Promise<void> {
+        const pending = this.writeQueues.get(pluginKey)
+        if (pending) await pending
+    }
+
+    private async awaitAllPending(): Promise<void> {
+        const pending = [...this.writeQueues.values()]
+        if (pending.length) await Promise.all(pending)
+    }
+
     private configKey(pluginKey: string): string {
         const key = `cfg.${encodeURIComponent(pluginKey)}`
         // Storage keys are capped; an unusually long plugin key still works.
@@ -178,6 +199,7 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
     }
 
     async load(pluginKey: string): Promise<PluginConfigData | null> {
+        await this.awaitPending(pluginKey)
         const entry = await this.storage.get<StoredPluginConfig>(
             NAMESPACE,
             this.configKey(pluginKey),
@@ -188,6 +210,7 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
     }
 
     async loadAll(): Promise<Record<string, PluginConfigData>> {
+        await this.awaitAllPending()
         const out: Record<string, PluginConfigData> = {}
         let cursor: string | null = null
         do {
@@ -219,6 +242,14 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
         config: PluginConfigData,
         redacted?: PluginConfigData,
     ): Promise<void> {
+        return this.enqueueWrite(pluginKey, () => this.saveNow(pluginKey, config, redacted))
+    }
+
+    private async saveNow(
+        pluginKey: string,
+        config: PluginConfigData,
+        redacted?: PluginConfigData,
+    ): Promise<void> {
         const safe = redacted ?? redactForStorage(config)
         const { next, hadSecrets } = await this.collectSecrets(pluginKey, config, safe)
         // Secrets first: a failed keychain write must not leave a config row that
@@ -233,6 +264,18 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
         await this.storage.set(NAMESPACE, this.configKey(pluginKey), value)
     }
 
+    async remove(pluginKey: string): Promise<void> {
+        return this.enqueueWrite(pluginKey, () => this.removeNow(pluginKey))
+    }
+
+    private async removeNow(pluginKey: string): Promise<void> {
+        // Clear the encrypted copy first; if it cannot be reached, still drop
+        // the config row so the plugin cannot be reconfigured from stale data.
+        const existing = await this.readSecrets(pluginKey)
+        await this.writeSecrets(pluginKey, {}, Boolean(existing && Object.keys(existing).length))
+        await this.storage.delete(NAMESPACE, this.configKey(pluginKey))
+    }
+
     async migratePlaintextSecret(
         pluginKey: string,
         config: PluginConfigData,
@@ -240,10 +283,11 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
     ): Promise<void> {
         // Same ordering as save: the legacy copy is only replaced once the
         // credential has made it into the encrypted store.
-        await this.save(pluginKey, config, redacted)
+        return this.enqueueWrite(pluginKey, () => this.saveNow(pluginKey, config, redacted))
     }
 
     async reveal(pluginKey: string): Promise<PluginConfigData | null> {
+        await this.awaitPending(pluginKey)
         return await this.readSecrets(pluginKey)
     }
 }

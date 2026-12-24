@@ -170,6 +170,9 @@ async function testLocalAdapter(): Promise<void> {
     await local.save('ai-settings', { apiKey: 'sk-x', note: 'keep' }, { apiKey: SECRET_MASK, note: 'keep' })
     const ai = await local.load('ai-settings')
     check('honours the caller-supplied projection', ai?.apiKey === SECRET_MASK && ai?.note === 'keep')
+
+    await local.remove('github-settings')
+    check('removing a plugin deletes its local config', (await local.load('github-settings')) === null)
 }
 
 // ─── Store: save / reveal / migrate ──────────────────────────
@@ -466,6 +469,23 @@ async function testStorageServiceAdapter(): Promise<void> {
     check(
         'the cleared config row remains readable',
         (await adapter.load('github-settings'))?.personalAccessToken === '',
+    )
+
+    await coldStore.saveConfig('github-settings', {
+        personalAccessToken: 'ghp_remove',
+        defaultOwner: 'acme',
+    })
+    await coldStore.removeConfig('github-settings')
+    check('removeConfig deletes the config row', (await adapter.load('github-settings')) === null)
+    check('removeConfig clears the encrypted credential', (await adapter.reveal('github-settings')) === null)
+    check('removeConfig clears the config cache', (await coldStore.getConfig('github-settings')) === null)
+    check(
+        'removeConfig clears the in-memory secret cache',
+        (await coldStore.getSecret('github-settings', 'personalAccessToken')) === '',
+    )
+    check(
+        'removeConfig leaves no config row in StorageService',
+        (await storage.list({ namespace: 'app.plugin-config', limit: 100 })).entries.length === 0,
     )
 
     const unavailableStorage = createMemoryStorage()

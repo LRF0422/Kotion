@@ -24,7 +24,9 @@
 | `PluginManager.installBundle(bundle)` | 激活成功后保存 bundle；插件开发台热更新会覆盖同一 `pluginKey` 的记录 |
 | `PluginManager.installPlugin(input)`（远程安装） | 激活成功后额外 fetch 同一 artifact；有 `integrity` 时校验 SRI；校验通过后以 `source: installed` 保存 |
 | `PluginManager.restoreBundles()` | 启动时读取持久化 bundle 并安装；不重新写回 store；已由宿主/远程插件占用的 key 跳过 |
-| `PluginManager.uninstallPlugin(name)` | 从注册表移除并异步删除持久化记录 |
+| `PluginManager.uninstallPlugin(name)` | 从注册表移除、异步删除持久化记录，并清理本地插件配置/凭据 |
+| `PluginManager.listPersistedBundles()` | 列出本地持久化 bundle 的 code-free 元数据（含未激活/恢复失败的副本） |
+| `PluginManager.removePersistedBundle(pluginKey)` | 只移除未激活的持久化副本；激活中的插件必须卸载 |
 | `PluginManager.init(...)` | 自己不读 bundle store；由 Layout 在 init 后调用 `restoreBundles()` |
 
 启动顺序（`packages/core/src/Layout.tsx`）：
@@ -52,9 +54,11 @@
 ## 离线管理
 
 - 设置 → 工作空间 → 本地插件：列出当前激活的非 system 插件，显示来源（市场安装/本地开发/
-  内置）、版本和 desktopOnly，并可卸载。
+  内置）、版本和 desktopOnly，并可卸载；同时列出本地已保存但**未激活**的 bundle（恢复失败或
+  尚未恢复），可单独移除后重新安装。
 - 未登录时访问 `/plugin-hub` 显示同一个本地管理视图；登录后才挂载 Shop 及其市场路由。
-- 卸载会从注册表和 `app.plugin-bundles` 删除 bundle；插件配置暂不随卸载清理。
+- 卸载会从注册表、`app.plugin-bundles` 删除 bundle，并清理插件配置行与加密凭据；激活中的插件
+  不能走 `removePersistedBundle`，必须卸载。
 
 ## 测试
 
@@ -66,4 +70,5 @@ pnpm --filter @kn/common check:plugin-hot-swap
 
 - `check:plugin-bundle-store`：小/大 bundle 往返、分块、卸载清理、坏记录跳过、save/remove 顺序。
 - `check:plugin-bundle-persistence`：installBundle 持久化、重启恢复、installed 跨 re-init 保留、
-  卸载删除、远程安装持久化、SRI 不匹配不持久化、restore 不重复写入。
+  卸载删除、未激活 bundle 列表/移除（激活中的插件拒绝）、卸载清理配置、远程安装持久化、
+  SRI 不匹配不持久化、restore 不重复写入。

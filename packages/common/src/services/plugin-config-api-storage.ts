@@ -75,6 +75,12 @@ export class ApiPluginConfigStorage implements PluginConfigStorageAdapter {
             return null
         }
     }
+
+    async remove(pluginKey: string): Promise<void> {
+        // The legacy API has no delete route; writing an empty config is the
+        // strongest erasure it supports and stops a later load restoring it.
+        await this.save(pluginKey, {})
+    }
 }
 
 /** Hybrid adapter: try API first, fall back to localStorage */
@@ -144,6 +150,17 @@ export class HybridPluginConfigStorage implements PluginConfigStorageAdapter {
 
     reveal(pluginKey: string): Promise<PluginConfigData | null> {
         return this.api.reveal(pluginKey)
+    }
+
+    async remove(pluginKey: string): Promise<void> {
+        await this.local.remove(pluginKey)
+        try {
+            await this.api.remove(pluginKey)
+        } catch (error) {
+            // The local-first copy is already gone; keep the cleanup best-effort
+            // for the optional cloud copy.
+            logger.warn('HybridPluginConfigStorage.remove remote cleanup failed:', error)
+        }
     }
 }
 

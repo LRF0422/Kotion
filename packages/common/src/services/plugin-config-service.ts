@@ -90,6 +90,12 @@ export interface PluginConfigStorageAdapter {
     ): Promise<void>
     /** Optional. Fetch decrypted credentials for in-memory use. */
     reveal?(pluginKey: string): Promise<PluginConfigData | null>
+    /**
+     * Optional. Drop the config (and any stored credential) for a plugin that
+     * is being uninstalled. Adapters without a delete primitive may overwrite
+     * with an empty config instead.
+     */
+    remove?(pluginKey: string): Promise<void>
 }
 
 /** localStorage adapter – always available, never holds a plaintext credential */
@@ -125,6 +131,13 @@ export class LocalPluginConfigStorage implements PluginConfigStorageAdapter {
             result[key] = entry.config
         }
         return result
+    }
+
+    async remove(pluginKey: string): Promise<void> {
+        const all = this.readAll()
+        if (!(pluginKey in all)) return
+        delete all[pluginKey]
+        this.writeAll(all)
     }
 
     async save(
@@ -349,6 +362,27 @@ export class PluginConfigStore {
         this.cache.set(pluginKey, redacted)
         await this.storage.save(pluginKey, config, redacted)
         this.notify(pluginKey, redacted, origin)
+    }
+
+    /**
+     * Forget a plugin's config and credentials when it is uninstalled.
+     *
+     * The in-memory cache and secret cache are cleared first so no later read
+     * can reveal a credential from a plugin that is no longer installed. An
+     * adapter without a delete primitive gets an empty config (the closest
+     * durable erasure available); the desktop SQLite adapter removes both the
+     * config row and the encrypted secret entry.
+     */
+    async removeConfig(pluginKey: string): Promise<void> {
+        this.cache.delete(pluginKey)
+        this.secretFields.delete(pluginKey)
+        clearCachedPluginSecrets(pluginKey)
+        if (this.storage.remove) {
+            await this.storage.remove(pluginKey)
+        } else {
+            await this.storage.save(pluginKey, {}, {})
+        }
+        this.notify(pluginKey, {}, undefined)
     }
 
     /** Subscribe to changes for a specific plugin key */

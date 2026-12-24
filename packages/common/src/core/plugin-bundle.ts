@@ -53,6 +53,17 @@ export interface PluginBundle {
     css?: string
 }
 
+/** Code-free metadata for a persisted bundle, used by local management UIs. */
+export interface PluginBundleSummary {
+    pluginKey: string
+    name: string
+    version?: string
+    source?: 'dev' | 'installed'
+    sourceLabel?: string
+    desktopOnly?: boolean
+    versionId?: string | number
+}
+
 /** Durable storage for locally installed bundles. */
 export interface PluginBundleStore {
     /** Every persisted bundle. Corrupt entries should be omitted, not thrown. */

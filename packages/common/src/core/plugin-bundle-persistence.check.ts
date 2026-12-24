@@ -7,6 +7,7 @@
 import { strict as assert } from "node:assert";
 import { KPlugin, PluginManager } from "./PluginManager";
 import type { PluginBundle, PluginBundleStore } from "./plugin-bundle";
+import { PluginConfigStore } from "../services/plugin-config-service";
 import type { PluginRegistration } from "./global-namespace";
 import { pluginScriptLoader } from "../utils/import-util";
 
@@ -62,6 +63,23 @@ async function main(): Promise<void> {
         assert.equal(devStore.bundles.get("stored-dev")?.code, "export default {}");
         const savedAfterInstall = devStore.saved;
 
+        /* -- persisted-bundle listing is code-free and refuses active keys -- */
+        const activeSummary = await devManager.listPersistedBundles();
+        assert.equal(activeSummary.length, 1);
+        assert.equal(activeSummary[0].pluginKey, "stored-dev");
+        assert.equal(activeSummary[0].version, "1.0.0");
+        assert.equal(
+            Object.prototype.hasOwnProperty.call(activeSummary[0], "code"),
+            false,
+            "the summary must not ship bundle code to the UI",
+        );
+        assert.equal(
+            await devManager.removePersistedBundle("stored-dev"),
+            false,
+            "an active plugin must be uninstalled through the registry",
+        );
+        assert.equal(devStore.bundles.has("stored-dev"), true);
+
         const devRestoreManager = managerWith(devStore);
         await devRestoreManager.init([]);
         const devRestore = await devRestoreManager.restoreBundles();
@@ -97,11 +115,53 @@ async function main(): Promise<void> {
             "a locally persisted installed bundle must survive a plugin re-init",
         );
 
+        /* -- an inactive persisted bundle can be removed before re-installing -- */
+        const orphanStore = new FakeBundleStore();
+        await orphanStore.save({
+            code: "orphan",
+            pluginKey: "stored-orphan",
+            name: "Stored Orphan",
+            version: "1.0.0",
+            source: "installed",
+        });
+        const orphanManager = managerWith(orphanStore);
+        const orphanSummary = await orphanManager.listPersistedBundles();
+        assert.equal(orphanSummary.length, 1);
+        assert.equal(orphanSummary[0].pluginKey, "stored-orphan");
+        assert.equal(orphanSummary[0].source, "installed");
+        assert.equal(orphanManager.getPluginEntry("stored-orphan"), undefined);
+        assert.equal(
+            await orphanManager.removePersistedBundle("stored-orphan"),
+            true,
+            "an inactive persisted bundle must be removable without uninstalling a registry entry",
+        );
+        assert.equal(orphanStore.bundles.has("stored-orphan"), false);
+        assert.equal(await orphanManager.removePersistedBundle("stored-orphan"), false);
+
+        // Uninstall also clears the plugin's local config and credentials.
+        const removedConfigs: string[] = [];
+        PluginConfigStore.resetInstance();
+        const configStore = PluginConfigStore.getInstance({
+            load: async () => null,
+            loadAll: async () => ({}),
+            save: async () => undefined,
+            remove: async (pluginKey) => {
+                removedConfigs.push(pluginKey);
+            },
+        });
+        await configStore.saveConfig("stored-installed", { enabled: true });
+
         installedRestoreManager.uninstallPlugin("stored-installed");
         assert.equal(
             installedStore.bundles.has("stored-installed"),
             false,
             "uninstall must remove the persisted bundle",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assert.deepEqual(
+            removedConfigs,
+            ["stored-installed"],
+            "uninstall must clear the plugin config through the config store",
         );
 
         /* -- remote installs are downloaded and persisted as installed -- */

@@ -442,6 +442,8 @@ export const App: React.FC<AppProps> = (props) => {
             installBundle: (bundle) => manager.installBundle(bundle),
             installFromSource: (options) => manager.installPluginFromSource(options),
             uninstall: (name) => manager.uninstallPlugin(name),
+            listPersistedBundles: () => manager.listPersistedBundles(),
+            removePersistedBundle: (pluginKey) => manager.removePersistedBundle(pluginKey),
             isRemovable: (name) => manager.isPluginRemovable(name),
             subscribe: (listener) => manager.onChange(listener),
         })

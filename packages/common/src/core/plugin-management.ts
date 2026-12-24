@@ -8,7 +8,7 @@
  * callers already depend on.
  */
 import type { RemotePluginInput } from './plugin-runtime'
-import type { PluginBundle, PluginInstallOutcome } from './plugin-bundle'
+import type { PluginBundle, PluginBundleSummary, PluginInstallOutcome } from './plugin-bundle'
 
 /** Where an active plugin came from. */
 export type PluginSource = 'system' | 'installed' | 'dev'
@@ -75,6 +75,17 @@ export interface PluginManagementService {
     installFromSource(options: PluginSourceInstallOptions): Promise<boolean>
     /** Uninstall by runtime name. Returns false when not active or removable. */
     uninstall(name: string): boolean
+    /**
+     * Persisted local bundles, including copies whose restore failed or that
+     * are otherwise not active. Code is omitted; UIs only need metadata.
+     */
+    listPersistedBundles(): Promise<PluginBundleSummary[]>
+    /**
+     * Remove a persisted bundle that is not active, so a failed/stale copy can
+     * be deleted before retrying the install. Returns false for an active plugin
+     * (use {@link uninstall}) or when nothing was stored.
+     */
+    removePersistedBundle(pluginKey: string): Promise<boolean>
     /** False for host-owned (system) plugins, which cannot be removed. */
     isRemovable(name: string): boolean
     /** Subscribe to registry changes (install / uninstall / re-init). */

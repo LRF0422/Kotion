@@ -144,10 +144,11 @@
 ### P4 插件本地化
 - [x] 插件配置改用 `StorageService`（`app.plugin-config`，桌面 SQLite），敏感字段走
       `storage.secret*`（safeStorage）加密；服务端插件配置 API 不再作为桌面默认。
-      旧的 localStorage/服务端副本不会被自动回填到新库。
+      旧的 localStorage/服务端副本不会被自动回填到新库；卸载/移除持久化 bundle 时清理配置与凭据。
 - [x] 本地安装的插件 bundle 持久化：`app.plugin-bundles`（StorageService/SQLite，大值分块）；
       `installBundle` 自动保存、`restoreBundles` 启动恢复、卸载删除；远程安装另拉取并校验
-      SRI 后保存。详见 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md)。
+      SRI 后保存；本地管理可列出/移除恢复失败或未激活的持久化副本。详见
+      [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md)。
 - [x] 插件市场/Shop 降级为可选云：未登录时 `/plugin-hub` 和侧栏插件入口显示本地插件管理，
       设置 → 本地插件可离线查看/卸载；登录后才挂载服务端市场。
 - [ ] （保留为可选云）`pluginMarketplace` 服务、`/plugin-hub` 云市场、发布/审核后端调用：
@@ -169,4 +170,4 @@
 - [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

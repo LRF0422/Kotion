@@ -193,12 +193,13 @@ pnpm clean:packages         # Clean all dist directories
   本地 LLM）。当前支持 `once`/`manual`/`interval`/`cron`/`event`。
 - **插件配置**：桌面默认使用 `StorageServicePluginConfigStorage`（`app.plugin-config`）；
   配置行只保存脱敏投影，`apiKey` 等凭据通过 `storage.secret*`（safeStorage）加密；
-  服务端插件配置 API 不再是桌面默认存储。
+  服务端插件配置 API 不再是桌面默认存储。卸载插件或移除未激活的持久化 bundle 时会清理
+  配置行与加密凭据。
 - **插件 bundle**：本地安装的 bundle 存 `app.plugin-bundles`（StorageService/SQLite，大值走
   分块存储），重启后由 `PluginManager.restoreBundles()` 恢复，卸载时删除。远程安装会另拉取
   一份代码并用 SRI 校验后持久化，因此离线也能加载。未登录时 `/plugin-hub` 显示本地插件
-  管理，设置 → 本地插件也可离线查看/卸载；登录后才加载服务端插件市场。详见
-  **[docs/PLUGIN_BUNDLES.md](docs/PLUGIN_BUNDLES.md)**。
+  管理，设置 → 本地插件也可离线查看/卸载，并列出/移除恢复失败或未激活的持久化副本；
+  登录后才加载服务端插件市场。详见 **[docs/PLUGIN_BUNDLES.md](docs/PLUGIN_BUNDLES.md)**。
 - **可选云模块**：成员/邀请/分享协作已从 `SpacePageService` 拆出为 `SpaceCloudService`，
   宿主注册为 `spaceCloudService`（复用 remote transport），UI 用 `useCloudSpaceService()`。
   未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member，

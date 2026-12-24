@@ -1,10 +1,11 @@
-import React, { useContext, useMemo, useState } from "react";
+import React, { useContext, useEffect, useMemo, useState } from "react";
 import {
     AppContext,
     GlobalState,
     usePluginState,
     useSelector,
     useTranslation,
+    type PluginBundleSummary,
     type PluginManagementEntry,
 } from "@kn/common";
 import {
@@ -29,13 +30,18 @@ export interface LocalPluginManagerProps {
     showMarketplaceHint?: boolean;
 }
 
+type PendingRemoval =
+    | { kind: "active"; entry: PluginManagementEntry }
+    | { kind: "stored"; bundle: PluginBundleSummary };
+
 /**
  * Locally installed plugins, available without an account or network.
  *
- * The plugin bundle store already keeps the code; this surface only reads the
- * authoritative active registry and lets the user remove a local plugin. The
- * marketplace stays an optional cloud feature (the Shop route renders this view
- * when signed out).
+ * The plugin bundle store already keeps the code; this surface reads the
+ * authoritative active registry plus the persisted bundle list so a failed or
+ * not-yet-restored copy can still be removed. Uninstall also clears the local
+ * plugin config/secrets. The marketplace stays an optional cloud feature (the
+ * Shop route renders this view when signed out).
  */
 export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
     showHeader = true,
@@ -45,18 +51,53 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
     const { pluginVersion } = usePluginState();
     const { t } = useTranslation();
     const signedIn = useSelector((state: GlobalState) => Boolean(state.userInfo?.id));
-    const [pending, setPending] = useState<PluginManagementEntry | null>(null);
+    const [pending, setPending] = useState<PendingRemoval | null>(null);
+    const [storedBundles, setStoredBundles] = useState<PluginBundleSummary[]>([]);
 
-    const entries = useMemo(
-        () => (pluginManager?.getPluginEntries() ?? [])
-            .filter((entry) => entry.source !== "system")
-            .sort((left, right) => left.name.localeCompare(right.name)),
+    const allEntries = useMemo(
+        () => pluginManager?.getPluginEntries() ?? [],
         // Registry changes bump pluginVersion; getPluginEntries itself is not reactive.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [pluginManager, pluginVersion],
     );
+    const entries = useMemo(
+        () => allEntries
+            .filter((entry) => entry.source !== "system")
+            .sort((left, right) => left.name.localeCompare(right.name)),
+        [allEntries],
+    );
+    const activeKeys = useMemo(
+        () => new Set(allEntries.map((entry) => entry.pluginKey)),
+        [allEntries],
+    );
+    const inactiveStored = useMemo(
+        () => storedBundles
+            .filter((bundle) => !activeKeys.has(bundle.pluginKey))
+            .sort((left, right) => left.name.localeCompare(right.name)),
+        [storedBundles, activeKeys],
+    );
 
-    const sourceLabel = (source: PluginManagementEntry["source"]): string => {
+    useEffect(() => {
+        let cancelled = false;
+        if (!pluginManager) {
+            setStoredBundles([]);
+            return () => {
+                cancelled = true;
+            };
+        }
+        void pluginManager.listPersistedBundles()
+            .then((next) => {
+                if (!cancelled) setStoredBundles(next);
+            })
+            .catch(() => {
+                if (!cancelled) setStoredBundles([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [pluginManager, pluginVersion]);
+
+    const sourceLabel = (source: PluginManagementEntry["source"] | PluginBundleSummary["source"]): string => {
         if (source === "dev") {
             return t("pluginHub.local.source.dev", { defaultValue: "本地开发" });
         }
@@ -66,13 +107,32 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
         return t("pluginHub.local.source.system", { defaultValue: "内置" });
     };
 
-    const confirmUninstall = () => {
+    const confirmRemoval = async () => {
         if (!pluginManager || !pending) return;
-        const uninstalled = pluginManager.uninstallPlugin(pending.name);
-        if (uninstalled) {
-            toast.success(t("pluginHub.uninstall.success", { defaultValue: "插件已卸载" }));
+        const removal = pending;
+
+        if (removal.kind === "active") {
+            const uninstalled = pluginManager.uninstallPlugin(removal.entry.name);
+            if (uninstalled) {
+                // The manager removes the persisted copy asynchronously; hide it
+                // now so the just-uninstalled plugin cannot appear as "inactive".
+                setStoredBundles((prev) => prev.filter((bundle) => bundle.pluginKey !== removal.entry.pluginKey));
+                toast.success(t("pluginHub.uninstall.success", { defaultValue: "插件已卸载" }));
+            } else {
+                toast.error(t("pluginHub.uninstall.failed", { defaultValue: "卸载失败，请重试" }));
+            }
+            setPending(null);
+            return;
+        }
+
+        const removed = await pluginManager.removePersistedBundle(removal.bundle.pluginKey);
+        if (removed) {
+            setStoredBundles((prev) => prev.filter((bundle) => bundle.pluginKey !== removal.bundle.pluginKey));
+            toast.success(
+                t("pluginHub.local.removeStoredSuccess", { defaultValue: "已移除未激活插件" }),
+            );
         } else {
-            toast.error(t("pluginHub.uninstall.failed", { defaultValue: "卸载失败，请重试" }));
+            toast.error(t("pluginHub.local.removeStoredFailed", { defaultValue: "移除失败，请重试" }));
         }
         setPending(null);
     };
@@ -92,7 +152,7 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
                 </div>
             )}
 
-            {entries.length === 0 ? (
+            {entries.length === 0 && inactiveStored.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                     <div>{t("pluginHub.local.empty", { defaultValue: "还没有安装本地插件" })}</div>
                     <div className="mt-1 text-xs">
@@ -102,45 +162,103 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
                     </div>
                 </div>
             ) : (
-                <div className="space-y-2">
-                    {entries.map((entry) => (
-                        <div
-                            key={entry.pluginKey}
-                            className="flex items-center gap-3 rounded-lg border border-border/70 p-3"
-                        >
-                            <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                                <Puzzle className="size-4" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                                <div className="flex min-w-0 items-center gap-2">
-                                    <span className="truncate text-sm font-medium">{entry.name}</span>
-                                    <Badge variant="secondary" className="shrink-0 text-[10px]">
-                                        {sourceLabel(entry.source)}
-                                    </Badge>
-                                    {entry.desktopOnly && (
-                                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                                            {t("pluginHub.local.desktopOnly", { defaultValue: "桌面" })}
-                                        </Badge>
+                <div className="space-y-4">
+                    {entries.length > 0 && (
+                        <div className="space-y-2">
+                            {entries.map((entry) => (
+                                <div
+                                    key={entry.pluginKey}
+                                    className="flex items-center gap-3 rounded-lg border border-border/70 p-3"
+                                >
+                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                                        <Puzzle className="size-4" />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex min-w-0 items-center gap-2">
+                                            <span className="truncate text-sm font-medium">{entry.name}</span>
+                                            <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                                {sourceLabel(entry.source)}
+                                            </Badge>
+                                            {entry.desktopOnly && (
+                                                <Badge variant="outline" className="shrink-0 text-[10px]">
+                                                    {t("pluginHub.local.desktopOnly", { defaultValue: "桌面" })}
+                                                </Badge>
+                                            )}
+                                        </div>
+                                        <div className="truncate text-xs text-muted-foreground">
+                                            {entry.pluginKey}
+                                            {entry.version ? ` · ${entry.version}` : ""}
+                                        </div>
+                                    </div>
+                                    {pluginManager?.isPluginRemovable(entry.name) && (
+                                        <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            className="shrink-0 text-muted-foreground hover:text-destructive"
+                                            onClick={() => setPending({ kind: "active", entry })}
+                                        >
+                                            <Trash2 className="mr-1 size-3.5" />
+                                            {t("pluginHub.sidebar.uninstall", { defaultValue: "卸载" })}
+                                        </Button>
                                     )}
                                 </div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                    {entry.pluginKey}
-                                    {entry.version ? ` · ${entry.version}` : ""}
-                                </div>
-                            </div>
-                            {pluginManager?.isPluginRemovable(entry.name) && (
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="shrink-0 text-muted-foreground hover:text-destructive"
-                                    onClick={() => setPending(entry)}
-                                >
-                                    <Trash2 className="mr-1 size-3.5" />
-                                    {t("pluginHub.sidebar.uninstall", { defaultValue: "卸载" })}
-                                </Button>
-                            )}
+                            ))}
                         </div>
-                    ))}
+                    )}
+
+                    {inactiveStored.length > 0 && (
+                        <div className="space-y-2">
+                            <div>
+                                <h3 className="text-sm font-medium">
+                                    {t("pluginHub.local.storedTitle", { defaultValue: "已保存但未激活" })}
+                                </h3>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                    {t("pluginHub.local.storedDesc", {
+                                        defaultValue: "以下插件保存在本机但当前未激活（可能加载失败或尚未恢复）。移除后可重新安装。",
+                                    })}
+                                </p>
+                            </div>
+                            {inactiveStored.map((bundle) => (
+                                <div
+                                    key={bundle.pluginKey}
+                                    className="flex items-center gap-3 rounded-lg border border-dashed border-border/70 p-3"
+                                >
+                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                                        <Puzzle className="size-4" />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex min-w-0 items-center gap-2">
+                                            <span className="truncate text-sm font-medium">{bundle.name}</span>
+                                            <Badge variant="outline" className="shrink-0 text-[10px]">
+                                                {t("pluginHub.local.inactive", { defaultValue: "未激活" })}
+                                            </Badge>
+                                            <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                                {sourceLabel(bundle.source)}
+                                            </Badge>
+                                            {bundle.desktopOnly && (
+                                                <Badge variant="outline" className="shrink-0 text-[10px]">
+                                                    {t("pluginHub.local.desktopOnly", { defaultValue: "桌面" })}
+                                                </Badge>
+                                            )}
+                                        </div>
+                                        <div className="truncate text-xs text-muted-foreground">
+                                            {bundle.pluginKey}
+                                            {bundle.version ? ` · ${bundle.version}` : ""}
+                                        </div>
+                                    </div>
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="shrink-0 text-muted-foreground hover:text-destructive"
+                                        onClick={() => setPending({ kind: "stored", bundle })}
+                                    >
+                                        <Trash2 className="mr-1 size-3.5" />
+                                        {t("pluginHub.local.removeStored", { defaultValue: "移除" })}
+                                    </Button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -161,13 +279,22 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
                 <AlertDialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-md">
                     <AlertDialogHeader>
                         <AlertDialogTitle>
-                            {t("pluginHub.uninstall.title", { defaultValue: "卸载插件" })}
+                            {pending?.kind === "stored"
+                                ? t("pluginHub.local.removeStoredTitle", {
+                                    defaultValue: "移除未激活插件",
+                                })
+                                : t("pluginHub.uninstall.title", { defaultValue: "卸载插件" })}
                         </AlertDialogTitle>
                         <AlertDialogDescription>
-                            {t("pluginHub.local.uninstallDesc", {
-                                name: pending?.name ?? "",
-                                defaultValue: "卸载 {{name}}？插件将从本机移除，重启后不会加载。",
-                            })}
+                            {pending?.kind === "stored"
+                                ? t("pluginHub.local.removeStoredDesc", {
+                                    name: pending.bundle.name,
+                                    defaultValue: "移除 {{name}} 的本地保存？该插件当前未激活，移除后需要重新安装才能使用。",
+                                })
+                                : t("pluginHub.local.uninstallDesc", {
+                                    name: pending?.kind === "active" ? pending.entry.name : "",
+                                    defaultValue: "卸载 {{name}}？插件及其本地配置将从本机移除，重启后不会加载。",
+                                })}
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter className="gap-2 sm:gap-2">
@@ -178,11 +305,13 @@ export const LocalPluginManager: React.FC<LocalPluginManagerProps> = ({
                             className="h-11 bg-destructive text-destructive-foreground hover:bg-destructive/90 sm:h-10"
                             onClick={(event) => {
                                 event.preventDefault();
-                                confirmUninstall();
+                                void confirmRemoval();
                             }}
                         >
                             <Trash2 className="mr-2 size-4" />
-                            {t("pluginHub.uninstall.confirm", { defaultValue: "卸载" })}
+                            {pending?.kind === "stored"
+                                ? t("pluginHub.local.removeStoredConfirm", { defaultValue: "移除" })
+                                : t("pluginHub.uninstall.confirm", { defaultValue: "卸载" })}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

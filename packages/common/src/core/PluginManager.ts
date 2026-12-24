@@ -26,9 +26,11 @@ import type {
     PluginBundle,
     PluginBundleRestoreResult,
     PluginBundleStore,
+    PluginBundleSummary,
     PluginInstallOutcome,
 } from "./plugin-bundle";
 import { logger } from "../utils/logger";
+import { PluginConfigStore } from "../services/plugin-config-service";
 import { event, PLUGIN_INCOMPATIBLE } from "../event";
 import { Editor } from "@tiptap/core";
 import {
@@ -683,6 +685,8 @@ export class PluginManager {
      * which entries the server never supplied.
      */
     private _remotePluginKeys = new Set<string>()
+    /** Persisted bundles whose async removal is in flight; hide them from listings. */
+    private _removingBundleKeys = new Set<string>()
 
     // Built-in dock panels contributed by the host itself (e.g. the AI agent
     // panel). Same contract as plugin-contributed panels; they simply cannot be
@@ -1568,10 +1572,16 @@ export class PluginManager {
         this._commit(next, `uninstall:${key}`)
         this._forgetPluginCss(key)
         if (persistedPluginKey && this._bundleStore) {
-            void this._bundleStore.remove(persistedPluginKey).catch((error) => {
-                logger.warn(`Could not remove persisted plugin "${persistedPluginKey}":`, error)
-            })
+            this._removingBundleKeys.add(persistedPluginKey)
+            void this._bundleStore.remove(persistedPluginKey)
+                .catch((error) => {
+                    logger.warn(`Could not remove persisted plugin "${persistedPluginKey}":`, error)
+                })
+                .finally(() => {
+                    this._removingBundleKeys.delete(persistedPluginKey)
+                })
         }
+        this.forgetPluginConfig(persistedPluginKey)
         logger.info('Plugin uninstalled:', key)
         return true
     }
@@ -1619,6 +1629,71 @@ export class PluginManager {
             }
         }
         return result
+    }
+
+    /**
+     * Code-free summaries of every persisted bundle, including ones that are
+     * not currently active (a failed restore, or a plugin not yet restored).
+     * The in-flight uninstall set is hidden so an active removal does not
+     * reappear as an "inactive" row in the same frame.
+     */
+    async listPersistedBundles(): Promise<PluginBundleSummary[]> {
+        if (!this._bundleStore) return []
+        try {
+            const bundles = await this._bundleStore.list()
+            return bundles
+                .filter(bundle => bundle.pluginKey && !this._removingBundleKeys.has(bundle.pluginKey))
+                .map(bundle => ({
+                    pluginKey: bundle.pluginKey,
+                    name: bundle.name,
+                    ...(bundle.version === undefined ? {} : { version: bundle.version }),
+                    ...(bundle.source === undefined ? {} : { source: bundle.source }),
+                    ...(bundle.sourceLabel === undefined ? {} : { sourceLabel: bundle.sourceLabel }),
+                    ...(bundle.desktopOnly === undefined ? {} : { desktopOnly: bundle.desktopOnly }),
+                    ...(bundle.versionId === undefined ? {} : { versionId: bundle.versionId }),
+                }))
+        } catch (error) {
+            logger.warn('Could not list persisted plugin bundles:', error)
+            return []
+        }
+    }
+
+    /**
+     * Remove a persisted bundle that is not active. Active plugins must go
+     * through {@link uninstallPlugin}; a stale copy from a failed restore is
+     * removed here so the user can retry the install.
+     */
+    async removePersistedBundle(pluginKey: string): Promise<boolean> {
+        if (!this._bundleStore || !pluginKey) return false
+        if (this._hasActivePluginKey(pluginKey)) {
+            logger.warn(`Plugin "${pluginKey}" is active; uninstall it through the registry`)
+            return false
+        }
+        try {
+            const bundles = await this._bundleStore.list()
+            if (!bundles.some(bundle => bundle.pluginKey === pluginKey)) return false
+            await this._bundleStore.remove(pluginKey)
+            this.forgetPluginConfig(pluginKey)
+            return true
+        } catch (error) {
+            logger.warn(`Could not remove persisted plugin "${pluginKey}":`, error)
+            return false
+        }
+    }
+
+    private _hasActivePluginKey(pluginKey: string): boolean {
+        for (const entry of this._entries.values()) {
+            if (entry.meta.pluginKey === pluginKey || entry.plugin.pluginKey === pluginKey) return true
+        }
+        return false
+    }
+
+    /** Drop local config/secrets when a plugin is uninstalled or its stale bundle is removed. */
+    private forgetPluginConfig(pluginKey?: string): void {
+        if (!pluginKey) return
+        void PluginConfigStore.getInstance().removeConfig(pluginKey).catch((error) => {
+            logger.warn(`Could not clear plugin config for "${pluginKey}":`, error)
+        })
     }
 
     private async persistBundle(bundle: PluginBundle): Promise<void> {

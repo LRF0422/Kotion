@@ -51,6 +51,14 @@ assert.ok(
     /source\s*!==\s*["']system["']/.test(local),
     'the local plugin manager must list user-installed plugins, not host internals',
 )
+assert.ok(
+    /listPersistedBundles\(/.test(local),
+    'the local plugin manager must list persisted (including failed/inactive) bundles',
+)
+assert.ok(
+    /removePersistedBundle\(/.test(local),
+    'the local plugin manager must allow removing an inactive persisted bundle',
+)
 
 const settings = src('components/settings/SeetingDlg.tsx')
 assert.ok(
