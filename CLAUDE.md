@@ -169,6 +169,11 @@ pnpm clean:packages         # Clean all dist directories
   `HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，审批卡片跨刷新恢复、中断判断都走本地。
   结果/参数/审批负载沿用后端上限（args 32 KB、result 16 KB、approval 16 KB），
   避免单条记录撑爆存储；本地 journal 继续作为执行幂等与恢复的快速缓存。
+- **Agent SDK 恢复缓存**：`SqliteAgentRunStore`（`ai/agent/sqlite-persistence.ts`，`app.agent-run`）
+  承接 SDK 的 run 句柄/工具结果崩溃恢复缓存；同步接口由内存视图满足，写入经队列表写回
+  SQLite（write-behind）。首次桌面启动把旧的 `agentcore:run:*` / `agentcore:tool-results:*`
+  localStorage 数据迁入并在写入成功后删除；权威 run/tool 状态仍是 `LocalAgentState` /
+  `LocalAgentToolCalls`。自测 `pnpm --filter @kn/core check:agent-run-store`。
 - **AI 记忆 / 画像**：`LocalAgentMemory`（`ai/host/local-agent-memory.ts`）把长期记忆存
   `app.memory`、画像 trait + consent 存 `app.profile`；`HostedAgentClient` 覆盖
   `/memory` 与 `/profile` API，设置 → 记忆管理 / 我的画像、starter suggestions 和原生
@@ -205,9 +210,10 @@ pnpm clean:packages         # Clean all dist directories
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
   实体/mapper 与 `Goal*Test` 也已删除；桌面端本地画像与本地目标为唯一实现。
-- **仍留在 localStorage 的同步状态**：Agent SDK 的 `agentcore:run:*` / `agentcore:tool-results:*`
-  句柄/日志因同步接口暂未迁到 SQLite；权威的 run 状态仍由 `LocalAgentState` 保存。详见
-  **[docs/STORAGE.md](docs/STORAGE.md)** 的后续项。
+- **仍留在 localStorage 的桌面协调键**：Agent SDK 的跨标签锁心跳（`agentcore:lock:*`，Web Locks
+  的兼容回退）、`HostedAgentClient` 的 host/device id、AI Assistant 的编辑器会话 id 等；
+  run 句柄/工具结果恢复缓存已迁到 `app.agent-run`。这些不是核心数据，详见
+  **[docs/STORAGE.md](docs/STORAGE.md)**。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

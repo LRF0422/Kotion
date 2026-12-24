@@ -1,5 +1,9 @@
 # Agent 运行时状态持久化（存算分离，全链路可恢复）
 
+> **2026-12 本地优先更新**：桌面端 Agent SDK 的 run/tool-result 恢复缓存已由
+> `SqliteAgentRunStore` 写入 `app.agent-run`；RunLock 的跨标签心跳仍是 Web Locks/localStorage
+> 协调。本文的客户端 run 句柄 localStorage 描述为历史设计。
+
 > **目标**：关掉软件（刷新、关窗、退出、崩溃、换设备）再打开，能回到上次的工作：
 > 同一个会话、同一轮 run、同一个待执行的工具/审批/表单、同一个后台任务、同一份草稿。
 >

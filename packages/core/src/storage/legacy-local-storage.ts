@@ -23,10 +23,9 @@
  *    `kn-color-scheme`, `language`, `toc-pinned`, `kn:space-tree-collapsed`) —
  *    these are read synchronously on the first render to avoid a flash of the
  *    wrong theme; an async SQLite read would reintroduce it.
- *  - `agentcore:run:*` / `agentcore:tool-results:*` — the agent SDK's crash
- *    journals are a *synchronous* interface (`AgentRunStore`) with a TTL; they
- *    need a write-behind adapter before they can move, which is a separate
- *    change.
+ *  - `agentcore:lock:*` — Agent SDK cross-tab lock heartbeats are temporary
+ *    coordination, not durable user data. Run/tool-result journals are migrated
+ *    separately by `SqliteAgentRunStore` into `app.agent-run` and then removed.
  *  - AI session metadata/transcripts now live in LocalAgentSessions (the agent
  *    client's `app.agent` store); the pre-engine localStorage cache keys are
  *    intentionally not imported.

@@ -203,7 +203,9 @@ pnpm --filter @kn/desktop rebuild:native:node  # 还原为宿主 Node 编译（�
 
 已导入：plugin-studio 项目列表、聊天模型与参数、最近页面、tour 进度、欢迎标记、最近 emoji。
 AI 会话的索引/分组/transcript 已改由 `LocalAgentSessions`（`app.agent`）承载，旧的
-`kn-ai-chat-*` 索引/消息键不再导入，也不再被读取或写入。
+`kn-ai-chat-*` 索引/消息键不再导入，也不再被读取或写入。Agent SDK 的 run/tool-result
+崩溃缓存由 `SqliteAgentRunStore` 单独迁到 `app.agent-run`；它不在通用导入表里，旧键在迁移
+写入成功后删除。
 
 > **导入 ≠ 迁移完成。** 目前只有 plugin-studio 的 `useProjects()` 真的从 storage 读；模型/模式、
 > tour、最近页面、最近 emoji 的消费方仍只读写 localStorage，SQLite 里那份是**种子**。
@@ -214,8 +216,8 @@ AI 会话的索引/分组/transcript 已改由 `LocalAgentSessions`（`app.agent
 
 - 登录 token（会话态，不是用户数据）；
 - 主题/语言/布局键（首帧要**同步**读，异步读会闪一下错误主题）；
-- `agentcore:run:*` / `agentcore:tool-results:*`（Agent SDK 的崩溃日志是**同步**接口
-  `AgentRunStore`，需要 write-behind 适配才能搬，属后续改动）；
+- `agentcore:lock:*`（Agent SDK 的跨标签锁心跳，属于临时协调状态，不是持久数据；run/tool-result
+  缓存已由 `SqliteAgentRunStore` 迁到 `app.agent-run`，旧键迁移后删除）；
 - AI 面板的会话索引/transcript 缓存：`LocalAgentSessions` 已成为唯一承载；旧 pre-engine
   localStorage 聊天不再读取，也不再写回。
 
@@ -258,10 +260,13 @@ pnpm test:storage
 
 ## 7. 已知后续项
 
-- **桌面端已无 localStorage 后备**；应用内还有模块直接读写 localStorage（Agent 崩溃日志、
-  主题/语言等首帧偏好、Studio 的项目列表兼容镜像、Agent SDK 的同步 run 句柄/工具结果），
-  它们属于后续迁移项——storage 服务本身不再碰它。AI 会话索引/transcript 缓存已从这一清单移出。
-- Agent SDK 的同步持久化（`AgentRunStore`/`AgentTabLock`）需要 write-behind 适配器才能落到 SQLite。
+- **桌面端已无 localStorage 后备**；应用内还有模块直接读写 localStorage（主题/语言等首帧偏好、
+  Studio 的项目列表兼容镜像、Agent SDK 的跨标签锁心跳 `agentcore:lock:*`、host/device id、
+  编辑器会话 id），它们属于后续迁移项——storage 服务本身不再碰它。AI 会话索引/transcript 缓存
+  已从这一清单移出。
+- Agent SDK 的 `AgentRunStore` 已由 `SqliteAgentRunStore` write-behind 到 `app.agent-run`（旧
+  `agentcore:run:*` / `agentcore:tool-results:*` 首次启动迁移后删除）；`AgentTabLock` 的跨标签
+  心跳仍走 Web Locks/localStorage，属于临时协调。
 - **领域表（spaces/pages/blocks/文档 + 同步队列）已经落地**，见 **[LOCAL_FIRST.md](LOCAL_FIRST.md)**：
   它们在**自己的 `domain.db`** 里（独立 `user_version`，schema v1–v3），主进程
   `apps/desktop/src/main/domain/` 实现 `spacepage.*` 能力组；KV 的 `app.db` / `plugins/*.db`

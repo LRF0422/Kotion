@@ -767,27 +767,42 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
             followingRef.current = true
             const requestGeneration = generationRef.current
             let saved = runId ? { runId, lastSeq: 0 } : store.load(conversationId)
-            if (!saved) {
+            if (!runId) {
+                // The run-handle store is a write-behind cache (SQLite on the
+                // desktop) and its in-memory view can lag a run started by
+                // another window. Resolve the authoritative active pointer
+                // first; only fall back to the cached handle when the thread
+                // has no pointer (a suspended run may still be waiting).
                 try {
                     const activeRunId = (await client.getThread(conversationId, true))?.activeRunId
-                    if (!mountedRef.current || requestGeneration !== generationRef.current || !activeRunId) {
+                    if (activeRunId) {
+                        if (!mountedRef.current || requestGeneration !== generationRef.current) return false
+                        saved = { runId: activeRunId, lastSeq: 0 }
+                    } else {
                         // The thread pointer can be missing after a crash/restart
                         // even though a suspended run is still waiting for tools.
-                        // Ask the server for non-terminal runs before giving up.
+                        // Ask the server for non-terminal runs; the write-behind
+                        // cache is not authoritative across windows.
                         const active = await client.listActiveRuns(conversationId, 5)
                         if (!mountedRef.current || requestGeneration !== generationRef.current) return false
                         const latest = active[0]
-                        if (!latest?.runId) return false
-                        saved = { runId: latest.runId, lastSeq: 0 }
-                    } else {
-                        saved = { runId: activeRunId, lastSeq: 0 }
+                        if (latest?.runId) {
+                            saved = { runId: latest.runId, lastSeq: 0 }
+                        } else if (!saved) {
+                            return false
+                        }
                     }
                 } catch (error: any) {
-                    if ((error?.message ?? '').includes('会话不存在')) return false
-                    scheduleAttachRetry(runId, requestGeneration, error)
-                    return false
+                    if (!saved) {
+                        if ((error?.message ?? '').includes('会话不存在')) return false
+                        scheduleAttachRetry(runId, requestGeneration, error)
+                        return false
+                    }
+                    // The cache remains a valid fallback when the thread read
+                    // is temporarily unavailable.
                 }
             }
+            if (!saved) return false
             let acquiredClaim: number | null = null
             try {
                 acquiredClaim = await lock.acquire(conversationId)

@@ -130,8 +130,10 @@
 - [x] chat session 的 localStorage 首屏索引/分组/transcript 缓存已移除：会话与消息由
       `LocalAgentSessions`（`app.agent`）承载，localStorage 只保留活动会话 id、打开 tab、
       折叠状态等视图偏好。旧 pre-engine localStorage 聊天不再作为导入源。
-- [ ] Agent SDK 的 `agentcore:run:*` / `agentcore:tool-results:*` 同步句柄/日志仍待迁到
-      SQLite（权威 run 状态已在 `LocalAgentState`）。
+- [x] Agent SDK 的 `agentcore:run:*` / `agentcore:tool-results:*` 恢复缓存已由
+      `SqliteAgentRunStore` write-behind 迁到 `app.agent-run`（旧键迁移后删除；权威 run/tool
+      状态仍在 `LocalAgentState` / `LocalAgentToolCalls`）。RunLock 的 Web Locks/localStorage
+      心跳仍是临时协调，不是核心数据。
 - 后端 LLM 代理 HTTP 端点已删除；`LlmGateway` 保留为服务端内部调用
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、
@@ -167,4 +169,4 @@
 - [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:plugin-boot`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

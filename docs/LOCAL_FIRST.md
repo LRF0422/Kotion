@@ -20,6 +20,8 @@
 > `app.plugin-bundles`（大值分块），重启恢复、离线加载。
 > **AI 会话索引/分组/transcript**全部在 `LocalAgentSessions`（`app.agent`）；localStorage 只留
 > 活动会话 id、打开 tab、折叠状态等视图偏好。
+> **Agent SDK 的 run 句柄/工具结果恢复缓存**由 `SqliteAgentRunStore` write-behind 到
+> `app.agent-run`；旧的 `agentcore:run:*` / `agentcore:tool-results:*` 首次启动迁移后删除。
 
 ## 一句话
 
