@@ -1,10 +1,15 @@
 /**
  * Skill Registry - Manages installed skills with persistence
  *
- * Supports both server-side storage (web) and local storage (desktop)
+ * Desktop installations use the host StorageService (`app.skills`, SQLite) with
+ * a one-time import of the legacy `kn_installed_skills` localStorage value.
+ * The API/hybrid adapters remain for optional cloud use; `LocalSkillStorage`
+ * is the last-resort fallback when no host storage exists.
  */
 
 import type { Skill } from '../types'
+import type { StorageService } from '../../storage/types'
+import { resolveStorage } from '../../services/storage'
 
 // Serializable skill format for storage/sharing
 export interface SerializableSkill {
@@ -67,6 +72,153 @@ export class LocalSkillStorage implements SkillStorageAdapter {
 
     async clear(): Promise<void> {
         localStorage.removeItem(this.storageKey)
+    }
+}
+
+/** The legacy localStorage shape the desktop used before SQLite. */
+export interface LegacySkillStorage {
+    getItem(key: string): string | null
+    removeItem(key: string): void
+}
+
+const DEFAULT_SKILL_NAMESPACE = 'app.skills'
+const DEFAULT_SKILL_KEY = 'installed'
+const DEFAULT_LEGACY_SKILL_KEY = 'kn_installed_skills'
+
+export interface StorageServiceSkillStorageOptions {
+    /** Explicit host storage; `null` forces the fallback adapter. */
+    storage?: StorageService | null
+    /** Legacy localStorage to migrate from; `null` disables migration. */
+    legacy?: LegacySkillStorage | null
+    /** Fallback when no host storage exists (usually LocalSkillStorage). */
+    fallback?: SkillStorageAdapter
+    namespace?: string
+    key?: string
+    legacyKey?: string
+}
+
+const isInstalledSkill = (value: unknown): value is InstalledSkill =>
+    Boolean(value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string')
+
+/**
+ * Desktop storage adapter. The installed list lives under `app.skills` in the
+ * host StorageService (SQLite on desktop). If that value is absent, the legacy
+ * localStorage copy is imported once and removed only after the SQLite write
+ * succeeds; if there is no StorageService at all, the old local adapter remains
+ * the fallback.
+ */
+export class StorageServiceSkillStorage implements SkillStorageAdapter {
+    private readonly options: StorageServiceSkillStorageOptions
+    private readonly fallback: SkillStorageAdapter
+    private readonly legacyKey: string
+
+    constructor(options: StorageServiceSkillStorageOptions = {}) {
+        this.options = options
+        this.legacyKey = options.legacyKey ?? DEFAULT_LEGACY_SKILL_KEY
+        this.fallback = options.fallback ?? new LocalSkillStorage(this.legacyKey)
+    }
+
+    private resolveHostStorage(): StorageService | undefined {
+        if (this.options.storage === null) return undefined
+        return this.options.storage ?? resolveStorage()
+    }
+
+    private legacyStorage(): LegacySkillStorage | null {
+        if (this.options.legacy === null) return null
+        if (this.options.legacy) return this.options.legacy
+        return typeof localStorage !== 'undefined' ? localStorage : null
+    }
+
+    private readLegacy(): InstalledSkill[] | null {
+        const legacy = this.legacyStorage()
+        if (!legacy) return null
+        let raw: string | null
+        try {
+            raw = legacy.getItem(this.legacyKey)
+        } catch {
+            return null
+        }
+        if (raw === null) return null
+        try {
+            const parsed: unknown = JSON.parse(raw)
+            if (!Array.isArray(parsed)) {
+                this.removeLegacy()
+                return null
+            }
+            return parsed.filter(isInstalledSkill)
+        } catch {
+            this.removeLegacy()
+            return null
+        }
+    }
+
+    private removeLegacy(): void {
+        try {
+            this.legacyStorage()?.removeItem(this.legacyKey)
+        } catch {
+            // Best effort: the SQLite value is already authoritative.
+        }
+    }
+
+    private normalize(value: unknown): InstalledSkill[] {
+        return Array.isArray(value) ? value.filter(isInstalledSkill) : []
+    }
+
+    async load(): Promise<InstalledSkill[]> {
+        // Let the app's storage service finish binding when this registry was
+        // created during the first render tree; resolveStorage is then stable.
+        await Promise.resolve()
+        const host = this.resolveHostStorage()
+        if (!host) return this.fallback.load()
+        const entry = await host.get<InstalledSkill[]>(
+            this.options.namespace ?? DEFAULT_SKILL_NAMESPACE,
+            this.options.key ?? DEFAULT_SKILL_KEY,
+        )
+        if (entry) {
+            this.removeLegacy()
+            return this.normalize(entry.value)
+        }
+
+        const legacy = this.readLegacy()
+        if (legacy) {
+            if (legacy.length > 0) {
+                await host.set(
+                    this.options.namespace ?? DEFAULT_SKILL_NAMESPACE,
+                    this.options.key ?? DEFAULT_SKILL_KEY,
+                    legacy,
+                )
+            }
+            this.removeLegacy()
+            return legacy
+        }
+        return []
+    }
+
+    async save(skills: InstalledSkill[]): Promise<void> {
+        const storage = this.resolveHostStorage()
+        if (!storage) {
+            await this.fallback.save(skills)
+            return
+        }
+        await storage.set(
+            this.options.namespace ?? DEFAULT_SKILL_NAMESPACE,
+            this.options.key ?? DEFAULT_SKILL_KEY,
+            skills,
+        )
+        this.removeLegacy()
+    }
+
+    async clear(): Promise<void> {
+        const storage = this.resolveHostStorage()
+        if (!storage) {
+            await this.fallback.clear()
+            return
+        }
+        await storage.delete(
+            this.options.namespace ?? DEFAULT_SKILL_NAMESPACE,
+            this.options.key ?? DEFAULT_SKILL_KEY,
+        )
+        this.removeLegacy()
     }
 }
 
@@ -402,17 +554,14 @@ export function createSkillRegistry(options?: {
     getHeaders?: () => Record<string, string>
     forceLocal?: boolean
 }): SkillRegistry {
-    const isDesktop = typeof window !== 'undefined' &&
-        (window as any).__ELECTRON__ !== undefined
-
     let storage: SkillStorageAdapter
 
-    if (options?.forceLocal || isDesktop) {
+    if (options?.forceLocal) {
         storage = new LocalSkillStorage()
     } else if (options?.apiBase) {
         storage = new HybridSkillStorage(options.apiBase, options.getHeaders)
     } else {
-        storage = new LocalSkillStorage()
+        storage = new StorageServiceSkillStorage()
     }
 
     return new SkillRegistry(storage)

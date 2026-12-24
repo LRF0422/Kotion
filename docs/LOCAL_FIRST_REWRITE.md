@@ -173,6 +173,9 @@
       `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
       `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端内部 run store /
       已保存技能编译、无状态 web 能力与可选云模块保留。
+- [x] AI 已安装技能迁到 StorageService：`StorageServiceSkillStorage` 写 `app.skills`
+      （StorageService/SQLite），旧 `kn_installed_skills` 首次加载迁移后删除；无 storage 时
+      回退 `LocalSkillStorage`，API/Hybrid 适配器仅在显式 `apiBase` 时使用。
 - [x] 清理已无消费方的服务端状态实现：`core/host`、`core/supervisor`、`core/session`、
       `core/task`、`core/bgtask`、`core/state` 状态存储、`core/memory`、`core/event` 及其
       实体/mapper/测试已删除（仅保留 WebTools 身份校验用的 `AgentStateException`）；仅保留
@@ -181,4 +184,4 @@
 - [ ] 文件中心/插件市场/已保存技能等可选云控制器保留（登录后使用）；不再有 AI 核心状态 HTTP API。
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:skill-registry`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

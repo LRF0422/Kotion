@@ -205,7 +205,9 @@ pnpm --filter @kn/desktop rebuild:native:node  # 还原为宿主 Node 编译（�
 AI 会话的索引/分组/transcript 已改由 `LocalAgentSessions`（`app.agent`）承载，旧的
 `kn-ai-chat-*` 索引/消息键不再导入，也不再被读取或写入。Agent SDK 的 run/tool-result
 崩溃缓存由 `SqliteAgentRunStore` 单独迁到 `app.agent-run`；它不在通用导入表里，旧键在迁移
-写入成功后删除。
+写入成功后删除。AI 已安装技能由 `StorageServiceSkillStorage` 写 `app.skills`（StorageService/
+SQLite），旧的 `kn_installed_skills` 首次加载迁入后删除；没有 host storage 时回退
+`LocalSkillStorage`，API/Hybrid 适配器仅在显式 `apiBase` 时使用。
 
 > **导入 ≠ 迁移完成。** 目前只有 plugin-studio 的 `useProjects()` 真的从 storage 读；模型/模式、
 > tour、最近页面、最近 emoji 的消费方仍只读写 localStorage，SQLite 里那份是**种子**。

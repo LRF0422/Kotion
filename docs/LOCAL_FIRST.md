@@ -22,6 +22,8 @@
 > 活动会话 id、打开 tab、折叠状态等视图偏好。
 > **Agent SDK 的 run 句柄/工具结果恢复缓存**由 `SqliteAgentRunStore` write-behind 到
 > `app.agent-run`；旧的 `agentcore:run:*` / `agentcore:tool-results:*` 首次启动迁移后删除。
+> **AI 已安装技能**由 `StorageServiceSkillStorage` 写 `app.skills`；旧的 `kn_installed_skills`
+> 首次加载迁移后删除，无 storage 时才回退 `LocalSkillStorage`。
 > `HostedAgentClient` 始终使用本地 `LocalAgentState`（无存储时内存），服务端 agent 状态
 > HTTP 控制器已删除；服务端只保留无状态 web 能力、可选云与内部已保存技能/历史 run store
 > （`RunStore`/`CheckpointStore`/`AgentRun`）。host/session/task/memory 等状态服务已清理。

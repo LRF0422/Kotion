@@ -315,6 +315,13 @@ packages/core/src/ai/skills/
 └── examples/              # 示例技能
 ```
 
+### 已安装技能持久化
+
+`createSkillRegistry()`（默认）使用 `StorageServiceSkillStorage`：已安装技能写
+`app.skills`（StorageService/SQLite），首次加载把旧的 `kn_installed_skills` localStorage
+迁入并在写入成功后删除。没有 host storage 时回退 `LocalSkillStorage`；`apiBase` 的
+API/Hybrid 适配器只在显式配置时使用。自测 `pnpm --filter @kn/common check:skill-registry`。
+
 ### SKILL.md 格式（Anthropic 标准）
 ```markdown
 ---
