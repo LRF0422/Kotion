@@ -10,7 +10,7 @@
 - 全新开始，不做旧云端数据导入。
 - 插件：不再依赖服务端插件市场/安装列表，改为本地安装。
 
-## 已完成
+## 已完成（P1 见下）
 
 1. 并入 `feat/localfirst-sqlite` 的领域数据层：
    - 独立 `domain.db`（schema v1–v3），与 KV 的 `app.db` / `plugins/*.db` 隔离；
@@ -31,14 +31,21 @@
 
 ## 待办（按优先级）
 
-### P1 空间/页面域的剩余命名空间本地化
-- [ ] templates（页面/空间模板）→ 本地表或本地 JSON 存储
-- [ ] tags（页面标签）→ 从 `pages.data.tags` 派生 + 本地写
-- [ ] comments（页面评论/回复/reaction/resolve）→ 本地表
-- [ ] activity（空间活动）→ 本地写入活动流或派生
-- [ ] relations：backlinks / space graph / block search 从本地 blocks 计算
-- [ ] 知识库搜索（全局/块搜索）改为本地 SQL 搜索 / FTS
-- 这些完成后，本地服务不再需要把命名空间委托给 `remote`。
+### P1 空间/页面域的剩余命名空间本地化（基本完成）
+- [x] templates：页面模板/空间模板存 `sync_state` 的 `local.templates`；页面模板预览与
+      `createPage(templateId)` 从本地模板读取文档；文档预览临时读取模板文档
+- [x] tags：从 `pages.data.tags` 聚合，更新直接写页面行
+- [x] comments：本地 `local.comments.<pageId>`；回复树、删除（连带回复）、resolve、
+      reaction 全部本地；发 `page.comments.changed`
+- [x] activity：订阅本地变更事件写 `local.activity.<spaceId>`（页面创建/编辑/移入回收站/恢复/
+      置顶/评论），按时间分页；每空间保留最近 200 条
+- [x] relations：文档保存时从顶层节点派生 `blocks` 索引；`queryPageRelations` / `getSpaceGraph`
+      / `searchBlocks` / `reindexBlocks` 全部本地计算（扫描 `pageLinkNode`/`pageLink` mark/
+      `blockLink`）；页面移入回收站清 blocks，恢复时重建；移动页面同步 spaceId 重写
+- [x] 新建本地文档自动生成块 id；`localOnly` 下页面树视为完整；新工作区自动创建个人空间；
+      `querySpaces` 在本地为空时返回空页而不是抛错
+- [ ] 块搜索目前是 `LIKE` 子串匹配，不是 FTS（数据量上来以后再做 SQLite FTS）
+- [ ] 成员/邀请/分享仍是云端模块（不在本 P1 范围）
 
 ### P2 文件本地化
 - 文件选择/上传/下载/缩略图/Office 预览改读本机文件系统（主进程存储 + 自定义协议或按需 blob）

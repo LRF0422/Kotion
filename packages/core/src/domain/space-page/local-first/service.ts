@@ -51,9 +51,11 @@ import {
     type LocalStoreInfo,
     type MovePageRequest,
     type LocalHistoryRecord,
+    type PageComment,
     type PageHistoryItem,
     type PageMetadata,
     type PageMetadataPatch,
+    type PageRelation,
     type PageRecord,
     type PageSummary,
     type PageTreeNode,
@@ -62,8 +64,12 @@ import {
     type QueryPagesRequest,
     type QueryPageTreeRequest,
     type Space,
+    type SpaceActivity,
+    type SpaceGraphData,
     type SpacePageLocalStore,
     type SpacePageService,
+    type TagOperations,
+    type TemplateOperations,
     type UpdatePageTitleRequest,
     type UpdateSpaceRequest,
 } from "@kn/common";
@@ -120,6 +126,11 @@ export interface LocalFirstServiceOptions {
      * sync still records queued mutations while sync is off (the old behaviour).
      */
     localOnly?: boolean;
+    /**
+     * Identity attached to locally created records (comments, activity). The
+     * desktop has no account requirement, so a device-local identity is used.
+     */
+    localUser?: () => { id: string; name?: string; avatar?: string };
     /**
      * Called after a mutation has been queued. `createLocalFirstRuntime` wires
      * this to the sync engine's "flush soon" hint; leaving it unset means the
@@ -270,11 +281,15 @@ const localEdit = (now: number): LocalRecordMeta => ({ localUpdatedAt: now, dirt
  * created page unopenable. The shape mirrors the editor's own default (a
  * `title` block followed by an empty paragraph).
  */
+const newBlockId = (): string =>
+    `local-block-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+
 const emptyPageDocument = (title: string): unknown => ({
     type: "doc",
     content: [
         {
             type: "title",
+            attrs: { id: newBlockId() },
             content: [
                 {
                     type: "heading",
@@ -282,7 +297,7 @@ const emptyPageDocument = (title: string): unknown => ({
                 },
             ],
         },
-        { type: "paragraph" },
+        { type: "paragraph", attrs: { id: newBlockId() } },
     ],
 });
 
@@ -290,6 +305,94 @@ const emptyPageDocument = (title: string): unknown => ({
 const bumpLocalRevision = (current: unknown): string => {
     const numeric = Number(current);
     return String(Number.isFinite(numeric) && numeric > 0 ? numeric + 1 : 1);
+};
+
+type LocalDocNode = {
+    type?: string;
+    text?: string;
+    attrs?: Record<string, unknown>;
+    marks?: Array<{ type?: string; attrs?: Record<string, unknown> }>;
+    content?: LocalDocNode[];
+};
+
+const collectDocText = (node: LocalDocNode | undefined): string => {
+    if (!node || typeof node !== "object") return "";
+    const parts: string[] = [];
+    if (typeof node.text === "string" && node.text) parts.push(node.text);
+    if (Array.isArray(node.content)) {
+        for (const child of node.content) {
+            const text = collectDocText(child);
+            if (text) parts.push(text);
+        }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+};
+
+/**
+ * The blocks a page document currently contains.
+ *
+ * Blocks are the local search/backlink index: the editor's top-level nodes carry
+ * stable ids, so a save can keep the `blocks` table in step with the document
+ * without a server to reindex. Nested content travels with the top-level block
+ * so reference scanners can still find it.
+ */
+const blocksFromDocument = (
+    doc: unknown,
+    pageId: string,
+    pageTitle: string | undefined,
+    spaceId: string | undefined,
+): Array<Record<string, unknown>> => {
+    const root = doc && typeof doc === "object" ? (doc as LocalDocNode) : undefined;
+    const nodes = Array.isArray(root?.content) ? root.content : [];
+    const blocks: Array<Record<string, unknown>> = [];
+    for (const node of nodes) {
+        const attrs = node?.attrs ?? {};
+        const id = attrs.id ?? attrs.blockId;
+        if (id == null || id === "") continue;
+        blocks.push({
+            id: String(id),
+            pageId,
+            ...(pageTitle == null ? {} : { pageTitle }),
+            ...(spaceId == null ? {} : { spaceId }),
+            ...(node.type == null ? {} : { type: node.type }),
+            text: collectDocText(node),
+            content: node,
+            parentId: null,
+        });
+    }
+    return blocks;
+};
+
+type LocalDocumentReference = {
+    targetPageId?: string;
+    targetBlockId?: string;
+    linkKind: "NORMAL" | "EMBED";
+};
+
+/** Page/block references embedded in a document node (plugins share these names). */
+const collectDocumentReferences = (root: unknown): LocalDocumentReference[] => {
+    const refs: LocalDocumentReference[] = [];
+    const walk = (value: unknown): void => {
+        if (!value || typeof value !== "object") return;
+        const node = value as LocalDocNode;
+        const attrs = node.attrs ?? {};
+        if ((node.type === "PageReference" || node.type === "pageLinkNode") && attrs.pageId != null) {
+            refs.push({ targetPageId: String(attrs.pageId), linkKind: "NORMAL" });
+        }
+        if (node.type === "blockLink" && attrs.blockId != null) {
+            refs.push({ targetBlockId: String(attrs.blockId), linkKind: "EMBED" });
+        }
+        if (Array.isArray(node.marks)) {
+            for (const mark of node.marks) {
+                if (mark?.type === "pageLink" && mark.attrs?.pageId != null) {
+                    refs.push({ targetPageId: String(mark.attrs.pageId), linkKind: "NORMAL" });
+                }
+            }
+        }
+        if (Array.isArray(node.content)) node.content.forEach(walk);
+    };
+    walk(root);
+    return refs;
 };
 
 /**
@@ -312,10 +415,77 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
     const diagnose = options.onDiagnostic ?? (() => {});
     const changes = createSpacePageChangeStream();
     let observedOffline = false;
+    const localUserName = () => options.localUser?.() ?? { id: "local-user", name: "Local user" };
 
     const requestFlush = (): void => {
         observedOffline = false;
         options.requestFlush?.();
+    };
+
+    const clearLocalBlocks = async (pageId: string): Promise<void> => {
+        const existing = await local.listBlocks({ pageId });
+        if (existing.length > 0) await local.deleteBlocks(existing.map((block) => String(block.id)));
+    };
+
+    const updateLocalBlockFields = async (
+        pageId: string,
+        patch: { spaceId?: string; pageTitle?: string },
+    ): Promise<void> => {
+        const blocks = await local.listBlocks({ pageId });
+        if (blocks.length === 0) return;
+        const meta = localEdit(now());
+        await local.upsertBlocks(
+            blocks.map((block) => ({
+                ...block,
+                ...(patch.spaceId === undefined ? {} : { spaceId: patch.spaceId }),
+                ...(patch.pageTitle === undefined ? {} : { pageTitle: patch.pageTitle }),
+                ...meta,
+            })) as unknown as Parameters<SpacePageLocalStore["upsertBlocks"]>[0],
+        );
+    };
+
+    const listAllLocalBlocks = async () => {
+        const all = [];
+        for (let offset = 0; ; offset += 5000) {
+            const page = await local.listBlocks({ limit: 5000, offset });
+            all.push(...page);
+            if (page.length < 5000) break;
+        }
+        return all;
+    };
+
+    const listAllLocalPages = async () => {
+        const all = [];
+        for (let offset = 0; ; offset += 5000) {
+            const page = await local.listPages({ parentId: "*", limit: 5000, offset });
+            all.push(...page);
+            if (page.length < 5000) break;
+        }
+        return all;
+    };
+
+    /** Replace a page's indexed blocks with the ones its document currently has. */
+    const syncLocalBlocks = async (
+        pageId: string,
+        doc: unknown,
+        pageTitle?: string,
+        spaceId?: string,
+    ): Promise<void> => {
+        const existing = await local.listBlocks({ pageId });
+        const next = blocksFromDocument(doc, pageId, pageTitle, spaceId);
+        const nextIds = new Set(next.map((block) => String(block.id)));
+        const removed = existing
+            .map((block) => String(block.id))
+            .filter((id) => !nextIds.has(id));
+        if (next.length > 0) {
+            const meta = localEdit(now());
+            await local.upsertBlocks(
+                next.map((block) => ({ ...block, ...meta })) as unknown as Parameters<
+                    SpacePageLocalStore["upsertBlocks"]
+                >[0],
+            );
+        }
+        if (removed.length > 0) await local.deleteBlocks(removed);
     };
 
     /** Queue a document operation (shared by the apply/reconcile/flush paths). */
@@ -567,6 +737,10 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
     };
 
     const isTreeSynced = async (spaceId: string): Promise<boolean> => {
+        // Local-only: the database is the whole workspace, so every tree is
+        // complete by definition. The synced marker only qualifies a cache of
+        // cloud data.
+        if (options.localOnly) return true;
         try {
             return (await local.getState<number>(pageTreeSyncedKey(spaceId))) != null;
         } catch {
@@ -633,6 +807,21 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         async getPersonalSpace() {
             const [cached] = await local.listSpaces({ personal: true, limit: 1 });
             if (cached) return stripMeta<Space>(cached as unknown as Record<string, unknown>);
+            if (options.localOnly) {
+                // A local workspace has no server to provision its first space.
+                const record: LocalSpaceRecord = {
+                    id: `local-space-${Math.random().toString(36).slice(2, 10)}`,
+                    name: "Personal",
+                    type: "PERSONAL",
+                    personal: true,
+                    remoteUpdatedAt: null,
+                    ...localEdit(now()),
+                } as LocalSpaceRecord;
+                await local.upsertSpaces([record]);
+                const space = stripMeta<Space>(record as unknown as Record<string, unknown>);
+                changes.emit("space.created", { space });
+                return space;
+            }
             const space = await tryRemote("spaces.getPersonalSpace", () => remote.spaces.getPersonalSpace());
             if (!space) {
                 throw new LocalFirstOfflineError("the personal space has not been synced yet");
@@ -674,6 +863,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
 
             const result = await tryRemote("spaces.querySpaces", () => remote.spaces.querySpaces(request));
             if (!result) {
+                if (options.localOnly) return paged<Space>([], 0, request);
                 throw new LocalFirstOfflineError("no spaces are cached and the cloud is unreachable");
             }
             await cacheSpaces(result.records, { remoteUpdatedAt: null, dirty: false });
@@ -876,6 +1066,116 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         return local.getSpace(spaceId);
     };
 
+    const TEMPLATES_KEY = "local.templates";
+    const readLocalTemplates = async (): Promise<Array<Record<string, unknown>>> => {
+        const value = await local.getState(TEMPLATES_KEY);
+        return Array.isArray(value) ? (value as Array<Record<string, unknown>>) : [];
+    };
+    const writeLocalTemplates = async (items: Array<Record<string, unknown>>): Promise<void> => {
+        await local.setState(TEMPLATES_KEY, items);
+    };
+    const localTemplateDoc = async (templateId: unknown): Promise<unknown | undefined> => {
+        if (templateId == null) return undefined;
+        const templates = await readLocalTemplates();
+        const template = templates.find((item) => String(item.id) === String(templateId));
+        const metadata = template?.metadata;
+        return metadata && typeof metadata === "object"
+            ? (metadata as Record<string, unknown>).doc
+            : undefined;
+    };
+
+    const localTemplates: TemplateOperations = {
+        async queryTemplates() {
+            return (await readLocalTemplates()) as unknown as Awaited<
+                ReturnType<SpacePageService["templates"]["queryTemplates"]>
+            >;
+        },
+        async getSpaceTemplates(spaceId) {
+            const all = await readLocalTemplates();
+            return all.filter((item) =>
+                item.spaceId == null ? true : String(item.spaceId) === String(spaceId),
+            ) as unknown as Awaited<ReturnType<SpacePageService["templates"]["getSpaceTemplates"]>>;
+        },
+        async savePageAsTemplate(request) {
+            const pageId = String(request.pageId);
+            const page = await local.getPage(pageId);
+            if (!page) throw new LocalFirstOfflineError(`page ${pageId} does not exist locally`);
+            const document = await local.getDocument(pageId);
+            const templates = await readLocalTemplates();
+            const id = `local-template-${Math.random().toString(36).slice(2, 10)}-${now().toString(36)}`;
+            const title = String(request.title ?? request.name ?? page.title ?? "");
+            const template = {
+                id,
+                title,
+                ...(request.name == null ? {} : { name: request.name }),
+                ...(request.description == null ? {} : { description: request.description }),
+                ...(request.cover == null ? {} : { cover: request.cover }),
+                ...(request.categories == null ? {} : { categories: request.categories }),
+                author: localUserName().name,
+                authorId: localUserName().id,
+                sourceType: "page",
+                sourceId: pageId,
+                ...(page.spaceId == null ? {} : { spaceId: page.spaceId }),
+                createdAt: new Date(now()).toISOString(),
+                updatedAt: new Date(now()).toISOString(),
+                metadata: {
+                    ...(typeof request.metadata === "object" && request.metadata ? request.metadata : {}),
+                    doc: document?.doc ?? document?.content ?? null,
+                    pageType: page.pageType,
+                },
+            };
+            await writeLocalTemplates([...templates, template]);
+            return template as unknown as Awaited<
+                ReturnType<SpacePageService["templates"]["savePageAsTemplate"]>
+            >;
+        },
+        async saveSpaceAsTemplate(request) {
+            const spaceId = String(request.spaceId);
+            const space = await local.getSpace(spaceId);
+            const pages = await local.listPages({ spaceId, parentId: "*", limit: 5000 });
+            const templatePages = await Promise.all(
+                pages.map(async (page) => ({
+                    page: stripMeta(page as unknown as Record<string, unknown>),
+                    doc: (await local.getDocument(String(page.id)))?.doc ?? null,
+                })),
+            );
+            const templates = await readLocalTemplates();
+            const id = `local-template-${Math.random().toString(36).slice(2, 10)}-${now().toString(36)}`;
+            const title = String(request.title ?? request.name ?? request.name ?? "Template");
+            const template = {
+                id,
+                title,
+                ...(request.name == null ? {} : { name: request.name }),
+                ...(request.description == null ? {} : { description: request.description }),
+                ...(request.cover == null ? {} : { cover: request.cover }),
+                ...(request.screenShot == null ? {} : { screenShot: request.screenShot }),
+                ...(request.categories == null ? {} : { categories: request.categories }),
+                author: localUserName().name,
+                authorId: localUserName().id,
+                sourceType: "space",
+                sourceId: spaceId,
+                spaceId,
+                createdAt: new Date(now()).toISOString(),
+                updatedAt: new Date(now()).toISOString(),
+                metadata: {
+                    space: space ? stripMeta(space as unknown as Record<string, unknown>) : null,
+                    pages: templatePages,
+                    doc: null,
+                },
+            };
+            await writeLocalTemplates([...templates, template]);
+            return template as unknown as Awaited<
+                ReturnType<SpacePageService["templates"]["saveSpaceAsTemplate"]>
+            >;
+        },
+        async deleteTemplate(templateId) {
+            const templates = await readLocalTemplates();
+            await writeLocalTemplates(
+                templates.filter((item) => String(item.id) !== String(templateId)),
+            );
+        },
+    };
+
     const pages: SpacePageService["pages"] = {
         async getPage(pageId) {
             const cached = await local.getPage(String(pageId));
@@ -1013,17 +1313,24 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             // Always seed a document: a page with no content is opened in the
             // editor like any other, and the local medium has no server to
             // create the first document row for it.
+            const templateDocument =
+                request.content === undefined && request.templateId != null
+                    ? await localTemplateDoc(request.templateId)
+                    : undefined;
+            const initialDocument =
+                request.content ?? templateDocument ?? emptyPageDocument(request.title ?? "");
             await local.upsertDocument(
                 toLocalDocumentRecord(
                     localId,
                     {
                         pageId: localId,
-                        doc: request.content ?? emptyPageDocument(request.title ?? ""),
+                        doc: initialDocument,
                         rev: "1",
                     },
                     localEdit(now()),
                 ),
             );
+            await syncLocalBlocks(localId, initialDocument, request.title, request.spaceId);
             await enqueue({
                 kind: "page.create",
                 entity: "page",
@@ -1047,6 +1354,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             }
             const next: LocalPageRecord = { ...cached, title: request.title, ...localEdit(now()) };
             await local.upsertPages([next]);
+            await updateLocalBlockFields(pageId, { pageTitle: String(request.title) });
             await enqueue({
                 kind: "page.title",
                 entity: "page",
@@ -1077,6 +1385,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                 ...localEdit(now()),
             };
             await local.upsertPages([next]);
+            await updateLocalBlockFields(pageId, { spaceId: targetSpaceId });
             await enqueue({
                 kind: "page.move",
                 entity: "page",
@@ -1112,6 +1421,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                 });
                 await local.deletePages([id]);
             }
+            await clearLocalBlocks(id);
             changes.emit("page.trashed", { pageId: id, spaceId: cached.spaceId });
             if (cached.spaceId) changes.emit("page.tree.changed", { spaceId: String(cached.spaceId), pageId: id });
         },
@@ -1132,6 +1442,11 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                     ...localEdit(now()),
                 } as LocalPageRecord,
             ]);
+            const restoredDocument = await local.getDocument(id);
+            const restoredDoc = restoredDocument?.doc ?? restoredDocument?.content;
+            if (restoredDoc !== undefined) {
+                await syncLocalBlocks(id, restoredDoc, cached.title, cached.spaceId);
+            }
             await enqueue({
                 kind: "page.restore",
                 entity: "page",
@@ -1317,10 +1632,45 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             return hits;
         },
 
-        // Derived graph/backlink data is computed server-side from the whole
-        // space; a local approximation would be silently wrong, so it stays
-        // online-only and answers with "nothing" rather than a wrong graph.
         async queryPageRelations(request) {
+            if (options.localOnly) {
+                const [blocks, pages] = await Promise.all([listAllLocalBlocks(), listAllLocalPages()]);
+                const blockById = new Map(blocks.map((block) => [String(block.id), block]));
+                const pageById = new Map(pages.map((page) => [String(page.id), page]));
+                const requestedBlockId = request.blockId == null ? undefined : String(request.blockId);
+                const targetPageId =
+                    request.pageId != null
+                        ? String(request.pageId)
+                        : requestedBlockId
+                          ? String(blockById.get(requestedBlockId)?.pageId ?? "")
+                          : "";
+                const relations: PageRelation[] = [];
+                for (const block of blocks) {
+                    if (!block.pageId) continue;
+                    for (const ref of collectDocumentReferences(block.content)) {
+                        const resolvedTargetPage =
+                            ref.targetPageId ??
+                            (ref.targetBlockId ? blockById.get(ref.targetBlockId)?.pageId : undefined);
+                        if (resolvedTargetPage == null || String(resolvedTargetPage) !== targetPageId) continue;
+                        if (requestedBlockId && ref.targetBlockId !== requestedBlockId) continue;
+                        const page = pageById.get(String(block.pageId));
+                        relations.push({
+                            sourceType: "BLOCK",
+                            sourceId: String(block.id),
+                            sourcePageId: String(block.pageId),
+                            ...(page?.title != null ? { sourcePageTitle: page.title } : {}),
+                            ...(page?.icon !== undefined ? { sourcePageIcon: page.icon } : {}),
+                            ...(block.spaceId != null ? { sourceSpaceId: String(block.spaceId) } : {}),
+                            sourceBlockId: String(block.id),
+                            ...(ref.targetBlockId != null ? { targetBlockId: ref.targetBlockId } : {}),
+                            ...(ref.targetBlockId == null ? { targetPageId } : {}),
+                            ...(block.text ? { snippet: block.text.slice(0, 200) } : {}),
+                            linkKind: ref.linkKind,
+                        });
+                    }
+                }
+                return relations;
+            }
             const result = await tryRemote("relations.queryPageRelations", () =>
                 remote.relations.queryPageRelations(request),
             );
@@ -1328,14 +1678,284 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         },
 
         async getSpaceGraph(request = {}) {
+            if (options.localOnly) {
+                const [blocks, pages] = await Promise.all([listAllLocalBlocks(), listAllLocalPages()]);
+                const livePages = pages.filter((page) => page.spaceId != null && !page.deleted);
+                const pageIds = new Set(livePages.map((page) => String(page.id)));
+                const nodeById = new Map(
+                    livePages.map((page) => [
+                        String(page.id),
+                        {
+                            ...stripMeta<PageSummary>(page as unknown as Record<string, unknown>),
+                            spaceId: String(page.spaceId),
+                        },
+                    ]),
+                );
+                const edges = new Map<string, { source: string; target: string; linkKind?: string }>();
+                for (const block of blocks) {
+                    if (!block.pageId || !pageIds.has(String(block.pageId))) continue;
+                    for (const ref of collectDocumentReferences(block.content)) {
+                        const target = ref.targetPageId;
+                        if (!target || !pageIds.has(target) || target === String(block.pageId)) continue;
+                        edges.set(`${String(block.pageId)}->${target}`, {
+                            source: String(block.pageId),
+                            target,
+                            linkKind: ref.linkKind,
+                        });
+                    }
+                }
+                return { nodes: [...nodeById.values()], edges: [...edges.values()] } as SpaceGraphData;
+            }
             const graph = await tryRemote("relations.getSpaceGraph", () => remote.relations.getSpaceGraph(request));
             return graph ?? { nodes: [], edges: [] };
         },
 
         async reindexBlocks() {
+            if (options.localOnly) {
+                const pages = await listAllLocalPages();
+                for (const page of pages) {
+                    const document = await local.getDocument(String(page.id));
+                    const doc = document?.doc ?? document?.content;
+                    if (doc !== undefined) {
+                        await syncLocalBlocks(String(page.id), doc, page.title, page.spaceId);
+                    }
+                }
+                return;
+            }
             await remote.relations.reindexBlocks?.();
         },
     };
+
+    const localTags: TagOperations = {
+        async getSpaceTags(spaceId) {
+            const pages = await local.listPages({ spaceId, includeDeleted: false, parentId: "*", limit: 100000 });
+            const counts = new Map<string, number>();
+            for (const page of pages) {
+                const tags = Array.isArray(page.tags) ? page.tags : [];
+                for (const tag of tags) {
+                    if (typeof tag !== "string" || !tag) continue;
+                    counts.set(tag, (counts.get(tag) ?? 0) + 1);
+                }
+            }
+            return [...counts.entries()]
+                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                .map(([name, count]) => ({ name, count }));
+        },
+        async updatePageTags(request) {
+            const id = String(request.pageId);
+            const page = await local.getPage(id);
+            if (!page) throw new LocalFirstOfflineError(`page ${id} does not exist locally`);
+            const tags = Array.isArray(request.tags) ? request.tags.map(String) : [];
+            await local.upsertPages([{ ...page, tags, ...localEdit(now()) }]);
+            changes.emit("page.tags.changed", { pageId: id, tags });
+            return tags;
+        },
+    };
+
+    const commentsKey = (pageId: string): string => `local.comments.${pageId}`;
+    const readLocalComments = async (pageId: string): Promise<PageComment[]> => {
+        const value = await local.getState(commentsKey(pageId));
+        return Array.isArray(value) ? (value as PageComment[]) : [];
+    };
+    const writeLocalComments = async (pageId: string, items: PageComment[]): Promise<void> => {
+        await local.setState(commentsKey(pageId), items);
+    };
+
+    const localComments: SpacePageService["comments"] = {
+        async getPageComments(pageId) {
+            const items = await readLocalComments(String(pageId));
+            const byId = new Map(items.map((comment) => [String(comment.id), { ...comment, replies: [] as PageComment[] }]));
+            const roots: PageComment[] = [];
+            for (const comment of byId.values()) {
+                const parent = comment.parentId == null ? undefined : byId.get(String(comment.parentId));
+                if (parent) (parent.replies ??= []).push(comment);
+                else roots.push(comment);
+            }
+            return roots;
+        },
+        async getPageCommentCount(pageId) {
+            return (await readLocalComments(String(pageId))).length;
+        },
+        async createPageComment(request) {
+            const pageId = String(request.pageId);
+            const items = await readLocalComments(pageId);
+            const user = localUserName();
+            const createdAt = new Date(now()).toISOString();
+            const comment: PageComment = {
+                id: `local-comment-${Math.random().toString(36).slice(2, 10)}-${now().toString(36)}`,
+                pageId,
+                userId: user.id,
+                ...(user.name == null ? {} : { userName: user.name }),
+                ...(user.avatar == null ? {} : { userAvatar: user.avatar }),
+                content: String(request.content ?? ""),
+                parentId: request.parentId ?? null,
+                ...(request.mentions ? { mentions: request.mentions } : {}),
+                reactions: {},
+                resolved: false,
+                createdAt,
+                updatedAt: createdAt,
+            };
+            items.push(comment);
+            await writeLocalComments(pageId, items);
+            changes.emit("page.comments.changed", { pageId, comment });
+            return comment;
+        },
+        async deletePageComment(pageId, commentId) {
+            const id = String(pageId);
+            const items = await readLocalComments(id);
+            const target = String(commentId);
+            // Drop the comment and its replies (a reply has no parent to render under).
+            const doomed = new Set<string>([target]);
+            let grew = true;
+            while (grew) {
+                grew = false;
+                for (const item of items) {
+                    if (item.parentId != null && doomed.has(String(item.parentId)) && !doomed.has(String(item.id))) {
+                        doomed.add(String(item.id));
+                        grew = true;
+                    }
+                }
+            }
+            await writeLocalComments(
+                id,
+                items.filter((item) => !doomed.has(String(item.id))),
+            );
+            changes.emit("page.comments.changed", { pageId: id, commentId: String(commentId) });
+        },
+        async togglePageCommentResolved(pageId, commentId) {
+            const id = String(pageId);
+            const items = await readLocalComments(id);
+            const next = items.map((item) =>
+                String(item.id) === String(commentId) ? { ...item, resolved: !item.resolved } : item,
+            );
+            await writeLocalComments(id, next);
+            changes.emit("page.comments.changed", { pageId: id, commentId: String(commentId) });
+        },
+        async addCommentReaction(request) {
+            const id = String(request.pageId);
+            const items = await readLocalComments(id);
+            const userId = localUserName().id;
+            const next = items.map((item) => {
+                if (String(item.id) !== String(request.commentId)) return item;
+                const reactions = { ...(item.reactions ?? {}) };
+                const users = Array.isArray(reactions[request.emoji]) ? [...reactions[request.emoji]] : [];
+                if (!users.map(String).includes(String(userId))) users.push(userId);
+                reactions[request.emoji] = users;
+                return { ...item, reactions };
+            });
+            await writeLocalComments(id, next);
+        },
+        async removeCommentReaction(request) {
+            const id = String(request.pageId);
+            const items = await readLocalComments(id);
+            const userId = localUserName().id;
+            const next = items.map((item) => {
+                if (String(item.id) !== String(request.commentId)) return item;
+                const reactions = { ...(item.reactions ?? {}) };
+                const users = (reactions[request.emoji] ?? []).filter((user) => String(user) !== String(userId));
+                if (users.length) reactions[request.emoji] = users;
+                else delete reactions[request.emoji];
+                return { ...item, reactions };
+            });
+            await writeLocalComments(id, next);
+        },
+    };
+
+    const activityKey = (spaceId: string): string => `local.activity.${spaceId}`;
+    const readActivities = async (spaceId: string): Promise<SpaceActivity[]> => {
+        const value = await local.getState(activityKey(spaceId));
+        return Array.isArray(value) ? (value as SpaceActivity[]) : [];
+    };
+    let activityWrites: Promise<unknown> = Promise.resolve();
+    const logActivity = (
+        spaceId: string | undefined,
+        actionType: SpaceActivity["actionType"],
+        targetType: SpaceActivity["targetType"],
+        targetId?: string,
+        metadata?: Record<string, unknown>,
+    ): void => {
+        if (!options.localOnly || !spaceId) return;
+        const user = localUserName();
+        activityWrites = activityWrites
+            .then(async () => {
+                const items = await readActivities(spaceId);
+                const activity: SpaceActivity = {
+                    id: `local-activity-${Math.random().toString(36).slice(2, 10)}-${now().toString(36)}`,
+                    spaceId,
+                    userId: user.id,
+                    ...(user.name == null ? {} : { userName: user.name }),
+                    ...(user.avatar == null ? {} : { userAvatar: user.avatar }),
+                    actionType,
+                    targetType,
+                    ...(targetId == null ? {} : { targetId }),
+                    ...(metadata ? { metadata } : {}),
+                    createdAt: new Date(now()).toISOString(),
+                };
+                const next = [...items, activity].slice(-200);
+                await local.setState(activityKey(spaceId), next);
+                changes.emit("space.activity.changed", { spaceId, activity });
+            })
+            .catch(() => undefined);
+    };
+
+    const localActivity: SpacePageService["activity"] = {
+        async querySpaceActivities(request) {
+            const spaceId = String(request.spaceId);
+            const items = await readActivities(spaceId);
+            const filtered = request.actionType
+                ? items.filter((item) => item.actionType === request.actionType)
+                : items;
+            const sorted = [...filtered].sort(
+                (a, b) =>
+                    new Date(String(b.createdAt ?? 0)).getTime() - new Date(String(a.createdAt ?? 0)).getTime(),
+            );
+            return paged(sorted, sorted.length, request);
+        },
+    };
+
+    if (options.localOnly) {
+        const spaceOf = async (spaceId: string | undefined, pageId: string | undefined) => {
+            if (spaceId) return String(spaceId);
+            if (!pageId) return undefined;
+            return (await local.getPage(String(pageId)))?.spaceId;
+        };
+        changes.subscribe("page.created", ({ payload }) => {
+            const spaceId = payload.spaceId ?? payload.page.spaceId;
+            logActivity(spaceId == null ? undefined : String(spaceId), "PAGE_CREATED", "PAGE", String(payload.page.id), {
+                pageTitle: payload.page.title,
+            });
+        });
+        changes.subscribe("page.updated", ({ payload }) => {
+            const spaceId = payload.spaceId ?? payload.page.spaceId;
+            logActivity(spaceId == null ? undefined : String(spaceId), "PAGE_EDITED", "PAGE", String(payload.page.id), {
+                pageTitle: payload.page.title,
+            });
+        });
+        changes.subscribe("page.trashed", ({ payload }) => {
+            void spaceOf(payload.spaceId == null ? undefined : String(payload.spaceId), String(payload.pageId)).then(
+                (spaceId) => logActivity(spaceId, "PAGE_DELETED", "PAGE", String(payload.pageId)),
+            );
+        });
+        changes.subscribe("page.restoredFromTrash", ({ payload }) => {
+            void spaceOf(payload.spaceId == null ? undefined : String(payload.spaceId), String(payload.pageId)).then(
+                (spaceId) => logActivity(spaceId, "PAGE_RESTORED", "PAGE", String(payload.pageId)),
+            );
+        });
+        changes.subscribe("page.pin.changed", ({ payload }) => {
+            logActivity(
+                String(payload.spaceId),
+                payload.pinned ? "PAGE_PINNED" : "PAGE_UNPINNED",
+                "PAGE",
+                String(payload.pageId),
+            );
+        });
+        changes.subscribe("page.comments.changed", ({ payload }) => {
+            if (!payload.comment) return;
+            void spaceOf(payload.spaceId == null ? undefined : String(payload.spaceId), String(payload.pageId)).then(
+                (spaceId) => logActivity(spaceId, "COMMENT_ADDED", "PAGE", String(payload.pageId)),
+            );
+        });
+    }
 
     const documents: SpacePageService["documents"] = {
         async getPageDocument(pageId) {
@@ -1364,6 +1984,10 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                     // A local page created by an older build (or imported without
                     // a body) still has to open: seed it from its page title and
                     // treat that as the first local revision.
+                    const templateDoc = await localTemplateDoc(pageId);
+                    if (templateDoc !== undefined && templateDoc !== null) {
+                        return { pageId: String(pageId), doc: templateDoc, rev: "1" };
+                    }
                     const page = await local.getPage(String(pageId));
                     if (page) {
                         const doc = emptyPageDocument(page.title ?? "");
@@ -1374,6 +1998,7 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                                 localEdit(now()),
                             ),
                         );
+                        await syncLocalBlocks(page.id, doc, page.title, page.spaceId);
                         return { pageId: page.id, doc, rev: "1" };
                     }
                 }
@@ -1491,6 +2116,8 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
             await local.upsertDocument(
                 toLocalDocumentRecord(id, { pageId: id, doc, rev }, localEdit(now())),
             );
+            const restoredPage = await local.getPage(id);
+            await syncLocalBlocks(id, doc, restoredPage?.title, restoredPage?.spaceId);
             await enqueue({
                 kind: "document.reconcile",
                 entity: "document",
@@ -1620,6 +2247,13 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
                             localEdit(now()),
                         ),
                     );
+                    const page = await local.getPage(id);
+                    await syncLocalBlocks(
+                        id,
+                        request.doc,
+                        request.metadata?.title ?? page?.title,
+                        page?.spaceId,
+                    );
                 }
                 await applyPageMetadata(id, request.metadata);
                 const result: ApplyPageOperationsResult = {
@@ -1713,13 +2347,13 @@ export const createLocalFirstSpacePageService = (options: LocalFirstServiceOptio
         // Cloud-only feature areas, delegated wholesale on purpose: an offline
         // answer would be fabricated, and the pre-existing error surface
         // (toast + retry) is the honest behaviour.
-        templates: remote.templates,
+        templates: options.localOnly ? localTemplates : remote.templates,
         members: remote.members,
         collaboration: remote.collaboration,
         shares: remote.shares,
-        comments: remote.comments,
-        tags: remote.tags,
-        activity: remote.activity,
+        comments: options.localOnly ? localComments : remote.comments,
+        tags: options.localOnly ? localTags : remote.tags,
+        activity: options.localOnly ? localActivity : remote.activity,
         relations: degradeNamespace("relations", relations),
         documents: degradeNamespace("documents", documents),
         changes,

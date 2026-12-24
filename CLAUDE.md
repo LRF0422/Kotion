@@ -136,8 +136,10 @@ pnpm clean:packages         # Clean all dist directories
   （`LocalFirstSyncControl` / `SyncEngine` 代码仍在，但不再装配给应用）；
 - Web 端已移除；本地库不可用时（第一次 `LOCAL_STORE_UNAVAILABLE`）整体退回纯 HTTP 的
   `createSpacePageService()`；
-- **尚未本地化**：模板/评论/标签/成员/邀请/分享等命名空间当前仍委托云端服务，文件与
-  AI 的会话/模型调用也仍走云端——这些是后续阶段。
+- **已本地化**：页面/块搜索、标签、评论、活动、模板、反向链接/空间图谱（文档保存时派生
+  `blocks` 索引；页面树在 `localOnly` 下视为完整；新工作区自动创建个人空间）。
+- **尚未本地化**：成员/邀请/分享（可选云协作模块）、文件、AI 的会话与模型调用仍走云端，
+  是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；

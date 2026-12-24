@@ -1279,7 +1279,29 @@ async function localOnlyBehaviour(): Promise<void> {
         seededDocument.doc?.content?.[0]?.type === "title",
         seededDocument.doc,
     );
-    const nextDoc = { type: "doc", content: [{ type: "paragraph" }] };
+    const targetPage: any = await docService.pages.createPage({ spaceId: "s1", title: "Target page" });
+    const nextDoc = {
+        type: "doc",
+        content: [
+            {
+                type: "title",
+                attrs: { id: "b-title" },
+                content: [{ type: "heading", content: [{ type: "text", text: "Fresh page" }] }],
+            },
+            {
+                type: "paragraph",
+                attrs: { id: "b-body" },
+                content: [
+                    { type: "text", text: "Hello local search " },
+                    {
+                        type: "text",
+                        text: "Target page",
+                        marks: [{ type: "pageLink", attrs: { pageId: String(targetPage.id), title: "Target page" } }],
+                    },
+                ],
+            },
+        ],
+    };
     const reconciled: any = await docService.documents.reconcilePageDocument(String(freshPage.id), {
         baseRev: seededDocument.rev,
         clientId: "c1",
@@ -1290,6 +1312,91 @@ async function localOnlyBehaviour(): Promise<void> {
     checkEqual("reads return the stored document", JSON.stringify(reread.doc), JSON.stringify(nextDoc));
     checkEqual("nothing is queued for a cloud", docLocal.countOutbox("pending"), 0);
     checkEqual("and no cloud call was made", docRemote.calls.length, 0);
+
+    const hits: any = await docService.relations.searchBlocks({ spaceId: "s1", keyword: "local search" });
+    checkEqual("saving the document indexed its blocks for local search", hits.map((block: any) => block.id), ["b-body"]);
+    await docService.tags.updatePageTags({ pageId: String(freshPage.id), tags: ["alpha", "beta"] });
+    const spaceTags: any = await docService.tags.getSpaceTags("s1");
+    checkEqual("tags are stored and aggregated locally", spaceTags.map((tag: any) => tag.name), ["alpha", "beta"]);
+    const backlinks: any = await docService.relations.queryPageRelations({ pageId: String(targetPage.id) });
+    check(
+        "local backlinks find references inside documents",
+        backlinks.some((relation: any) => relation.sourcePageId === String(freshPage.id)),
+        backlinks.map((relation: any) => [relation.sourcePageId, relation.targetPageId]),
+    );
+    const graph: any = await docService.relations.getSpaceGraph();
+    check(
+        "local graph derives an edge between linked pages",
+        graph.edges.some(
+            (edge: any) => edge.source === String(freshPage.id) && edge.target === String(targetPage.id),
+        ),
+        graph.edges,
+    );
+
+    const comment: any = await docService.comments.createPageComment({
+        pageId: String(freshPage.id),
+        content: "First comment",
+    });
+    await docService.comments.createPageComment({
+        pageId: String(freshPage.id),
+        content: "A reply",
+        parentId: comment.id,
+    });
+    const commentTree: any = await docService.comments.getPageComments(String(freshPage.id));
+    checkEqual("comments are stored locally", commentTree.length, 1);
+    checkEqual("replies are nested under their parent", commentTree[0]?.replies?.[0]?.content, "A reply");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const activities: any = await docService.activity.querySpaceActivities({ spaceId: "s1", pageSize: 20 });
+    check(
+        "local activity records page creation",
+        activities.records.some((item: any) => item.actionType === "PAGE_CREATED" && item.targetId === String(freshPage.id)),
+        activities.records.map((item: any) => item.actionType),
+    );
+
+    const emptySpaces: any = await docService.spaces.querySpaces();
+    checkEqual("a fresh local workspace lists no spaces", emptySpaces.records.length, 0);
+    const personal: any = await docService.spaces.getPersonalSpace();
+    const personalAgain: any = await docService.spaces.getPersonalSpace();
+    check(
+        "a fresh local workspace provisions its personal space",
+        personal.type === "PERSONAL" && personalAgain.id === personal.id,
+        personal,
+    );
+
+    const localTree: any = await docService.pages.getPageTree({ spaceId: "s1" });
+    check(
+        "a local-only tree needs no sync marker",
+        localTree.some((node: any) => node.id === String(freshPage.id)),
+        localTree.map((node: any) => node.id),
+    );
+
+    const template: any = await docService.templates.savePageAsTemplate({
+        pageId: String(freshPage.id),
+        title: "My template",
+    });
+    const templates: any = await docService.templates.queryTemplates();
+    check(
+        "saving a page creates a local template",
+        templates.some((item: any) => item.id === template.id),
+        templates.map((item: any) => item.id),
+    );
+    const templatePreview: any = await docService.documents.getPageDocument(template.id);
+    checkEqual(
+        "the template preview reads its stored document",
+        JSON.stringify(templatePreview.doc),
+        JSON.stringify(nextDoc),
+    );
+    const fromTemplate: any = await docService.pages.createPage({
+        spaceId: "s1",
+        title: "From template",
+        templateId: template.id,
+    } as any);
+    const templatePageDoc: any = await docService.documents.getPageDocument(fromTemplate.id);
+    checkEqual(
+        "creating a page from a local template seeds its document",
+        JSON.stringify(templatePageDoc.doc),
+        JSON.stringify(nextDoc),
+    );
 
     console.log("\nTurning cloud sync on replays the queue");
     const toggleLocal = new MemoryLocalStore();
