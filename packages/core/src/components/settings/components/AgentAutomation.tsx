@@ -182,8 +182,11 @@ export const AgentAutomation: React.FC = () => {
     const [newGoalTitle, setNewGoalTitle] = useState("");
     const [newGoalObjective, setNewGoalObjective] = useState("");
     const [newGoalCriteria, setNewGoalCriteria] = useState("");
-    const [newGoalSchedule, setNewGoalSchedule] = useState<"once" | "manual" | "interval">("once");
+    const [newGoalSchedule, setNewGoalSchedule] = useState<
+        "once" | "manual" | "interval" | "cron"
+    >("once");
     const [newGoalInterval, setNewGoalInterval] = useState("1h");
+    const [newGoalCron, setNewGoalCron] = useState("0 9 * * *");
     const [newGoalAttempts, setNewGoalAttempts] = useState("3");
     const [createBusy, setCreateBusy] = useState(false);
     const [createError, setCreateError] = useState("");
@@ -372,6 +375,10 @@ export const AgentAutomation: React.FC = () => {
             setCreateError(t("settings.automation.intervalRequired", "请填写间隔（例如 1h）"));
             return;
         }
+        if (newGoalSchedule === "cron" && !newGoalCron.trim()) {
+            setCreateError(t("settings.automation.cronRequired", "请填写 cron 表达式"));
+            return;
+        }
         setCreateBusy(true);
         setCreateError("");
         try {
@@ -392,7 +399,9 @@ export const AgentAutomation: React.FC = () => {
                 scheduleKind: newGoalSchedule,
                 ...(newGoalSchedule === "interval"
                     ? { scheduleExpr: newGoalInterval.trim() }
-                    : {}),
+                    : newGoalSchedule === "cron"
+                      ? { scheduleExpr: newGoalCron.trim() }
+                      : {}),
                 ...(Number.isFinite(attempts) ? { maxAttempts: attempts } : {}),
             };
             await client.createGoal(input);
@@ -402,6 +411,7 @@ export const AgentAutomation: React.FC = () => {
             setNewGoalCriteria("");
             setNewGoalSchedule("once");
             setNewGoalInterval("1h");
+            setNewGoalCron("0 9 * * *");
             setNewGoalAttempts("3");
             await loadGoals();
         } catch (error) {
@@ -687,7 +697,7 @@ export const AgentAutomation: React.FC = () => {
                                     disabled={createBusy}
                                     onValueChange={(value) =>
                                         setNewGoalSchedule(
-                                            value as "once" | "manual" | "interval",
+                                            value as "once" | "manual" | "interval" | "cron",
                                         )
                                     }
                                 >
@@ -709,6 +719,9 @@ export const AgentAutomation: React.FC = () => {
                                                 "settings.automation.schedule.interval",
                                                 "间隔",
                                             )}
+                                        </SelectItem>
+                                        <SelectItem value="cron">
+                                            {t("settings.automation.schedule.cron", "定时")}
                                         </SelectItem>
                                     </SelectContent>
                                 </Select>
@@ -772,6 +785,31 @@ export const AgentAutomation: React.FC = () => {
                                                 setNewGoalInterval(event.target.value)
                                             }
                                         />
+                                    </div>
+                                )}
+                                {newGoalSchedule === "cron" && (
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="goal-cron">
+                                            {t(
+                                                "settings.automation.goalCron",
+                                                "cron 表达式",
+                                            )}
+                                        </Label>
+                                        <Input
+                                            id="goal-cron"
+                                            value={newGoalCron}
+                                            disabled={createBusy}
+                                            placeholder="0 9 * * *"
+                                            onChange={(event) =>
+                                                setNewGoalCron(event.target.value)
+                                            }
+                                        />
+                                        <p className="text-xs text-muted-foreground">
+                                            {t(
+                                                "settings.automation.goalCronHint",
+                                                "支持 5 字段或 Spring 6 字段（如 0 0 9 ? * MON）。",
+                                            )}
+                                        </p>
                                     </div>
                                 )}
                                 <div className="space-y-1.5">

@@ -3,7 +3,7 @@
 > **本地优先桌面端（2026-12）**：目标已本地化。`LocalAgentGoals`（`app.goal`）保存
 > goal/attempt 并由 `HostedAgentClient` 的本地 runner 执行/验收；Goals tab 无需登录即可见，
 > 可新建、立即运行、暂停/恢复/取消。当前支持 once/manual/interval 与 run_completed/text
-> 判据；cron/event 调度待补。服务端 Goal API/代码保留为 legacy，桌面不再调用。
+> 判据；cron 调度已支持，event 调度待补。服务端 Goal API/代码保留为 legacy，桌面不再调用。
 >
 > 本文的「事件驱动」是**目标触发器**（一条事件触发一次目标验收），不是 agent team 的通信总线。
 > 团队总线、常驻主 Agent 与插件事件源见 [AGENT_TEAM.md](AGENT_TEAM.md)。

@@ -13,6 +13,7 @@
  * not depend on the run manager. `HostedAgentClient` supplies the runner and
  * attaches the created runs.
  */
+import { nextCronOccurrence } from "./cron-schedule";
 import {
     appStorageNamespace,
     type AgentGoalDetail,
@@ -231,8 +232,10 @@ function parseIntervalMs(expr: string | null | undefined): number {
 function normalizeScheduleKind(raw: string | null | undefined): string {
     const value = (raw ?? "").trim().toLowerCase();
     if (!value) return "once";
-    if (value === "once" || value === "manual" || value === "interval") return value;
-    throw fail("GOAL_SCHEDULE_UNSUPPORTED", "本地目标暂支持 once / manual / interval 调度");
+    if (value === "once" || value === "manual" || value === "interval" || value === "cron") {
+        return value;
+    }
+    throw fail("GOAL_SCHEDULE_UNSUPPORTED", "本地目标暂支持 once / manual / interval / cron 调度");
 }
 
 function isTerminalGoalStatus(status: string | undefined): boolean {
@@ -355,11 +358,23 @@ export class LocalAgentGoals {
         const titleRaw = trimText(input.title);
         const title = (titleRaw ?? objective).slice(0, MAX_TITLE_CHARS);
         const scheduleKind = normalizeScheduleKind(input.scheduleKind);
+        const scheduleExpr = trimText(input.scheduleExpr);
+        const now = this.now();
         if (scheduleKind === "interval") {
-            parseIntervalMs(input.scheduleExpr);
+            parseIntervalMs(scheduleExpr);
+        }
+        if (scheduleKind === "cron") {
+            if (!scheduleExpr) throw fail("GOAL_SCHEDULE_INVALID", "cron 调度必须提供 scheduleExpr");
+            try {
+                nextCronOccurrence(scheduleExpr, now);
+            } catch (error) {
+                throw fail(
+                    "GOAL_SCHEDULE_INVALID",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
         }
         const { criteria, json: criteriaJson } = parseCriteria(input.criteriaJson);
-        const now = this.now();
         if (input.deadlineAt != null && input.deadlineAt <= now) {
             throw fail("GOAL_INVALID", "deadline 已过期");
         }
@@ -372,7 +387,7 @@ export class LocalAgentGoals {
         }
         const maxAttempts = clamp(input.maxAttempts, 1, 10, DEFAULT_MAX_ATTEMPTS);
         const maxSteps = clamp(input.maxSteps, 1, 500, DEFAULT_MAX_STEPS);
-        const intervalMs = scheduleKind === "interval" ? parseIntervalMs(input.scheduleExpr) : 0;
+        const intervalMs = scheduleKind === "interval" ? parseIntervalMs(scheduleExpr) : 0;
         const requestedNext = input.nextRunAt;
         let nextRunAt: number | undefined;
         if (scheduleKind === "once") {
@@ -383,6 +398,8 @@ export class LocalAgentGoals {
             nextRunAt = requestedNext != null && requestedNext > now
                 ? Math.round(requestedNext)
                 : now + intervalMs;
+        } else if (scheduleKind === "cron") {
+            nextRunAt = nextCronOccurrence(scheduleExpr ?? "", now);
         }
         const goal: StoredGoal = {
             goalId: newId("g"),
@@ -393,8 +410,8 @@ export class LocalAgentGoals {
             criteria: criteria.map((criterion) => criterion.type),
             host: "client",
             scheduleKind,
-            ...(scheduleKind === "interval" && trimText(input.scheduleExpr)
-                ? { scheduleExpr: trimText(input.scheduleExpr) }
+            ...((scheduleKind === "interval" || scheduleKind === "cron") && scheduleExpr
+                ? { scheduleExpr }
                 : {}),
             ...(nextRunAt === undefined ? {} : { nextRunAt }),
             ...(input.deadlineAt == null ? {} : { deadlineAt: Math.round(input.deadlineAt) }),
@@ -705,6 +722,9 @@ export class LocalAgentGoals {
     private nextAfterSuccess(goal: StoredGoal, now: number): number | undefined {
         if (goal.scheduleKind === "interval") {
             return now + parseIntervalMs(goal.scheduleExpr);
+        }
+        if (goal.scheduleKind === "cron") {
+            return nextCronOccurrence(goal.scheduleExpr ?? "", now);
         }
         return undefined;
     }

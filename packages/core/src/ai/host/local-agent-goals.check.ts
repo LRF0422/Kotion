@@ -1,11 +1,13 @@
 /**
- * Checks for the local durable-goal store/scheduler: creation validation,
- * once/manual/interval schedules, dispatch, run_completed and text criteria,
- * retries, pause/resume, cancel, and immediate terminal settlement.
+ * Checks for the local durable-goal store/scheduler: cron arithmetic,
+ * creation validation, once/manual/interval/cron schedules, dispatch,
+ * run_completed and text criteria, retries, pause/resume, cancel, and immediate
+ * terminal settlement.
  *
  * Run with: `pnpm --filter @kn/core check:agent-goals`
  */
 import { LocalAgentGoals, type LocalGoalRunner } from "./local-agent-goals";
+import { nextCronOccurrence } from "./cron-schedule";
 import type { AgentLlmClient, LlmStreamRequest, RunView, StorageService } from "@kn/common";
 
 let pass = 0;
@@ -125,6 +127,32 @@ function makeGoals(storage: MemoryStorage, options: { llm?: AgentLlmClient } = {
 }
 
 async function main(): Promise<void> {
+    const cronBase = new Date(2026, 0, 1, 10, 0, 0).getTime();
+    const nextFiveMinutes = new Date(nextCronOccurrence("*/5 * * * *", cronBase));
+    check(
+        "5-field cron advances to the next matching minute",
+        nextFiveMinutes.getHours() === 10 && nextFiveMinutes.getMinutes() === 5
+            && nextFiveMinutes.getSeconds() === 0,
+        nextFiveMinutes.toString(),
+    );
+    const MondayBase = new Date(2026, 0, 1, 10, 0, 0);
+    const expectedMonday = new Date(2026, 0, 1, 9, 0, 0);
+    while (expectedMonday.getDay() !== 1) expectedMonday.setDate(expectedMonday.getDate() + 1);
+    const nextMonday = new Date(nextCronOccurrence("0 0 9 ? * MON", MondayBase.getTime()));
+    check(
+        "6-field Spring cron supports ? and weekday names",
+        nextMonday.getTime() === expectedMonday.getTime() && nextMonday.getDay() === 1
+            && nextMonday.getHours() === 9,
+        { nextMonday: nextMonday.toString(), expected: expectedMonday.toString() },
+    );
+    let invalidCron = false;
+    try {
+        nextCronOccurrence("not a cron", MondayBase.getTime());
+    } catch {
+        invalidCron = true;
+    }
+    check("an invalid cron expression is rejected", invalidCron);
+
     const storage = new MemoryStorage();
     const goals = makeGoals(storage, { llm });
 
@@ -267,6 +295,32 @@ async function main(): Promise<void> {
         intervalDone.goal,
     );
 
+    const cron = await goals.createGoal({
+        objective: "cron 目标",
+        scheduleKind: "cron",
+        scheduleExpr: "0 0 9 ? * MON",
+    });
+    const cronCreated = await goals.getGoal(cron.goalId);
+    const cronNext = new Date(Number(cronCreated.goal.nextRunAt ?? 0));
+    check(
+        "a cron goal schedules its next matching local time",
+        cronCreated.goal.status === "active" && cronNext.getDay() === 1
+            && cronNext.getHours() === 9 && cronNext.getMinutes() === 0
+            && cronNext.getSeconds() === 0,
+        { goal: cronCreated.goal, next: cronNext.toString() },
+    );
+    const cronRunning = await goals.runGoalNow(cron.goalId);
+    finishRun(cronRunning.lastRunId!, "COMPLETED", "完成");
+    await goals.tick();
+    const cronDone = await goals.getGoal(cron.goalId);
+    check(
+        "a successful cron goal schedules the next occurrence",
+        cronDone.goal.status === "active" && cronDone.goal.attempt === 0
+            && Number(cronDone.goal.nextRunAt ?? 0) > now
+            && new Date(Number(cronDone.goal.nextRunAt ?? 0)).getDay() === 1,
+        cronDone.goal,
+    );
+
     const cancellable = await goals.createGoal({ objective: "取消目标", scheduleKind: "once" });
     await goals.tick();
     const cancellableRun = await goals.getGoal(cancellable.goalId);
@@ -297,7 +351,12 @@ async function main(): Promise<void> {
     }
     let unsupportedSchedule = false;
     try {
-        await goals.createGoal({ objective: "cron 目标", scheduleKind: "cron", scheduleExpr: "0 0 9 * * *" });
+        await goals.createGoal({
+            objective: "事件目标",
+            scheduleKind: "event",
+            eventSource: "wiki",
+            eventType: "page.updated",
+        });
     } catch (error) {
         unsupportedSchedule = error instanceof Error && error.message.includes("GOAL_SCHEDULE_UNSUPPORTED");
     }
