@@ -136,10 +136,12 @@
 > `packages/core/src/services/file/file-service.ts`（本地 blob 读写）。
 
 ### P4 插件本地化
-- 本地安装的插件 bundle 持久化（重启后仍加载）
-- 插件配置改用 `StorageService`（SQLite），不再 API-first；敏感字段走加密
-- 移除插件市场/Shop 的服务端依赖与 UI，或降级为可选云社区
-- `pluginMarketplace` 服务、`/plugin-hub` 路由、发布/审核相关后端调用清理
+- [x] 插件配置改用 `StorageService`（`app.plugin-config`，桌面 SQLite），敏感字段走
+      `storage.secret*`（safeStorage）加密；服务端插件配置 API 不再作为桌面默认。
+      旧的 localStorage/服务端副本不会被自动回填到新库。
+- [ ] 本地安装的插件 bundle 持久化（重启后仍加载）
+- [ ] 移除插件市场/Shop 的服务端依赖与 UI，或降级为可选云社区
+- [ ] `pluginMarketplace` 服务、`/plugin-hub` 路由、发布/审核相关后端调用清理
 
 ### P5 可选云模块（进行中）
 - [x] 未登录时隐藏账号/会员/协作入口：用户菜单显示「本地工作区 / 登录」，设置隐藏

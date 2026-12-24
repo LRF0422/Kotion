@@ -1,16 +1,42 @@
 # 插件配置中的密钥处理
 
+> **2026-12 本地优先更新（当前默认）**：桌面端默认存储改为
+> `StorageServicePluginConfigStorage`（`packages/common/src/services/plugin-config-storage.ts`）。
+> 脱敏后的配置写 `app.plugin-config`（桌面 SQLite），凭据写桌面
+> `storage.secret*`（主进程 safeStorage），服务端插件配置 API 不再是桌面默认。
+> 旧的 localStorage 副本和服务端配置不会自动回填到新库。下面「API 适配器」的流程
+> 仍保留为可选云适配器/历史说明。
+
+## 桌面本地路径（当前默认）
+
+```
+用户输入 sk-xxx ──► usePluginConfig 表单态（内存）
+                      │  saveConfig()
+                      ▼
+              PluginConfigStore.redact()
+                      ├─► 内存密钥缓存（仅内存）
+                      ├─► SQLite（app.plugin-config）：密钥位写 __KN_SECRET_MASK__
+                      └─► 桌面 storage.secret*（主进程 safeStorage 加密）
+                              namespace: app.plugin-config.<pluginKey hash>
+                              key: secrets
+```
+
+- 配置行永远只有脱敏投影；凭据以 JSON 密文存在主进程 safeStorage。
+- 需要密钥时 `PluginConfigStore.getSecrets()` 调用适配器的 `reveal()`，从本地密钥链解密。
+- 没有可用密钥链时，带凭据的保存会失败并提示，不会退化为明文写 SQLite。
+- 插件 bundle 本身尚未本地持久化；插件配置已按本地优先保存。
+
 插件配置（`PluginConfigStore` / `wiki_plugin_config`）以前会把整份配置——包括
 `apiKey`、`personalAccessToken`、`accessSecret`、账号 `cookie`——**明文**写进
 `localStorage` 和 MySQL 的 `config` 列，并在 `GET` 接口原样返回。现在这条链路已经
 端到端加密 + 脱敏。
 
-## 一句话契约
+## 一句话契约（云 API 适配器）
 
-> 明文密钥只存在于两处：请求体（客户端 → 服务端）和内存。落库是密文，读接口是掩码，
-> 需要用时通过 `reveal` 接口按需下发。
+> 使用云 API 适配器时，明文密钥只存在于请求体（客户端 → 服务端）和内存。落库是密文，
+> 读接口是掩码，需要用时通过 `reveal` 接口按需下发。桌面默认的本地路径见上文。
 
-## 数据流
+## 数据流（云 API 适配器，可选/历史）
 
 ```
                       ┌──────────── 前端（浏览器 / Electron）────────────┐
@@ -48,7 +74,8 @@
 |---|---|
 | `packages/common/src/services/plugin-secrets.ts` | 掩码常量、字段识别、脱敏/提取、内存密钥缓存 |
 | `packages/common/src/services/plugin-config-service.ts` | Store：本地脱敏落盘、存量明文迁移、按需 `getSecret` |
-| `packages/common/src/services/plugin-config-api-storage.ts` | API 适配器 + 安装默认存储（与 Store 核心解耦以便 Node 侧测试） |
+| `packages/common/src/services/plugin-config-storage.ts` | **桌面默认**：StorageService（SQLite）配置 + `storage.secret*` 加密凭据 |
+| `packages/common/src/services/plugin-config-api-storage.ts` | 可选云/旧 API 适配器；不再是桌面默认 |
 | `packages/common/src/hooks/use-plugin-config.ts` | Hook：`secretFields` 声明、`getSecret`、`isConfigured` |
 | `knowledge-wiki/.../security/PluginSecretFields.java` | 服务端字段注册表 + 同名启发式 |
 | `knowledge-wiki/.../security/PluginConfigCryptoService.java` | AES-256-GCM 加解密 |
@@ -81,7 +108,7 @@ knowledge:
 - 未配置时的行为：不含密钥的配置照常读写；含密钥的保存返回 500 并给出明确提示；
   存量明文行不会被迁移，但读接口**不会**把明文回传给客户端。
 
-## 存量数据迁移
+## 存量数据迁移（云 API 路径）
 
 - **服务端**：首次读取某行时，若发现 `config` 里仍有明文密钥，则加密写入
   `secret_config` 并从 `config` 删除（对用户无感）。见
@@ -96,8 +123,9 @@ knowledge:
 pnpm --filter @kn/common check:plugin-secrets
 ```
 
-覆盖：字段识别（含 `maxTokens` 这类误报防护）、脱敏、localStorage 不落明文、按需
-reveal 与缓存、存量明文迁移、迁移失败不丢数据、清除密钥后内存缓存失效。
+覆盖：字段识别（含 `maxTokens` 这类误报防护）、脱敏、SQLite 配置行不落明文、凭据进
+加密桥、按需 reveal 与缓存、存量明文迁移、迁移失败不丢数据、清除密钥后内存缓存失效，
+以及无密钥链时拒绝写入凭据。
 
 ## 已知边界
 

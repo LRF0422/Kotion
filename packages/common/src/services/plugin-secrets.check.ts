@@ -23,6 +23,9 @@ import {
     PluginConfigStore,
     PluginConfigStorageAdapter,
 } from './plugin-config-service'
+import { StorageServicePluginConfigStorage } from './plugin-config-storage'
+import { createMemoryStorage } from '../storage'
+import type { SecretBridge } from '../core/desktop/secrets'
 
 let pass = 0
 let fail = 0
@@ -335,9 +338,191 @@ async function testStore(): Promise<void> {
     )
 }
 
+function createMemorySecretBridge(options: { available?: boolean } = {}): SecretBridge & {
+    values: Map<string, string>
+} {
+    const available = options.available !== false
+    const values = new Map<string, string>()
+    const id = (namespace: string, key: string) => `${namespace}\u0000${key}`
+    const metadata = (key: string, value: string) => ({
+        key,
+        size: value.length,
+        createdAt: 0,
+        updatedAt: 0,
+    })
+    return {
+        values,
+        async available() {
+            return available
+        },
+        async set({ namespace, key, value }) {
+            if (!available) {
+                return { ok: false, code: 'SECRET_NO_KEYCHAIN', error: 'no keychain' }
+            }
+            values.set(id(namespace, key), value)
+            return { ok: true, metadata: metadata(key, value) }
+        },
+        async get({ namespace, key }) {
+            const value = values.get(id(namespace, key))
+            return value === undefined
+                ? null
+                : { ...metadata(key, value), value }
+        },
+        async has({ namespace, key }) {
+            return values.has(id(namespace, key))
+        },
+        async list({ namespace }) {
+            const prefix = `${namespace}\u0000`
+            return [...values.entries()]
+                .filter(([key]) => key.startsWith(prefix))
+                .map(([key, value]) => metadata(key.slice(prefix.length), value))
+        },
+        async remove({ namespace, key }) {
+            values.delete(id(namespace, key))
+            return { ok: true }
+        },
+        async clear({ namespace }) {
+            const prefix = `${namespace}\u0000`
+            let removed = 0
+            for (const key of [...values.keys()]) {
+                if (key.startsWith(prefix)) {
+                    values.delete(key)
+                    removed += 1
+                }
+            }
+            return removed
+        },
+        async namespaces() {
+            const counts = new Map<string, number>()
+            for (const key of values.keys()) {
+                const namespace = key.split('\u0000')[0]
+                counts.set(namespace, (counts.get(namespace) ?? 0) + 1)
+            }
+            return [...counts.entries()].map(([namespace, count]) => ({ namespace, count }))
+        },
+    }
+}
+
+async function testStorageServiceAdapter(): Promise<void> {
+    console.log('\nPlugin configs persist in StorageService with encrypted secrets')
+
+    const storage = createMemoryStorage()
+    const secrets = createMemorySecretBridge()
+    const adapter = new StorageServicePluginConfigStorage(storage, secrets)
+    PluginConfigStore.resetInstance()
+    clearCachedPluginSecrets()
+    const store = PluginConfigStore.getInstance(adapter)
+    store.registerSecretFields('github-settings', ['personalAccessToken'])
+    await store.saveConfig('github-settings', {
+        personalAccessToken: 'ghp_sqlite',
+        defaultOwner: 'acme',
+    })
+
+    const rows = await storage.list({ namespace: 'app.plugin-config', limit: 100 })
+    check('the plugin config row is written to StorageService', rows.entries.length === 1)
+    const stored = rows.entries[0]?.value as { config?: Record<string, unknown> } | undefined
+    check(
+        'the config row stores only the mask',
+        stored?.config?.personalAccessToken === SECRET_MASK
+            && !JSON.stringify(stored).includes('ghp_sqlite'),
+    )
+    check(
+        'the credential is held by the encrypted secret bridge',
+        secrets.values.size === 1
+            && [...secrets.values.values()].some((value) => value.includes('ghp_sqlite')),
+    )
+
+    PluginConfigStore.resetInstance()
+    clearCachedPluginSecrets()
+    const coldStore = PluginConfigStore.getInstance(adapter)
+    coldStore.registerSecretFields('github-settings', ['personalAccessToken'])
+    await coldStore.initialize()
+    check(
+        'a cold store loads the redacted config from StorageService',
+        (await coldStore.getConfig('github-settings'))?.personalAccessToken === SECRET_MASK,
+    )
+    check(
+        'a cold store reveals the credential from the secret bridge',
+        (await coldStore.getSecret('github-settings', 'personalAccessToken')) === 'ghp_sqlite',
+    )
+
+    await coldStore.saveConfig('github-settings', {
+        personalAccessToken: SECRET_MASK,
+        defaultOwner: 'acme',
+    })
+    check(
+        'an echoed mask keeps the stored credential',
+        (await adapter.reveal('github-settings'))?.personalAccessToken === 'ghp_sqlite',
+    )
+
+    await coldStore.saveConfig('github-settings', {
+        personalAccessToken: '',
+        defaultOwner: 'acme',
+    })
+    check(
+        'clearing a field removes its encrypted credential',
+        (await adapter.reveal('github-settings')) === null,
+    )
+    check(
+        'the cleared config row remains readable',
+        (await adapter.load('github-settings'))?.personalAccessToken === '',
+    )
+
+    const unavailableStorage = createMemoryStorage()
+    const unavailable = new StorageServicePluginConfigStorage(
+        unavailableStorage,
+        createMemorySecretBridge({ available: false }),
+    )
+    PluginConfigStore.resetInstance()
+    clearCachedPluginSecrets()
+    const unavailableStore = PluginConfigStore.getInstance(unavailable)
+    unavailableStore.registerSecretFields('github-settings', ['personalAccessToken'])
+    let refused = false
+    try {
+        await unavailableStore.saveConfig('github-settings', {
+            personalAccessToken: 'ghp_no_keychain',
+        })
+    } catch {
+        refused = true
+    }
+    check('a credential is refused when the keychain cannot encrypt', refused)
+    check(
+        'a refused credential leaves no config row behind',
+        (await unavailableStorage.list({ namespace: 'app.plugin-config', limit: 10 })).entries.length === 0,
+    )
+
+    const migrationStorage = createMemoryStorage()
+    const migrationSecrets = createMemorySecretBridge()
+    const migrationAdapter = new StorageServicePluginConfigStorage(migrationStorage, migrationSecrets)
+    await migrationStorage.set(
+        'app.plugin-config',
+        `cfg.${encodeURIComponent('github-settings')}`,
+        {
+            version: 1,
+            pluginKey: 'github-settings',
+            config: { personalAccessToken: 'ghp_legacy', defaultOwner: 'acme' },
+            updatedAt: new Date().toISOString(),
+        },
+    )
+    PluginConfigStore.resetInstance()
+    clearCachedPluginSecrets()
+    const migrationStore = PluginConfigStore.getInstance(migrationAdapter)
+    migrationStore.registerSecretFields('github-settings', ['personalAccessToken'])
+    await migrationStore.initialize()
+    const migratedConfig = await migrationAdapter.load('github-settings')
+    const migratedSecrets = await migrationAdapter.reveal('github-settings')
+    check(
+        'a legacy plaintext row is migrated to an encrypted credential',
+        migratedConfig?.personalAccessToken === SECRET_MASK
+            && !JSON.stringify(migratedConfig).includes('ghp_legacy')
+            && migratedSecrets?.personalAccessToken === 'ghp_legacy',
+    )
+}
+
 async function main(): Promise<void> {
     await testLocalAdapter()
     await testStore()
+    await testStorageServiceAdapter()
     console.log(`\n${pass} passed, ${fail} failed`)
     process.exit(fail === 0 ? 0 : 1)
 }

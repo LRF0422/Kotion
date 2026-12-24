@@ -383,6 +383,14 @@ export const App: React.FC<AppProps> = (props) => {
         // stay absent on the web, so plugins use useOptionalService("desktop").
         const desktop = createDesktopBridge()
         const storage = createAppStorage(desktop)
+        if (desktop) {
+            // Local-first plugin configuration: durable StorageService (SQLite on
+            // desktop) for the redacted config, OS-encrypted storage for credentials.
+            // Installed before any plugin can call PluginConfigStore.getInstance().
+            common.setDefaultPluginConfigStorage(
+                () => new common.StorageServicePluginConfigStorage(storage, desktop.secrets),
+            )
+        }
         // With a local file store the resumable-upload service (a file-center
         // protocol) has nothing to talk to; fileService writes blobs directly.
         const localFiles = Boolean(desktop?.has('file.info'))
