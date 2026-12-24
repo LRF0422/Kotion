@@ -80,6 +80,7 @@ export function registerAgentRuntime(): void {
                 ...(memory ? { memory } : {}),
                 ...(toolCalls ? { toolCalls } : {}),
                 ...(sessions && memory ? { profileExtraction: true } : {}),
+                ...(storage ? { storage } : {}),
             })
         }
         return hosted

@@ -230,6 +230,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
                 ...(request.maxSteps === undefined ? {} : { maxSteps: request.maxSteps }),
                 ...(request.noTools === undefined ? {} : { noTools: request.noTools }),
+                ...(request.teamRun ? { teamRun: true } : {}),
                 createdAt: now,
             };
             const run: StoredRun = {

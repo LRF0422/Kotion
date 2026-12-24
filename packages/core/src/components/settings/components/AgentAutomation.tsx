@@ -1,5 +1,8 @@
 import {
     createConfiguredAgentClient,
+    getAccessToken,
+    GlobalState,
+    useSelector,
     useTranslation,
 } from "@kn/common";
 import type {
@@ -134,10 +137,12 @@ const Stat: React.FC<{ label: string; value: React.ReactNode }> = ({ label, valu
 export const AgentAutomation: React.FC = () => {
     const { t } = useTranslation();
     const { isMobile } = useResponsive();
+    const { userInfo } = useSelector((state: GlobalState) => state);
+    const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
     // 必须走配置工厂：只有 HostedAgentClient 才能在 tick 后认领并执行 run。
     const client = useMemo(() => createConfiguredAgentClient(), []);
 
-    const [tab, setTab] = useState<TabKey>("goals");
+    const [tab, setTab] = useState<TabKey>(signedIn ? "goals" : "team");
 
     const [goals, setGoals] = useState<AgentGoalView[]>([]);
     const [goalsLoading, setGoalsLoading] = useState(true);
@@ -243,8 +248,25 @@ export const AgentAutomation: React.FC = () => {
     }, [client, t]);
 
     useEffect(() => {
+        if (!signedIn) {
+            setGoalsLoading(false);
+            return;
+        }
         void loadGoals();
-    }, [loadGoals]);
+    }, [loadGoals, signedIn]);
+
+    useEffect(() => {
+        if (signedIn) return;
+        goalsSeq.current += 1;
+        detailSeq.current += 1;
+        setGoals([]);
+        setGoalsError("");
+        setGoalsLoading(false);
+        setDetail(null);
+        setDetailError("");
+        setExpandedId(null);
+        setTab("team");
+    }, [signedIn]);
 
     const applyGoal = useCallback((updated: AgentGoalView) => {
         setGoals((prev) =>
@@ -1024,28 +1046,35 @@ export const AgentAutomation: React.FC = () => {
         </SettingsSection>
     );
 
+    const activeTab: TabKey = signedIn ? tab : "team";
+
     return (
         <SettingsPanel>
             <Tabs
-                value={tab}
-                onValueChange={(value) => setTab(value === "team" ? "team" : "goals")}
+                value={activeTab}
+                onValueChange={(value) => setTab(value === "goals" && signedIn ? "goals" : "team")}
             >
                 <TabsList
                     className={cn(
-                        "grid h-9 w-full max-w-xs grid-cols-2",
+                        "grid h-9 w-full max-w-xs",
+                        signedIn ? "grid-cols-2" : "grid-cols-1",
                         isMobile && "max-w-none",
                     )}
                 >
-                    <TabsTrigger value="goals">
-                        {t("settings.automation.tabGoals", "目标")}
-                    </TabsTrigger>
+                    {signedIn && (
+                        <TabsTrigger value="goals">
+                            {t("settings.automation.tabGoals", "目标")}
+                        </TabsTrigger>
+                    )}
                     <TabsTrigger value="team">
                         {t("settings.automation.tabTeam", "团队")}
                     </TabsTrigger>
                 </TabsList>
-                <TabsContent value="goals" className="mt-4">
-                    {renderGoals()}
-                </TabsContent>
+                {signedIn && (
+                    <TabsContent value="goals" className="mt-4">
+                        {renderGoals()}
+                    </TabsContent>
+                )}
                 <TabsContent value="team" className="mt-4">
                     {renderTeam()}
                 </TabsContent>

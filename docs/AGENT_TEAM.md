@@ -1,5 +1,10 @@
 # 常驻 Agent 团队（Resident Agent Team）
 
+> **本地优先桌面端（2026-12）**：桌面端使用客户端 `LocalAgentTeams`（`app.team`）和本地会话；
+> 团队存在时 root chat 自动绑定 coordinator/member，`team_spawn/publish/inbox` 和 `tickTeam`
+> 都在本地执行。本文描述的服务端表/调度器保留给可选云或旧客户端；本地团队不支持连接器与
+> ingest token。
+>
 > 实现：`knowledge-service/knowledge-agent-skills` 的 `com.knowledge.agent.core.team`
 > 迁移：`script/migration/V51__agent_team.sql`、`V56__agent_team_sessions.sql`
 > UI：沿用现有聊天（`/ai` + dock）；主 Agent 会话是根，团队成员各有自己的子会话，可分级导航

@@ -167,9 +167,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     { id: "MyProfile", label: t("settings.nav.profile"), icon: <Sparkles />, contentKey: "MyProfile" },
                     { id: "MyMemory", label: t("settings.nav.memory"), icon: <Brain />, contentKey: "MyMemory" },
                     { id: "MyAgents", label: t("settings.nav.agents"), icon: <Bot />, contentKey: "MyAgents" },
-                    ...(signedIn
-                        ? [{ id: "AgentAutomation", label: t("settings.nav.automation", "Agent 自动化"), icon: <Workflow />, contentKey: "AgentAutomation" }]
-                        : []),
+                    { id: "AgentAutomation", label: t("settings.nav.automation", "Agent 自动化"), icon: <Workflow />, contentKey: "AgentAutomation" },
                 ],
             },
             {
@@ -217,7 +215,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                     : plugin.description,
             };
         }
-        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member" || currentKey === "AgentAutomation")) {
+        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member")) {
             return {
                 title: t("settings.account.signedOutTitle"),
                 description: t("settings.account.signedOutDesc"),
@@ -270,7 +268,7 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 </Suspense>
             );
         }
-        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member" || currentKey === "AgentAutomation")) {
+        if (!signedIn && (currentKey === "Subscription" || currentKey === "Member")) {
             return <MyAccount />;
         }
         switch (currentKey) {

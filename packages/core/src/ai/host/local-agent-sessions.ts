@@ -586,6 +586,35 @@ export class LocalAgentSessions {
         });
     }
 
+    /** Mark a member-owned team session (tree parent + member identity). */
+    async markTeamMemberSession(
+        sessionId: string,
+        metadata: {
+            parentSessionId?: string;
+            memberName: string;
+            memberRole: string;
+            teamId: string;
+            teamMemberId: string;
+        },
+    ): Promise<void> {
+        await this.serialize(`session/${sessionId}`, async () => {
+            const existing = await this.readSession(sessionId);
+            const now = this.now();
+            const next: StoredSession = existing
+                ? { ...existing }
+                : { sessionId, createdAt: now, updatedAt: now };
+            next.sessionKind = "team_member";
+            if (metadata.parentSessionId?.trim()) next.parentSessionId = metadata.parentSessionId.trim();
+            next.agentName = metadata.memberName;
+            next.agentRole = metadata.memberRole;
+            next.teamId = metadata.teamId;
+            next.teamMemberId = metadata.teamMemberId;
+            if (!next.title) next.title = metadata.memberName;
+            next.updatedAt = now;
+            await this.writeSession(next);
+        });
+    }
+
     /** Mark a delegated child session (parent + kind + agent label). */
     async markChildSession(
         sessionId: string,

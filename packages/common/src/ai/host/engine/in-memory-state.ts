@@ -131,6 +131,7 @@ export class InMemoryAgentState implements AgentHostStateApi {
             contextNote: request.contextNote,
             temperature: request.temperature,
             maxTokens: request.maxTokens,
+            ...(request.teamRun ? { teamRun: true } : {}),
             createdAt: this.clock(),
         }
         this.seed({ envelope })

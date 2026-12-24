@@ -14,6 +14,7 @@ import {
     AgentRunManager,
     AgentStateError,
     defaultAgentPromptBuilder,
+    getAccessToken,
     notifyAgentSessionsChanged,
     type AgentActiveRun,
     type AgentChatSession,
@@ -25,6 +26,13 @@ import {
     type AgentProfileTrait,
     type AgentPromptBuilder,
     type AgentSessionGroup,
+    type AgentTeamBootstrap,
+    type AgentTeamConnectorInput,
+    type AgentTeamConnectorView,
+    type AgentTeamIngestInput,
+    type AgentTeamIngestResult,
+    type AgentTeamTimeline,
+    type AgentTeamView,
     type AgentActiveRunView,
     type AgentToolApprovalInput,
     type AgentToolCallCompleteInput,
@@ -43,12 +51,18 @@ import {
     type CreateRunInput,
     type ResumePayload,
     type RunView,
+    type StorageService,
 } from '@kn/common'
 import { callAgentTeamTool, createAgentWebPort } from './api-transport'
 import type { LocalAgentSessions } from './local-agent-sessions'
 import type { LocalAgentMemory } from './local-agent-memory'
 import type { LocalAgentToolCalls } from './local-agent-tool-calls'
 import { LocalProfileExtractor } from './local-profile-extractor'
+import {
+    LocalAgentTeams,
+    type LocalTeamSpawnInput,
+    type LocalTeamSpawnResult,
+} from './local-agent-team'
 
 export interface HostedAgentClientOptions {
     state: AgentHostStateApi
@@ -66,6 +80,8 @@ export interface HostedAgentClientOptions {
     toolCalls?: LocalAgentToolCalls
     /** Enable post-run local profile extraction (needs sessions + memory). */
     profileExtraction?: boolean
+    /** Durable storage for the local resident team (needs sessions). */
+    storage?: StorageService
 }
 
 export class HostedAgentClient extends AgentClient {
@@ -75,6 +91,7 @@ export class HostedAgentClient extends AgentClient {
     private readonly memory?: LocalAgentMemory
     private readonly toolCalls?: LocalAgentToolCalls
     private readonly profileExtractor?: LocalProfileExtractor
+    private readonly teamService?: LocalAgentTeams
 
     constructor(options: HostedAgentClientOptions) {
         super()
@@ -85,6 +102,15 @@ export class HostedAgentClient extends AgentClient {
         this.profileExtractor =
             options.profileExtraction && options.memory
                 ? new LocalProfileExtractor(options.memory, options.llm)
+                : undefined
+        this.teamService =
+            options.storage && options.sessions
+                ? new LocalAgentTeams(
+                      options.storage,
+                      options.sessions,
+                      async (input) => this.spawnTeamRun(input),
+                      { onSessionsChanged: () => notifyAgentSessionsChanged() },
+                  )
                 : undefined
         const hostId = options.hostId ?? resolveHostId()
         const deviceId = options.deviceId ?? resolveDeviceId()
@@ -103,6 +129,14 @@ export class HostedAgentClient extends AgentClient {
             onEvent: (runId, event) => {
                 // The terminal event is published only after finalize, so the
                 // session projection is already durable when this fires.
+                if (event.type === 'run.completed' || event.type === 'run.failed' || event.type === 'run.cancelled') {
+                    const view = this.manager?.getView(runId)
+                    if (view && this.teamService) {
+                        void this.teamService.onRunTerminal(runId, view).catch((error) => {
+                            console.warn('[agent] team settlement failed', error)
+                        })
+                    }
+                }
                 if (event.type !== 'run.completed') return
                 void this.maybeExtractProfile(runId).catch((error) => {
                     console.warn('[agent] profile extraction failed', error)
@@ -110,6 +144,9 @@ export class HostedAgentClient extends AgentClient {
             },
             web: createAgentWebPort(),
             teamCall: async (runId, tool, args) => {
+                if (this.teamService) {
+                    return this.teamService.teamCall(runId, tool, args)
+                }
                 const result = await callAgentTeamTool(runId, tool, args)
                 // team_spawn creates a team-member session + run; team members
                 // are NOT sub-agent delegations, so drive that run here instead
@@ -146,11 +183,92 @@ export class HostedAgentClient extends AgentClient {
         const view = this.manager.getView(runId)
         if (!view || view.parentRunId) return
         const session = await this.sessions.getChatSessionMeta(view.conversationId)
-        if (!session || session.sessionKind === 'subagent') return
+        if (!session || session.sessionKind === 'subagent' || session.sessionKind === 'team_member') return
         const messages = await this.sessions.getProfileMessages(view.conversationId)
         await this.profileExtractor.maybeExtract(view.conversationId, messages, {
             ...(view.model ? { model: view.model } : {}),
         })
+    }
+
+    // ------------------------------------------------------------------
+    // resident team (local-first when storage is available)
+    // ------------------------------------------------------------------
+
+    private async spawnTeamRun(input: LocalTeamSpawnInput): Promise<LocalTeamSpawnResult> {
+        const view = await this.manager.createRun({
+            conversationId: input.conversationId,
+            messages: input.messages,
+            ...(input.contextNote ? { contextNote: input.contextNote } : {}),
+            clientRequestId: input.clientRequestId,
+            teamRun: true,
+            ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
+            ...(input.agentName ? { agentName: input.agentName } : {}),
+            tools: input.tools ?? [],
+            skills: input.skills ?? [],
+        })
+        return {
+            view,
+            start: () => {
+                void this.manager.attach(view.runId).catch((error) => {
+                    console.warn('[agent] team run attach failed', error)
+                })
+            },
+        }
+    }
+
+    async ensureTeam(name?: string): Promise<AgentTeamBootstrap> {
+        return this.teamService ? this.teamService.ensureTeam(name) : super.ensureTeam(name)
+    }
+
+    async getTeam(teamId: string): Promise<AgentTeamView> {
+        return this.teamService ? this.teamService.getTeam(teamId) : super.getTeam(teamId)
+    }
+
+    async getTeamTimeline(teamId: string, sinceId = 0, limit = 100): Promise<AgentTeamTimeline> {
+        return this.teamService
+            ? this.teamService.getTeamTimeline(teamId, sinceId, limit)
+            : super.getTeamTimeline(teamId, sinceId, limit)
+    }
+
+    async pauseTeam(teamId: string): Promise<AgentTeamView> {
+        return this.teamService ? this.teamService.pauseTeam(teamId) : super.pauseTeam(teamId)
+    }
+
+    async resumeTeam(teamId: string): Promise<AgentTeamView> {
+        return this.teamService ? this.teamService.resumeTeam(teamId) : super.resumeTeam(teamId)
+    }
+
+    async rotateTeamToken(teamId: string): Promise<string> {
+        if (!this.teamService) return super.rotateTeamToken(teamId)
+        await this.teamService.getTeam(teamId)
+        throw new Error('LOCAL_TEAM_TOKEN_UNSUPPORTED: 本地团队不需要接入令牌')
+    }
+
+    async getTeamConnectors(teamId: string): Promise<AgentTeamConnectorView[]> {
+        if (!this.teamService) return super.getTeamConnectors(teamId)
+        await this.teamService.getTeam(teamId)
+        return []
+    }
+
+    async registerTeamConnector(teamId: string, input: AgentTeamConnectorInput): Promise<AgentTeamConnectorView> {
+        if (!this.teamService) return super.registerTeamConnector(teamId, input)
+        await this.teamService.getTeam(teamId)
+        throw new Error('LOCAL_TEAM_CONNECTORS_UNSUPPORTED: 本地团队暂不支持连接器')
+    }
+
+    async setTeamConnectorEnabled(
+        teamId: string,
+        connectorKey: string,
+        enabled: boolean,
+    ): Promise<AgentTeamConnectorView> {
+        if (!this.teamService) return super.setTeamConnectorEnabled(teamId, connectorKey, enabled)
+        await this.teamService.getTeam(teamId)
+        throw new Error('LOCAL_TEAM_CONNECTORS_UNSUPPORTED: 本地团队暂不支持连接器')
+    }
+
+    async ingestTeamEvent(teamId: string, input: AgentTeamIngestInput): Promise<AgentTeamIngestResult> {
+        if (!this.teamService) return super.ingestTeamEvent(teamId, input)
+        return this.teamService.ingestTeamEvent(teamId, input)
     }
 
     // ------------------------------------------------------------------
@@ -356,8 +474,28 @@ export class HostedAgentClient extends AgentClient {
     // run lifecycle
     // ------------------------------------------------------------------
 
-    createRun(input: CreateRunInput): Promise<RunView> {
-        return this.manager.createRun(input)
+    async createRun(input: CreateRunInput): Promise<RunView> {
+        if (!this.teamService) return this.manager.createRun(input)
+        const prepared = await this.teamService.prepareRootRun({
+            conversationId: input.conversationId,
+            noTools: input.noTools,
+            skipTeamBinding: input.skipTeamBinding,
+        })
+        if (!prepared) return this.manager.createRun(input)
+        const contextNote = [input.contextNote?.trim(), prepared.contextNote.trim()]
+            .filter(Boolean)
+            .join('\n\n')
+        const view = await this.manager.createRun({
+            ...input,
+            teamRun: true,
+            ...(contextNote ? { contextNote } : {}),
+        })
+        try {
+            await this.teamService.bindRootRun(view.runId, input.conversationId)
+        } catch (error) {
+            console.warn('[agent] team binding failed', error)
+        }
+        return view
     }
 
     async getRun(runId: string): Promise<RunView> {
@@ -402,6 +540,9 @@ export class HostedAgentClient extends AgentClient {
 
     /** One goal round; every run it creates is claimed and driven immediately. */
     async tickGoals(): Promise<{ dispatched: number; settled: number; startedRuns: string[] }> {
+        // Durable goals are still a server feature; a signed-out local
+        // workspace must not call the cloud on every background tick.
+        if (!getAccessToken()) return { dispatched: 0, settled: 0, startedRuns: [] }
         const result = await super.tickGoals()
         const started = result?.startedRuns ?? []
         for (const runId of started) {
@@ -416,6 +557,13 @@ export class HostedAgentClient extends AgentClient {
 
     /** One team round; any run it creates is claimed and driven immediately. */
     async tickTeam(): Promise<{ settled: number; woken: number; startedRuns: string[] }> {
+        if (this.teamService) {
+            const result = await this.teamService.tick()
+            if (result.woken > 0 || result.startedRuns.length > 0) {
+                notifyAgentSessionsChanged()
+            }
+            return result
+        }
         const result = await super.tickTeam()
         const started = result?.startedRuns ?? []
         for (const runId of started) {

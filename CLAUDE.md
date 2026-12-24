@@ -173,12 +173,18 @@ pnpm clean:packages         # Clean all dist directories
   LLM；只有开启 consent、至少 2 条可见消息且新增消息达到阈值才运行。抽取结果经过维度白名单 /
   敏感词硬闸、证据校验与置信度合并；用户锁定 trait 不被覆盖，用户删除的 trait 留墓碑，
   重置/退出画像会清理抽取水位与墓碑。
+- **AI 常驻团队**：`LocalAgentTeams`（`ai/host/local-agent-team.ts`，`app.team`）把 team /
+  member / event / run 存 SQLite；团队存在时 `HostedAgentClient` 把 root chat 绑定为
+  coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tickTeam` 每 20s 本地唤醒。
+  成员会话写 `LocalAgentSessions`（`session_kind=team_member`，父会话是创建它的 chat）。
+  团队是 opt-in：未创建团队时所有 chat 仍是普通 root run；连接器/ingest token 暂不支持。
 - **可选云模块**：成员/邀请/分享协作已从 `SpacePageService` 拆出为 `SpaceCloudService`，
   宿主注册为 `spaceCloudService`（复用 remote transport），UI 用 `useCloudSpaceService()`。
-  未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member / AgentAutomation，
+  未登录时用户菜单显示「本地工作区 / 登录」，设置隐藏 Subscription / Member，
   页面分享、空间成员 tab、团队空间成员面板、首页「与我共享」与消息中心入口隐藏；登录后恢复。
+  AgentAutomation 本地可用（本地团队）；其中的 Goals tab 仅登录后显示。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
-- **尚未本地化**：Goal / Team、会话摘要，是后续阶段。
+- **尚未本地化**：Goal（云端）与会话摘要，是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；
 **树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**；
@@ -363,6 +369,9 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 > **现状**：`GoalDispatcher` 与 `host=server` 的执行路径已删除。目标由**客户端 tick**
 > 驱动：客户端每 20s 调 `POST /goals/tick`（条件抢占 → 建 client run → 客户端认领执行），
 > 跑完后再调同端点结算判据。服务端只做状态迁移，不跑 loop；没有客户端在线时目标保持待派发。
+>
+> **本地优先桌面端**：持久目标仍为云端/需登录功能；本地设置只在登录后显示 Goals tab，
+> 未登录时后台 goal tick 跳过。本地工作区目前不调度目标。
 
 详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
 自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
@@ -373,7 +382,14 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 `agent_team_event` / `agent_team_run` / `agent_team_connector`（V51）+
 `com.knowledge.agent.core.team`。
 
-> **现状**：`TeamDispatcher` 已删除，团队由**客户端 tick** 驱动（每 20s `POST /teams/tick`），
+> **本地优先桌面端（2026-12）**：常驻团队已落到客户端。`LocalAgentTeams`（`app.team`）保存
+> team / member / event / run；团队存在时 root chat 由 `HostedAgentClient` 绑定为
+> coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tickTeam` 本地唤醒，
+> 成员会话写 `LocalAgentSessions`（`session_kind=team_member`，父会话为创建它的 chat）。
+> 团队是 opt-in：未创建团队时所有 chat 仍是普通 root run。连接器与 ingest token 暂不支持。
+> 服务端 TeamService / TeamScheduler 与 V51/V56 表仍保留给可选云或旧客户端。
+>
+> **服务端现状**：`TeamDispatcher` 已删除，团队由**客户端 tick** 驱动（每 20s `POST /teams/tick`），
 > `team_spawn/publish/inbox` 由 RunEngine 经 `POST /teams/tools` 执行（按 runId 反查团队/成员）。
 > 表、事件总线、连接器与 run 绑定保留。
 > **成员会话（V56）**：每个团队成员有独立会话（`agent_team_member.session_id`，父会话
@@ -404,7 +420,8 @@ agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skill
 > 服务端 `AgentLoop` / 循环调度 / `GoalDispatcher` / `TeamDispatcher` / SSE run 流 / 服务端委派已删除；
 > 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
 > 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
-> 目标与团队都由客户端 tick 驱动（`/goals/tick`、`/teams/tick`），`team_*` 工具已恢复。
+> 桌面端团队 tick 已本地化（`LocalAgentTeams`）；目标 tick 仍走 `/goals/tick`（需要登录）。
+> 服务端 `team_*` 工具与 `/teams/tick` 仍保留给旧客户端/可选云。
 > 新增 agent 代码必须按「循环在客户端」设计，不要绕开 host 契约直接写 `agent_run_event`。
 
 ## Responsive / 响应式规范

@@ -178,6 +178,12 @@ export interface CreateRunInput {
      * chats leave this unset.
      */
     skipTeamBinding?: boolean
+    /**
+     * Internal: this root run is a resident-team coordinator/member turn. The
+     * engine adds the team tools and the manager routes `team_*` calls to the
+     * host's team port. Set by the local team service; normal callers omit it.
+     */
+    teamRun?: boolean
     spaceId?: string
     pageId?: string
 }
