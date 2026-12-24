@@ -25,7 +25,9 @@
 > `AgentToolCallController` / `AgentFormController` / `BgTaskController` /
 > `EditorAgentController` / `AgentRunDiscoveryController` 已删除。服务端仍保留内部 run
 > store（供已保存技能编译/历史数据）、无状态 `WebToolsController`（web_search/web_fetch）
-> 与可选云模块；本文中的 HTTP state API、`host=server` 状态端点、租约/checkpoint 服务端
+> 与可选云模块；对应 host/supervisor/session/task/bgtask/state/memory/run-event 服务、
+> 实体/mapper 与测试已清理（仅保留 `RunStore`/`CheckpointStore`/`AgentRun` 供已保存技能编译
+> 与用量统计）。本文中的 HTTP state API、`host=server` 状态端点、租约/checkpoint 服务端
 > 端点描述均为历史设计。
 
 ---

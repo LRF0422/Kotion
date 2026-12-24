@@ -173,6 +173,11 @@
       `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
       `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端内部 run store /
       已保存技能编译、无状态 web 能力与可选云模块保留。
+- [x] 清理已无消费方的服务端状态实现：`core/host`、`core/supervisor`、`core/session`、
+      `core/task`、`core/bgtask`、`core/state` 状态存储、`core/memory`、`core/event` 及其
+      实体/mapper/测试已删除（仅保留 WebTools 身份校验用的 `AgentStateException`）；仅保留
+      `RunStore`/`CheckpointStore`/`AgentRun` 供已保存技能编译与用量统计。
+      无状态 `WebToolsController`、模型/已保存技能/远程技能/用量等服务端可选能力仍在。
 - [ ] 文件中心/插件市场/已保存技能等可选云控制器保留（登录后使用）；不再有 AI 核心状态 HTTP API。
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在

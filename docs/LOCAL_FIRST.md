@@ -23,7 +23,8 @@
 > **Agent SDK 的 run 句柄/工具结果恢复缓存**由 `SqliteAgentRunStore` write-behind 到
 > `app.agent-run`；旧的 `agentcore:run:*` / `agentcore:tool-results:*` 首次启动迁移后删除。
 > `HostedAgentClient` 始终使用本地 `LocalAgentState`（无存储时内存），服务端 agent 状态
-> HTTP 控制器已删除；服务端只保留无状态 web 能力、可选云与内部已保存技能/历史 run store。
+> HTTP 控制器已删除；服务端只保留无状态 web 能力、可选云与内部已保存技能/历史 run store
+> （`RunStore`/`CheckpointStore`/`AgentRun`）。host/session/task/memory 等状态服务已清理。
 
 ## 一句话
 

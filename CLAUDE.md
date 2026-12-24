@@ -212,7 +212,9 @@ pnpm clean:packages         # Clean all dist directories
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`
   实体/mapper 与 `Goal*Test` 也已删除；agent 状态 HTTP 控制器（AgentHost/ChatSession/
-  SessionGroup/SessionTask/ToolCall/Form/BgTask/EditorAgent/RunDiscovery）已删除；桌面端
+  SessionGroup/SessionTask/ToolCall/Form/BgTask/EditorAgent/RunDiscovery）已删除；对应的
+  host/supervisor/session/task/bgtask/state/memory/run-event 服务、实体/mapper 与测试也已
+  清理（保留 `RunStore`/`CheckpointStore`/`AgentRun` 供已保存技能编译与用量统计）。桌面端
   本地画像、本地目标与本地 run/tool 状态的唯一实现。
 - **仍留在 localStorage 的桌面协调键**：Agent SDK 的跨标签锁心跳（`agentcore:lock:*`，Web Locks
   的兼容回退）、`HostedAgentClient` 的 host/device id、AI Assistant 的编辑器会话 id 等；
