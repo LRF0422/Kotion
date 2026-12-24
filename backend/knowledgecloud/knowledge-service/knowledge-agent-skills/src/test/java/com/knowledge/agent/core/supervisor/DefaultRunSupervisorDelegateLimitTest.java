@@ -9,7 +9,6 @@ import com.knowledge.agent.core.event.RunEventLog;
 import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import com.knowledge.agent.core.memory.MemoryInjector;
-import com.knowledge.agent.core.profile.ProfileInjector;
 import com.knowledge.agent.core.run.AgentRun;
 import com.knowledge.agent.core.run.RunCancelFlag;
 import com.knowledge.agent.core.run.RunStore;
@@ -46,7 +45,6 @@ class DefaultRunSupervisorDelegateLimitTest {
                 mock(ContextManager.class),
                 mock(MemoryInjector.class),
                 mock(SavedSkillInjector.class),
-                mock(ProfileInjector.class),
                 mock(SessionTranscriptProjector.class),
                 mock(RunCancelFlag.class),
                 new ObjectMapper(),

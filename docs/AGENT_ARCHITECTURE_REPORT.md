@@ -372,7 +372,7 @@ execute(callId, toolName, args, owner?)
 
 ### 2.7.1 一次模型调用的上下文从哪来
 
-1. **创建 run 时（服务端）**：`SessionTranscriptProjector.prepareHistory` 从 `agent_chat_session.model_messages_json` 取权威历史，叠加 memory/profile/saved-skill 注入，连同前端采集的 `tools/skills/deferredTools`、`contextNote`、`instruction` 一起冻结进 `agent_run_envelope`。
+1. **创建 run 时（服务端）**：`SessionTranscriptProjector.prepareHistory` 从 `agent_chat_session.model_messages_json` 取权威历史，叠加 memory/saved-skill 注入（profile 与 thread summary 改由桌面端本地注入），连同前端采集的 `tools/skills/deferredTools`、`contextNote`、`instruction` 一起冻结进 `agent_run_envelope`。
 2. **认领时（客户端）**：`attachClaim` 用 envelope 恢复 `toolCatalog`；若 `noTools=false`，追加 `withNativeTools`（团队 run 再 `withTeamTools`）。所以目标/团队 run 的 envelope 工具目录是空的，但认领后仍有内置工具（web/memory/scratchpad/todos/team 等），只是没有文档/插件等 surface 工具。
 3. **每步（客户端）**：`state.messages`（envelope 历史 + 本 run 新消息，来自 checkpoint）→ `buildAgentPrompt` 在 index 0 放 system，再拼本轮上下文 → `/llm/stream`。system 不写入 `state.messages`，checkpoint 因此更小。
 4. **工具结果**：以 durable input 回灌，作为 `tool` 消息进入下一轮；工具 schema 在 run 生命周期内不变（envelope 冻结），保证 prefix cache 与行为可复现。
@@ -490,7 +490,7 @@ runMapper.markTerminalIfActive(...)       // 终态：status NOT IN (terminal) �
 
 1. `conversationId` 必填；`clientRequestId` 幂等（`V53` 唯一键），重试不会重复扣配额。
 2. `RunQuota.checkCreateAllowed`（租户速率 + 并发 + entitlement）。
-3. 根 run 注入 memory/profile/saved-skill 行、thread summary/title；`transcriptProjector.prepareHistory(...)` 投影历史。
+3. 根 run 注入 memory/saved-skill 行与 title；profile、thread summary 已由客户端本地注入，`transcriptProjector.prepareHistory(...)` 投影历史。
 4. `runStore.persist`；`runMapper.updateHost(runId, "client")`（:157，**只写一次**，claim/cancel 都靠它分支）；`saveHot`。
 5. `envelope`（:215-242）写 `agent_run_envelope`：`runId, conversationId, parentRunId, host, model, mode, spaceId, pageId, messages, toolCatalog, deferredTools, contextNote, instruction, temperature, maxTokens, maxSteps, safetyMaxSteps, historyInsertIndex, noTools, teamRun, createdAt`；`messages` 是受限客户端窗口（根 run），`historyInsertIndex` 指向完整规范日志（同时持久化到 `agent_run.history_insert_index`，V60）；`safetyMaxSteps` 是客户端绝对步数兜底。失败抛 `IllegalStateException("无法冻结客户端运行输入：…")`。
 
@@ -588,7 +588,7 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 - `ChatSessionController`（356 行）：`GET /sessions`、`GET /{id}`、`PUT /{id}`（**只改 UI 元数据**；客户端传 transcript 会被忽略："the engine is the only writer of messages_json"）、`POST /{id}/import`（一次性迁移，拒绝缩小现有投影，≤2000 条/16MB）、`DELETE /{id}/transcript`（连 thread memory + session tasks 一起清）、`DELETE /{id}`。
 - `SessionTaskController` `GET /session-tasks` 读 `POST /runs/{id}/todos` 写的快照；`replaceSnapshot` 整表替换（`@Transactional`），不存在的行删除。
 - 记忆：`agent_thread`（滚动摘要）、`agent_long_memory`（scope `u:…[:s:…[:p:…]]`）；写入工具已随循环迁到客户端（P3）。
-- 画像：`UserProfileController`（GET/PUT profile、traits、evidence、consent），`ProfileInjector` 注入 run；服务端 `ProfileExtractionService` / `ProfileExtractor` 已删除（桌面端改为本地抽取）。
+- 画像：服务端 `UserProfileController`、`ProfileInjector`、`ProfileStore`、`ProfileExtractionService` / `ProfileExtractor` 及画像实体/mapper 已删除；桌面端由 `LocalAgentMemory` + `LocalProfileExtractor` 独立实现。
 - 保存技能：`SavedSkillController`（list/get/enabled/delete/from-run/{runId}）、`SavedSkillService`（从完成的根 run 编译，检索分 ≥ `saved-skills.merge-score` 时合并，version+1），`savedSkillInjector.inject(cmd)` 在创建 run 时注入。
 
 ### 3.10 数据模型
@@ -672,7 +672,7 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 | **P2** | checkpoint/事件体积硬上限 | ✅ | 客户端 `saveCheckpoint` 超限时压缩 `contentParts/scratchpad/长 content/tool arguments` 后重试；`journal.nextBatch` 对单条超 2.5MB 的事件压缩 `result` 或替换为 `{truncated:true}`，避免整批 400 卡死 run |
 | **P2** | `agent_run.host` 默认 `server` | ✅ | `AgentHostController` 缺省改 `HOST_CLIENT`；V55 `ALTER TABLE agent_run ALTER COLUMN host SET DEFAULT 'client'` |
 | **P2** | 网关路由不在仓库 | ⚠ | 代码侧无法修：`spring.cloud.gateway.discovery.locator` 按 Nacos 服务名路由，公开前缀映射在 Nacos 配置；部署时必须核对 `/api/knowledge-agent/**` → `knowledge-agent-skills`，并确保 `/api/agent/v1/llm/stream` 的 SSE 超时/缓冲关闭 |
-| **P3** | 孤儿 Bean / 死代码 | ✅ | 删除 `agentLoopExecutor`/`agentChildLoopExecutor`/`agentToolExecutor` 与 `daemonThreadFactory`；后续已删除 `ThreadSummarizer`、`ProfileExtractionService`、`ProfileExtractor` |
+| **P3** | 孤儿 Bean / 死代码 | ✅ | 删除 `agentLoopExecutor`/`agentChildLoopExecutor`/`agentToolExecutor` 与 `daemonThreadFactory`；后续已删除 `ThreadSummarizer`、`ProfileExtractionService`、`ProfileExtractor` 以及服务端画像 API/注入/存储与实体/mapper |
 | **P3** | `pendingCallIdCandidates` 是启发式 | ⚠ | 仍按 `kind!=='backend'` 过滤；有 `isToolAllowed` 兜底。彻底修复需要服务端 tool call 账本带 `executor` 字段（契约变更，未做） |
 
 ### 仍开放（不阻塞当前版本）
@@ -680,7 +680,7 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 1. **Grounding Phase 2**：写操作成功后的读回校验（`rev`/block 存在性）、`verifiedBy` 填充、子 agent 只回传 `observations`、`check:grounding` 扩展。
 2. **目标域工具**：tick 不携带客户端 catalog，目标 run 只能跑 native tools；要改文档/表格需在 tick 时传目标会话的工具目录并做权限过滤。
 3. **网关配置**：见上表，属部署配置，代码仓库无法验证。
-4. **服务端画像抽取**：已删除；桌面端画像抽取改由 `LocalProfileExtractor` 完成，服务端手动画像 API 保留为 legacy。
+4. **服务端画像能力**：API、注入、抽取与存储代码均已删除；桌面端画像由 `LocalProfileExtractor` 独立完成。
 5. **`pendingCallIdCandidates` 启发式**：需要 `agent_tool_call.executor` 契约。
 6. **事件体积**：超过 2.5MB 的单条工具结果会被持久化副本截断（模型上下文仍是完整结果）；如需完整审计，应把大结果放对象存储、事件只存引用。
 

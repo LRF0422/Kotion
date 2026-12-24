@@ -175,7 +175,7 @@ pnpm clean:packages         # Clean all dist directories
   root chat run completed 后由 `HostedAgentClient` 触发 `LocalProfileExtractor`，使用同一个本地
   LLM；只有开启 consent、至少 2 条可见消息且新增消息达到阈值才运行。抽取结果经过维度白名单 /
   敏感词硬闸、证据校验与置信度合并；用户锁定 trait 不被覆盖，用户删除的 trait 留墓碑，
-  重置/退出画像会清理抽取水位与墓碑。
+  重置/退出画像会清理抽取水位与墓碑。服务端画像表与 API 已移除。
 - **AI 常驻团队**：`LocalAgentTeams`（`ai/host/local-agent-team.ts`，`app.team`）把 team /
   member / event / run 存 SQLite；团队存在时 `HostedAgentClient` 把 root chat 绑定为
   coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tickTeam` 每 20s 本地唤醒。
@@ -187,8 +187,9 @@ pnpm clean:packages         # Clean all dist directories
   页面分享、空间成员 tab、团队空间成员面板、首页「与我共享」与消息中心入口隐藏；登录后恢复。
   AgentAutomation 本地可用（本地团队）；其中的 Goals tab 仅登录后显示。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
-- **后端清理**：服务端无调用方的 `ThreadSummarizer`、`ProfileExtractionService`、
-  `ProfileExtractor` 已删除；服务器手动画像 API 与 `ProfileInjector` 保留为 legacy。
+- **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
+  `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
+  已删除；桌面端本地画像为唯一实现。
 - **尚未本地化**：Goal（云端），是后续阶段。
 
 要点：**dirty 行不被干净的 upsert 覆盖**；**临时 id 换绑是原子的且按主键逐行更新**；

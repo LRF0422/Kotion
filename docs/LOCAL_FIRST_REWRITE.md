@@ -115,7 +115,8 @@
       清空/删除/导入会话会清理摘要。
 - [x] 清理服务端已无调用方的 AI 旁路代码：`ThreadSummarizer`、`ProfileExtractionService`、
       `ProfileExtractor` 删除；会话标题工具抽到 `SessionTitle`，服务端不再注入线程摘要。
-      服务端手动画像 API / `ProfileInjector` 保留为 legacy。
+      服务端画像 API（`UserProfileController`）、`ProfileInjector`、`ProfileStore` 及画像实体/mapper
+      也已删除；桌面端本地画像为唯一实现。
 - [ ] Goal 仍走 `/knowledge-agent`（需登录）。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致

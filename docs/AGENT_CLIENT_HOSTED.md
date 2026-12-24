@@ -14,7 +14,9 @@
 > D1 的后端无状态 LLM 代理描述保留为历史设计；HTTP 代理控制器/SSE bridge 已删除，
 > `LlmGateway` 仅供服务端内部上下文压缩、已保存技能编译与目标评估使用（桌面会话摘要与画像抽取已本地化）。
 > 团队已完全本地化（`LocalAgentTeams`）；服务端 `/teams/*`、`/teams/tools` 与 TeamService /
-> TeamScheduler / TeamController 已移除。目标仍由服务端状态机 + 客户端 `/goals/tick` 驱动。
+> TeamScheduler / TeamController 已移除。记忆/画像读写与画像抽取、会话摘要也已迁移到客户端
+> （`LocalAgentMemory` / `LocalProfileExtractor` / `LocalThreadSummarizer`）；文中“记忆/画像/
+> 摘要是服务端状态 API”的描述均为历史设计。目标仍由服务端状态机 + 客户端 `/goals/tick` 驱动。
 
 ---
 
@@ -697,7 +699,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `backend/.../script/migration/V52__agent_host.sql` | 租约/信封/输入/事件批次/终态/在线客户端 6 表 + 幂等 ALTER |
 | `backend/.../core/host/*` | 租约、事件追加 CAS、checkpoint、inputs、finalize 的服务端实现 |
 | `backend/.../core/web/AgentHostController.java` | 状态 API 端点（claim/heartbeat/release/events/checkpoint/finalize/inputs/todos/state） |
-| ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；桌面端改为直连厂商，`LlmGateway` 仅供服务端内部摘要/画像/目标评估 |
+| ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；桌面端改为直连厂商，`LlmGateway` 仅供服务端内部上下文压缩/已保存技能编译/目标评估 |
 
 验证：`pnpm --filter @kn/common check:agent-host`（76 passed）、
 `pnpm --filter @kn/common check:agent-runtime`（112 passed）、

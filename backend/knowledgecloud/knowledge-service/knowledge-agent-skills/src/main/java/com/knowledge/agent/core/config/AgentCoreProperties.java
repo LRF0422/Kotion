@@ -84,7 +84,6 @@ public class AgentCoreProperties {
     private Quota quota = new Quota();
     private Lease lease = new Lease();
     private Skill skill = new Skill();
-    private Profile profile = new Profile();
     private SessionTasks sessionTasks = new SessionTasks();
     private BgTask bgTask = new BgTask();
     private Goal goal = new Goal();
@@ -383,23 +382,6 @@ public class AgentCoreProperties {
             private int timeoutSeconds = 15;
             private int maxContentLength = 50000;
         }
-    }
-
-    /**
-     * Server-side low-sensitivity profile injection settings for legacy
-     * server-hosted runs. The local-first desktop derives and stores its
-     * profile locally; server profile extraction was removed.
-     */
-    @Data
-    public static class Profile {
-        /** Master switch. False = no server-side profile injection. */
-        private boolean enabled = false;
-        /** Minimum confidence for a trait to be injected into agent context. */
-        private int injectMinConfidence = 55;
-        /** Maximum traits injected into one run. */
-        private int injectTopK = 6;
-        /** Maximum characters of the injected profile block. */
-        private int injectMaxChars = 600;
     }
 
     /**

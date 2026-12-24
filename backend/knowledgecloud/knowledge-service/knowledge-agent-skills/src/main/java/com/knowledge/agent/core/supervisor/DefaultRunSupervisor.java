@@ -14,7 +14,6 @@ import com.knowledge.agent.core.host.HostRuns;
 import com.knowledge.agent.core.mapper.AgentRunEnvelopeMapper;
 import com.knowledge.agent.core.mapper.AgentRunMapper;
 import com.knowledge.agent.core.memory.MemoryInjector;
-import com.knowledge.agent.core.profile.ProfileInjector;
 import com.knowledge.agent.core.run.AgentRun;
 import com.knowledge.agent.core.run.PendingToolCall;
 import com.knowledge.agent.core.run.RunCancelFlag;
@@ -68,7 +67,6 @@ public class DefaultRunSupervisor {
     private final ContextManager contextManager;
     private final MemoryInjector memoryInjector;
     private final SavedSkillInjector savedSkillInjector;
-    private final ProfileInjector profileInjector;
     private final SessionTranscriptProjector transcriptProjector;
     private final RunCancelFlag cancelFlag;
     private final ObjectMapper objectMapper;
@@ -84,7 +82,6 @@ public class DefaultRunSupervisor {
                                 ContextManager contextManager,
                                 MemoryInjector memoryInjector,
                                 SavedSkillInjector savedSkillInjector,
-                                ProfileInjector profileInjector,
                                 SessionTranscriptProjector transcriptProjector,
                                 RunCancelFlag cancelFlag,
                                 ObjectMapper objectMapper,
@@ -99,7 +96,6 @@ public class DefaultRunSupervisor {
         this.contextManager = contextManager;
         this.memoryInjector = memoryInjector;
         this.savedSkillInjector = savedSkillInjector;
-        this.profileInjector = profileInjector;
         this.transcriptProjector = transcriptProjector;
         this.cancelFlag = cancelFlag;
         this.objectMapper = objectMapper;
@@ -165,7 +161,6 @@ public class DefaultRunSupervisor {
         if (root) {
             // Retrieval failures fail open: a memory outage must not block chat.
             cmd.setMemoryLines(memoryInjector.buildLines(cmd.getUserId(), cmd.getSpaceId(), cmd.getPageId()));
-            cmd.setProfileLines(profileInjector.buildLines(cmd.getTenantId(), cmd.getUserId()));
             savedSkillInjector.inject(cmd);
         }
 
@@ -198,8 +193,8 @@ public class DefaultRunSupervisor {
             ChatMessage stableTools = contextManager.buildDeferredToolsContextMessage(
                     contextManager.buildDeferredToolsContext(cmd.getSkillTools()));
             ChatMessage perTurnContext = contextManager.buildInjectedContextMessage(
-                    contextManager.buildPerTurnContext(cmd.getMemoryLines(), cmd.getProfileLines(),
-                            null, cmd.getContextNote()));
+                    contextManager.buildPerTurnContext(cmd.getMemoryLines(), null,
+                            cmd.getContextNote()));
             history = transcriptProjector.prepareHistory(
                     run, cmd.getMessages(), stableSkills, stableTools, perTurnContext);
             cmd.setContextInHistory(containsInjectedContext(history));

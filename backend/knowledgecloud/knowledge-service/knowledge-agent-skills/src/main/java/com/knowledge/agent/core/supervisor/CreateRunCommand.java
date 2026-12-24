@@ -51,12 +51,6 @@ public class CreateRunCommand {
     /** Long-term memory lines injected at run start (M2). */
     private List<String> memoryLines = new ArrayList<>();
 
-    /**
-     * Derived low-sensitivity user-profile lines injected at run start
-     * (optional; empty when the feature is off or the user has not opted in).
-     */
-    private List<String> profileLines = new ArrayList<>();
-
     /** Personal saved skills selected for this fresh run. */
     private List<SavedSkillProvenance> savedSkillProvenance = new ArrayList<>();
 

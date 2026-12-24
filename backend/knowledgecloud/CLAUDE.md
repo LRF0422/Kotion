@@ -107,9 +107,9 @@ make clean
 - **常驻 Agent 团队**：已完全本地化到桌面端 `LocalAgentTeams`（`app.team`）。服务端
   TeamService / TeamScheduler / TeamController / TeamStore 与 `/teams/*`、`/teams/tools` 已移除；
   V51/V56 迁移保留为历史。
-- **API**：`/api/agent/v1/**` 保留会话/run 状态/表单/账本/画像/记忆/目标状态等端点 +
-  web 工具端点；`/llm/stream` 与 `/teams/*` 已删除；SSE run 事件流（`RunStreamer`）已删除，
-  客户端用本地事件 channel。
+- **API**：`/api/agent/v1/**` 保留会话/run 状态/表单/账本/记忆/目标状态等端点 +
+  web 工具端点；`/llm/stream`、`/teams/*` 与画像端点已删除；SSE run 事件流（`RunStreamer`）
+  已删除，客户端用本地事件 channel。
 - **DB 迁移 V7**（`script/migration/V7__agentcore.sql`）：agent_run / agent_run_event /
   agent_run_checkpoint / agent_long_memory / agent_thread。旧表保留数据不删。
 - **会话日志 + 投影（V26–V28）**：`agent_chat_session.model_messages_json` 是引擎维护的

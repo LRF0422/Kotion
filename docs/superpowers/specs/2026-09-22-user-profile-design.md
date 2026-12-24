@@ -1,8 +1,8 @@
 # 用户画像（User Profile）设计规范
 
 > **2026-12 本地优先改造后**：桌面端画像抽取/存储已本地化（`LocalAgentMemory` + `LocalProfileExtractor`）；
-> 服务端 `ProfileExtractionService` / `ProfileExtractor` 已删除，手动画像 API 与 `ProfileInjector`
-> 保留为 legacy。本文为历史设计稿。
+> 服务端画像 API、`ProfileInjector`、`ProfileStore`、抽取器及所有画像实体/mapper 均已删除。
+> 本文为历史设计稿。
 >
 > 状态：设计稿（待评审）
 > 日期：2026-09-22

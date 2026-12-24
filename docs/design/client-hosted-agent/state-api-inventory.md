@@ -2,8 +2,8 @@
 
 > **历史文档（2026-12，本地优先改造）**：桌面端已改为本地状态 + 客户端直连模型厂商；
 > 文中 `/llm/stream` 代理端点已删除，部分状态 API 在桌面端也不再使用；团队状态 API /
-> TeamController / TeamService 已移除，当前团队由客户端 `LocalAgentTeams` 实现。
-> 本文保留为历史调查记录。
+> TeamController / TeamService 已移除，当前团队由客户端 `LocalAgentTeams` 实现；画像 API
+> （`UserProfileController`）也已移除，画像由客户端本地实现。本文保留为历史调查记录。
 
 > 只读研究笔记。结论全部来自源码阅读，附 `file:line`；标注「未确认」的地方表示代码里没有直接证据。
 > 目标问题：把 agent 循环 / 团队调度 / 目标调度搬到客户端后，后端只留「状态存储 + 无状态 LLM 代理」，

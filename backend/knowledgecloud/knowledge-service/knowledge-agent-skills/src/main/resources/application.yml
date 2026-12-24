@@ -124,19 +124,6 @@ agent:
     enabled: true
     top-k: 5
     hot-ttl-days: 7
-  # Derived low-sensitivity user profile (occupation / interests / preferences).
-  # This is the deployment master switch; it does NOT grant consent. Per-user
-  # consent (agent_user_profile_consent, Settings → My Profile) is a separate
-  # gate: even with this on, nothing is derived until the user opts in, and
-  # opting out purges everything. Keep it on — with it off the user-facing
-  # toggle silently does nothing and the list can never fill up.
-  # Sensitive attributes (gender, mental state, personality, ...) are never
-  # inferred — see core/profile/ProfileSensitivity.
-  profile:
-    enabled: true
-    inject-min-confidence: 55
-    inject-top-k: 6
-    inject-max-chars: 600
   saved-skills:
     enabled: true
     top-k: 3
