@@ -211,21 +211,6 @@ agent:
     max-pending-events-per-goal: 50
     max-event-payload-chars: 16000
     max-event-fanout-goals: 50
-  # Resident agent team (one per user). Requires migration V51.
-  team:
-    enabled: true
-    sweep-ms: 3000
-    batch-size: 20
-    max-events-per-run: 10
-    max-members: 50
-    max-event-attempts: 5
-    event-retry-backoff-seconds: 15
-    max-event-payload-chars: 32000
-    coordinator-max-steps: 60
-    member-max-steps: 50
-    suspend-timeout-seconds: 600
-    stale-claim-seconds: 120
-    max-pending-events: 500
   skill:
     web-search:
       enabled: true

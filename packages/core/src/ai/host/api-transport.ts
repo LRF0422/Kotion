@@ -162,16 +162,6 @@ function query(params: Record<string, string | number | undefined>): string {
  * Stateless web egress. No fence, no run: the server only performs the request
  * a browser cannot (provider key / CORS).
  */
-export async function callAgentTeamTool(runId: string, tool: string, args: Record<string, unknown>): Promise<unknown> {
-    const result = await requestJson(AGENT_TOOL_APIS.TEAM_TOOL, {}, { runId, tool, args })
-    // team_spawn materializes a child session on the server; refresh the
-    // session index so the new member conversation shows up without a reload.
-    if (tool === 'team_spawn') {
-        notifyAgentSessionsChanged()
-    }
-    return result
-}
-
 export function createAgentWebPort(): AgentWebPort {
     return {
         search: input => requestJson(AGENT_TOOL_APIS.WEB_SEARCH, {}, input),

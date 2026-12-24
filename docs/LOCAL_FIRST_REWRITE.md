@@ -109,6 +109,7 @@
       `team_spawn/publish/inbox` 走本地总线，`tickTeam` 本地唤醒，成员会话写
       `LocalAgentSessions`（`session_kind=team_member`）。未创建团队时 chat 仍是普通 root run。
       AgentAutomation 未登录可用（本地团队）；Goals tab 仅登录后显示。
+      服务端 TeamService / TeamScheduler / TeamController / TeamStore 与 V51/V56 表代码已移除。
 - [ ] Goal 仍走 `/knowledge-agent`（需登录）；会话摘要（thread summary）尚未本地化。
 - [x] 本地前端工具调用账本：`LocalAgentToolCalls` 存 `app.agent`（started / 重试计数 /
       completed / failed / uncertain / approval request / decision / list，含与后端一致

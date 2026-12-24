@@ -1,5 +1,7 @@
 # Java AgentCore run 循环 → TypeScript 客户端 移植规格
 
+> **2026-12 本地优先改造后**：团队工具（team_spawn/publish/inbox）改由客户端 `LocalAgentTeams` 处理；服务端 TeamService / TeamScheduler / TeamController 与 `/teams/tools` 已移除。本文中的服务端团队语义仅作历史设计参考。
+
 只读研究笔记。全部结论来自源码阅读，附 `file:line`。标注「未确认」的条目表示代码里没有直接证据。
 
 基准路径（下文简写）：

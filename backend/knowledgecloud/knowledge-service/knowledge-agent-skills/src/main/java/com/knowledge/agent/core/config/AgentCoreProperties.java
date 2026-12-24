@@ -88,7 +88,6 @@ public class AgentCoreProperties {
     private SessionTasks sessionTasks = new SessionTasks();
     private BgTask bgTask = new BgTask();
     private Goal goal = new Goal();
-    private Team team = new Team();
     private Host host = new Host();
 
     /** Run loop / task lifecycle settings. */
@@ -481,40 +480,6 @@ public class AgentCoreProperties {
         private int maxListLimit = 200;
         /** Rows examined per sweep tick (bounds one scheduler run). */
         private int sweepLimit = 100;
-    }
-
-    /**
-     * Resident agent team (one per user): the coordinator identity, its
-     * members, and the event bus that wakes them. See
-     * {@code docs/AGENT_TEAM.md}. Off by default until V51 is applied.
-     */
-    @Data
-    public static class Team {
-        private boolean enabled = false;
-        /** Dispatcher tick. */
-        private long sweepMs = 3000;
-        /** Teams examined per tick. */
-        private int batchSize = 20;
-        /** Events delivered in one coordinator/member wake-up. */
-        private int maxEventsPerRun = 10;
-        /** Members allowed per team (coordinator included). */
-        private int maxMembers = 50;
-        /** Delivery attempts per event before it is marked failed. */
-        private int maxEventAttempts = 5;
-        /** Retry backoff base: attempt N waits N * base seconds. */
-        private long eventRetryBackoffSeconds = 15;
-        /** Max characters of one inbound event payload. */
-        private int maxEventPayloadChars = 32000;
-        /** Step budget for a coordinator run. */
-        private int coordinatorMaxSteps = 60;
-        /** Step budget for a member run. */
-        private int memberMaxSteps = 50;
-        /** A member/coordinator run suspended longer than this is cancelled and settled. */
-        private long suspendTimeoutSeconds = 600;
-        /** Stale dispatching claim reclaim window. */
-        private long staleClaimSeconds = 120;
-        /** Pending events kept per team before ingestion is rejected (0 = unlimited). */
-        private int maxPendingEvents = 500;
     }
 
     /**

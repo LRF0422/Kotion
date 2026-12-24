@@ -376,37 +376,27 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 详见 **[docs/AGENT_GOALS.md](docs/AGENT_GOALS.md)**；
 自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Goal*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
 
-## 常驻 Agent 团队（Team）
+## 常驻 Agent 团队（Team，客户端本地）
 
-每用户一个团队 + 成员 + 团队事件总线 + 连接器：`agent_team` / `agent_team_member` /
-`agent_team_event` / `agent_team_run` / `agent_team_connector`（V51）+
-`com.knowledge.agent.core.team`。
+本地优先桌面端（2026-12）把常驻团队落到客户端：`LocalAgentTeams`（`app.team`）保存
+team / member / event / run；团队存在时 root chat 由 `HostedAgentClient` 绑定为
+coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tickTeam` 每 20s 本地唤醒。
+团队是 opt-in：未创建团队时所有 chat 仍是普通 root run；连接器与 ingest token 暂不支持。
 
-> **本地优先桌面端（2026-12）**：常驻团队已落到客户端。`LocalAgentTeams`（`app.team`）保存
-> team / member / event / run；团队存在时 root chat 由 `HostedAgentClient` 绑定为
-> coordinator 或成员会话，`team_spawn/publish/inbox` 走本地总线，`tickTeam` 本地唤醒，
-> 成员会话写 `LocalAgentSessions`（`session_kind=team_member`，父会话为创建它的 chat）。
-> 团队是 opt-in：未创建团队时所有 chat 仍是普通 root run。连接器与 ingest token 暂不支持。
-> 服务端 TeamService / TeamScheduler 与 V51/V56 表仍保留给可选云或旧客户端。
->
-> **服务端现状**：`TeamDispatcher` 已删除，团队由**客户端 tick** 驱动（每 20s `POST /teams/tick`），
-> `team_spawn/publish/inbox` 由 RunEngine 经 `POST /teams/tools` 执行（按 runId 反查团队/成员）。
-> 表、事件总线、连接器与 run 绑定保留。
-> **成员会话（V56）**：每个团队成员有独立会话（`agent_team_member.session_id`，父会话
-> `agent_chat_session.parent_session_id`），成员 run 是成员会话里的根 run，可打开/续聊；
-> `delegate` 子 Agent 也各自成为子会话（`session_kind=subagent`，子 run id 即会话 id，当前只读），
-> 但 **Team 与 subagent 是两套东西**：`team_spawn` 不进入父 run 的 delegations /
-> 「Sub-agent delegations」，成员 run 由宿主直接认领；会话树分别以「团队成员」「子 Agent」分组。
-> 前端会话列表按父子树展示并支持折叠、面包屑与层叠历史下拉。
-> 事件源仍由第三方插件实现（凭证在插件本地 safeStorage）。
-
-详见 **[docs/AGENT_TEAM.md](docs/AGENT_TEAM.md)**；
-后端自测 `mvn -pl knowledge-service/knowledge-agent-skills -am test -Dtest='Team*Test' -Dsurefire.failIfNoSpecifiedTests=false`。
+- 成员会话写 `LocalAgentSessions`（`session_kind=team_member`，父会话为创建它的 chat）；
+  成员 run 是成员会话里的根 run，可打开/续聊。`delegate` 子 Agent 也是子会话，但
+  `session_kind=subagent`；`team_spawn` 不进入父 run 的 delegations，两者是不同概念。
+- 实现位置：`packages/core/src/ai/host/local-agent-team.ts`（数据/总线/tick）、
+  `local-agent-team-prompts.ts`（coordinator/member 提示词）、`HostedAgentClient`（root 绑定与工具接线）。
+- 服务端 TeamService / TeamScheduler / TeamController / TeamStore 与 V51/V56 表对应的
+  Java/mapper/配置已移除；迁移文件保留为历史，桌面端不再调用 `/teams/*` 或 `/teams/tools`。
+  `docs/AGENT_TEAM.md` 的服务端实现细节为历史记录。
+- 自测：`pnpm --filter @kn/core check:agent-team`（服务层 + HostedAgentClient 端到端）。
 
 ## 客户端宿主化 / 存算分离（P0 契约）
 
-agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skills` 迁到客户端执行；
-后端保留**状态存储** + 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
+agent 循环、子 agent 与团队调度已迁到客户端执行；目标仍由服务端状态机 + 客户端 tick 驱动。
+后端保留**状态存储**（含目标状态 API）+ 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
 不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
 摘要 / 画像抽取 / 目标评估使用。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
@@ -421,7 +411,7 @@ agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skill
 > 客户端已恢复 `delegate` / `wait_for_children`（子 run 由同一 host 驱动）；
 > 新 run（含目标/团队 run）只落状态与 envelope，由客户端 `HostedAgentClient` 认领执行。
 > 桌面端团队 tick 已本地化（`LocalAgentTeams`）；目标 tick 仍走 `/goals/tick`（需要登录）。
-> 服务端 `team_*` 工具与 `/teams/tick` 仍保留给旧客户端/可选云。
+> 服务端 `team_*` 工具、`/teams/tick` 与 TeamService 已移除。
 > 新增 agent 代码必须按「循环在客户端」设计，不要绕开 host 契约直接写 `agent_run_event`。
 
 ## Responsive / 响应式规范

@@ -5,7 +5,6 @@ import com.knowledge.agent.core.memory.MemoryStore;
 import com.knowledge.agent.core.run.RunView;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
 import com.knowledge.agent.core.supervisor.ThreadStore;
-import com.knowledge.agent.core.team.TeamService;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,7 +20,7 @@ class EditorAgentControllerStaleRunTest {
     private final DefaultRunSupervisor supervisor = mock(DefaultRunSupervisor.class);
     private final ThreadStore threadStore = mock(ThreadStore.class);
     private final EditorAgentController controller = new EditorAgentController(
-            supervisor, threadStore, mock(MemoryStore.class), mock(TeamService.class));
+            supervisor, threadStore, mock(MemoryStore.class));
 
     @Test
     void clearsPointerWhenRunRowIsGone() {

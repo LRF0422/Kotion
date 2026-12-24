@@ -15,7 +15,7 @@
 | 阶段 | 状态 | 落点 |
 |---|---|---|
 | **P0** server-hosted goal + 调度/事件 | ✅ 已落地（60 个单测） | `script/migration/V50__agent_goal.sql`、`com.knowledge.agent.core.goal`、`/api/agent/v1/goals`；详见 [AGENT_GOALS.md](AGENT_GOALS.md) |
-| **Team P0** 常驻主 Agent + 团队总线 | ✅ 已落地（23 个单测） | `V51__agent_team.sql`、`com.knowledge.agent.core.team`、聊天 UI 内置（每个新会话绑定主 Agent）；详见 [AGENT_TEAM.md](AGENT_TEAM.md) |
+| **Team P0** 常驻主 Agent + 团队总线 | ✅ 已落地（本地优先改造后改为客户端 `LocalAgentTeams`；服务端 Team 已移除） | `packages/core/src/ai/host/local-agent-team.ts`、`app.team`、成员会话；详见 [AGENT_TEAM.md](AGENT_TEAM.md) |
 | **P0b** client-hosted goal（能改文档） | 未开始 | 需要 host 认领/租约 + 前端目标面板 |
 | **P1** 证据平面 | 未开始 | `agent_observation` + effect 元数据 + guard |
 | **P2** 世界之手 | 未开始 | sandbox / browser / MCP |

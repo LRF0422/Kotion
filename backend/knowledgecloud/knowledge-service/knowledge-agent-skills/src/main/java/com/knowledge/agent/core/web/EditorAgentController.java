@@ -4,13 +4,11 @@ import com.knowledge.agent.core.context.ContextManager;
 import com.knowledge.agent.core.memory.MemoryEntry;
 import com.knowledge.agent.core.memory.MemoryScope;
 import com.knowledge.agent.core.memory.MemoryStore;
-import com.knowledge.agent.core.entity.AgentTeamEntity;
 import com.knowledge.agent.core.run.AgentRun;
 import com.knowledge.agent.core.run.RunStatus;
 import com.knowledge.agent.core.run.RunView;
 import com.knowledge.agent.core.supervisor.CreateRunCommand;
 import com.knowledge.agent.core.supervisor.DefaultRunSupervisor;
-import com.knowledge.agent.core.team.TeamService;
 import com.knowledge.agent.core.supervisor.ThreadStore;
 import com.knowledge.agent.core.tool.ToolSpec;
 import com.knowledge.agent.core.web.dto.CreateMemoryRequest;
@@ -75,16 +73,13 @@ public class EditorAgentController {
     private final DefaultRunSupervisor supervisor;
     private final ThreadStore threadStore;
     private final MemoryStore memoryStore;
-    private final TeamService teamService;
 
     public EditorAgentController(DefaultRunSupervisor supervisor,
                                  ThreadStore threadStore,
-                                 MemoryStore memoryStore,
-                                 TeamService teamService) {
+                                 MemoryStore memoryStore) {
         this.supervisor = supervisor;
         this.threadStore = threadStore;
         this.memoryStore = memoryStore;
-        this.teamService = teamService;
     }
 
     // ==================== runs ====================
@@ -183,29 +178,10 @@ public class EditorAgentController {
             }
         }
         try {
-            // Every new conversation is a conversation with the resident main
-            // agent: bind the run to the team coordinator and expose team tools.
-            // Team setup is best-effort — a broken team must not block chat.
-            AgentTeamEntity team = null;
-            if (request.getParentRunId() == null && !request.isSkipTeamBinding()) {
-                try {
-                    team = teamService.prepareRootRun(cmd);
-                } catch (Exception e) {
-                    log.warn("team prepare failed for conversation {}: {}",
-                            cmd.getConversationId(), e.toString());
-                }
-            }
             RunView view = request.getParentRunId() != null
                     ? supervisor.createChild(cmd, request.getParentRunId(), 1)
                     : supervisor.create(cmd);
             view.setHost("client");
-            if (team != null) {
-                try {
-                    teamService.bindRootRun(team, view.getRunId(), cmd.getConversationId());
-                } catch (Exception e) {
-                    log.warn("team bind failed for run {}: {}", view.getRunId(), e.toString());
-                }
-            }
             return R.data(view);
         } catch (IllegalArgumentException e) {
             return R.fail(e.getMessage());

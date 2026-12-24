@@ -53,7 +53,7 @@ import {
     type RunView,
     type StorageService,
 } from '@kn/common'
-import { callAgentTeamTool, createAgentWebPort } from './api-transport'
+import { createAgentWebPort } from './api-transport'
 import type { LocalAgentSessions } from './local-agent-sessions'
 import type { LocalAgentMemory } from './local-agent-memory'
 import type { LocalAgentToolCalls } from './local-agent-tool-calls'
@@ -144,20 +144,10 @@ export class HostedAgentClient extends AgentClient {
             },
             web: createAgentWebPort(),
             teamCall: async (runId, tool, args) => {
-                if (this.teamService) {
-                    return this.teamService.teamCall(runId, tool, args)
+                if (!this.teamService) {
+                    throw new Error('LOCAL_TEAM_UNAVAILABLE: 本地团队需要可用的本地存储')
                 }
-                const result = await callAgentTeamTool(runId, tool, args)
-                // team_spawn creates a team-member session + run; team members
-                // are NOT sub-agent delegations, so drive that run here instead
-                // of adding it to the parent's sub-agent tree.
-                if (tool === 'team_spawn' && result && typeof result === 'object') {
-                    const memberRunId = (result as { subRunId?: unknown }).subRunId
-                    if (typeof memberRunId === 'string' && memberRunId) {
-                        await this.manager.attach(memberRunId).catch(() => undefined)
-                    }
-                }
-                return result
+                return this.teamService.teamCall(runId, tool, args)
             },
             memory: {
                 remember: input => this.createMemory(input),
@@ -216,43 +206,46 @@ export class HostedAgentClient extends AgentClient {
         }
     }
 
+    private localTeam(): LocalAgentTeams {
+        if (!this.teamService) {
+            throw new Error('LOCAL_TEAM_UNAVAILABLE: 本地团队需要可用的本地存储')
+        }
+        return this.teamService
+    }
+
     async ensureTeam(name?: string): Promise<AgentTeamBootstrap> {
-        return this.teamService ? this.teamService.ensureTeam(name) : super.ensureTeam(name)
+        return this.localTeam().ensureTeam(name)
     }
 
     async getTeam(teamId: string): Promise<AgentTeamView> {
-        return this.teamService ? this.teamService.getTeam(teamId) : super.getTeam(teamId)
+        return this.localTeam().getTeam(teamId)
     }
 
     async getTeamTimeline(teamId: string, sinceId = 0, limit = 100): Promise<AgentTeamTimeline> {
-        return this.teamService
-            ? this.teamService.getTeamTimeline(teamId, sinceId, limit)
-            : super.getTeamTimeline(teamId, sinceId, limit)
+        return this.localTeam().getTeamTimeline(teamId, sinceId, limit)
     }
 
     async pauseTeam(teamId: string): Promise<AgentTeamView> {
-        return this.teamService ? this.teamService.pauseTeam(teamId) : super.pauseTeam(teamId)
+        return this.localTeam().pauseTeam(teamId)
     }
 
     async resumeTeam(teamId: string): Promise<AgentTeamView> {
-        return this.teamService ? this.teamService.resumeTeam(teamId) : super.resumeTeam(teamId)
+        return this.localTeam().resumeTeam(teamId)
     }
 
     async rotateTeamToken(teamId: string): Promise<string> {
-        if (!this.teamService) return super.rotateTeamToken(teamId)
-        await this.teamService.getTeam(teamId)
+        await this.localTeam().getTeam(teamId)
         throw new Error('LOCAL_TEAM_TOKEN_UNSUPPORTED: 本地团队不需要接入令牌')
     }
 
     async getTeamConnectors(teamId: string): Promise<AgentTeamConnectorView[]> {
-        if (!this.teamService) return super.getTeamConnectors(teamId)
+        if (!this.teamService) return []
         await this.teamService.getTeam(teamId)
         return []
     }
 
     async registerTeamConnector(teamId: string, input: AgentTeamConnectorInput): Promise<AgentTeamConnectorView> {
-        if (!this.teamService) return super.registerTeamConnector(teamId, input)
-        await this.teamService.getTeam(teamId)
+        await this.localTeam().getTeam(teamId)
         throw new Error('LOCAL_TEAM_CONNECTORS_UNSUPPORTED: 本地团队暂不支持连接器')
     }
 
@@ -261,14 +254,12 @@ export class HostedAgentClient extends AgentClient {
         connectorKey: string,
         enabled: boolean,
     ): Promise<AgentTeamConnectorView> {
-        if (!this.teamService) return super.setTeamConnectorEnabled(teamId, connectorKey, enabled)
-        await this.teamService.getTeam(teamId)
+        await this.localTeam().getTeam(teamId)
         throw new Error('LOCAL_TEAM_CONNECTORS_UNSUPPORTED: 本地团队暂不支持连接器')
     }
 
     async ingestTeamEvent(teamId: string, input: AgentTeamIngestInput): Promise<AgentTeamIngestResult> {
-        if (!this.teamService) return super.ingestTeamEvent(teamId, input)
-        return this.teamService.ingestTeamEvent(teamId, input)
+        return this.localTeam().ingestTeamEvent(teamId, input)
     }
 
     // ------------------------------------------------------------------
@@ -557,27 +548,12 @@ export class HostedAgentClient extends AgentClient {
 
     /** One team round; any run it creates is claimed and driven immediately. */
     async tickTeam(): Promise<{ settled: number; woken: number; startedRuns: string[] }> {
-        if (this.teamService) {
-            const result = await this.teamService.tick()
-            if (result.woken > 0 || result.startedRuns.length > 0) {
-                notifyAgentSessionsChanged()
-            }
-            return result
-        }
-        const result = await super.tickTeam()
-        const started = result?.startedRuns ?? []
-        for (const runId of started) {
-            await this.manager.attach(runId).catch(() => undefined)
-        }
-        // A tick may create runs in (or materialize) team member sessions.
-        if (started.length > 0 || (result?.settled ?? 0) > 0 || (result?.woken ?? 0) > 0) {
+        if (!this.teamService) return { settled: 0, woken: 0, startedRuns: [] }
+        const result = await this.teamService.tick()
+        if (result.woken > 0 || result.startedRuns.length > 0) {
             notifyAgentSessionsChanged()
         }
-        return {
-            settled: result?.settled ?? 0,
-            woken: result?.woken ?? 0,
-            startedRuns: started,
-        }
+        return result
     }
 
     /**

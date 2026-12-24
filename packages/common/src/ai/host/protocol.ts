@@ -425,7 +425,6 @@ export const AGENT_HOST_APIS = {
 export const AGENT_TOOL_APIS = {
     WEB_SEARCH: { method: 'POST', url: '/tools/web_search', name: 'Web Search' },
     WEB_FETCH: { method: 'POST', url: '/tools/web_fetch', name: 'Web Fetch' },
-    TEAM_TOOL: { method: 'POST', url: '/teams/tools', name: 'Team Tool' },
 } as const
 
 export function fillAgentHostPath(url: string, params: Record<string, string | number>): string {
