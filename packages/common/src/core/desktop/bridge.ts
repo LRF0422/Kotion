@@ -10,6 +10,7 @@ import type { DevBridge } from './dev'
 import type { SshBridge } from './ssh'
 import type { DesktopCapabilityContract } from './contract'
 import type { StorageService } from '../../storage/types'
+import type { SpacePageLocalStore } from '../../domain/space-page/local-store'
 
 /**
  * The `desktop` core service: the renderer-side view of the host bridge.
@@ -47,6 +48,13 @@ export interface DesktopBridge {
      * Prefer `usePluginStorage()` / `useStorage()` over reaching for this field.
      */
     readonly storage?: StorageService
+    /**
+     * Local-first Space/Page/Block database, backed by SQLite in the main
+     * process. Present on desktop builds that expose the `spacepage.*`
+     * capabilities; `@kn/core` then registers the local-first spacePageService
+     * instead of the HTTP one.
+     */
+    readonly spacePage?: SpacePageLocalStore
     /**
      * SSH surface. Present on desktop builds that expose the `ssh.*`
      * capabilities; undefined on older builds and on the web. Every call needs

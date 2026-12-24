@@ -50,6 +50,7 @@ export type DesktopCapabilityGroup =
     | 'shell'
     | 'secrets'
     | 'storage'
+    | 'spacepage'
     | 'notification'
     | 'background'
     | 'task'
@@ -246,6 +247,12 @@ export const DESKTOP_CAPABILITY_GROUPS: readonly DesktopCapabilityGroupMeta[] = 
         title: '持久化 KV',
         summary: '透明持久化：桌面走 SQLite（数据库不可用时降级为会话内存，不写 localStorage），Web 走 localStorage。插件用 usePluginStorage(pluginKey) 绑定自己的 plugin.<pluginKey>。',
         typesAt: 'packages/common/src/storage/types.ts',
+    },
+    {
+        id: 'spacepage',
+        title: '本地领域数据（Space / Page / Block）',
+        summary: '桌面应用自己的 SQLite 领域库（domain.db）：空间/页面/块/文档与本地历史。核心由宿主的 spacePageService 使用，插件通常通过该服务读写，而不是直接调用这些能力。',
+        typesAt: 'packages/common/src/core/desktop/space-page.ts',
     },
     {
         id: 'notification',
@@ -654,6 +661,224 @@ export const DESKTOP_CAPABILITY_CATALOG = [
         group: 'storage',
         summary: '列出所有有条目的 namespace（排查“数据写到哪了”时用）。',
         access: { via: 'bridge', bridge: 'storage', method: 'namespaces' },
+    },
+
+    /* ---- local-first domain data (spacepage.*) ------------------- */
+    {
+        name: 'spacepage.info',
+        group: 'spacepage',
+        summary: '本地领域库的信息（引擎、路径、schema 版本、各表行数）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getSpace',
+        group: 'spacepage',
+        summary: '按 id 读取本地空间。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.listSpaces',
+        group: 'spacepage',
+        summary: '列出本地空间（可按已归档/收藏等条件过滤）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.countSpaces',
+        group: 'spacepage',
+        summary: '统计本地空间数量。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.upsertSpaces',
+        group: 'spacepage',
+        summary: '写入/更新本地空间记录（脏行保护由存储层强制）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.deleteSpaces',
+        group: 'spacepage',
+        summary: '删除本地空间记录。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.remapSpace',
+        group: 'spacepage',
+        summary: '把临时空间 id 改绑为正式 id（原子更新引用）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getPage',
+        group: 'spacepage',
+        summary: '按 id 读取本地页面。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.listPages',
+        group: 'spacepage',
+        summary: '列出本地页面。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.countPages',
+        group: 'spacepage',
+        summary: '统计本地页面数量。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.upsertPages',
+        group: 'spacepage',
+        summary: '写入/更新本地页面记录。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.deletePages',
+        group: 'spacepage',
+        summary: '删除本地页面记录。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.remapPage',
+        group: 'spacepage',
+        summary: '把临时页面 id 改绑为正式 id（原子更新引用）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getDocument',
+        group: 'spacepage',
+        summary: '读取本地页面文档快照。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.upsertDocument',
+        group: 'spacepage',
+        summary: '写入本地页面文档快照。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.appendHistory',
+        group: 'spacepage',
+        summary: '追加本地页面历史快照。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.listHistory',
+        group: 'spacepage',
+        summary: '列出页面的本地历史。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getHistoryDocument',
+        group: 'spacepage',
+        summary: '读取某个历史版本的文档。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.markHistorySynced',
+        group: 'spacepage',
+        summary: '标记历史版本已镜像到云端。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.deleteHistory',
+        group: 'spacepage',
+        summary: '删除页面的本地历史。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getBlock',
+        group: 'spacepage',
+        summary: '按 id 读取本地块。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.listBlocks',
+        group: 'spacepage',
+        summary: '列出本地块。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.countBlocks',
+        group: 'spacepage',
+        summary: '统计本地块数量。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.upsertBlocks',
+        group: 'spacepage',
+        summary: '写入/更新本地块。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.deleteBlocks',
+        group: 'spacepage',
+        summary: '删除本地块。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.enqueue',
+        group: 'spacepage',
+        summary: '把一条待处理的本地改动加入队列。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.listOutbox',
+        group: 'spacepage',
+        summary: '查看本地改动队列。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.countOutbox',
+        group: 'spacepage',
+        summary: '统计队列条目。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.claimOutbox',
+        group: 'spacepage',
+        summary: '原子领取队列条目（置为 inflight）。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.ackOutbox',
+        group: 'spacepage',
+        summary: '确认队列条目。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.failOutbox',
+        group: 'spacepage',
+        summary: '标记队列条目失败并记录原因。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.retryOutbox',
+        group: 'spacepage',
+        summary: '把失败条目重新放回队列。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.markSynced',
+        group: 'spacepage',
+        summary: '把实体的队列项标记为已同步。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.getState',
+        group: 'spacepage',
+        summary: '读取本地同步状态键。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.setState',
+        group: 'spacepage',
+        summary: '写入本地同步状态键。',
+        access: { via: 'invoke' },
+    },
+    {
+        name: 'spacepage.clear',
+        group: 'spacepage',
+        summary: '清空本地领域库（缓存与队列）。',
+        access: { via: 'invoke' },
     },
 
     /* ---- notification -------------------------------------------- */

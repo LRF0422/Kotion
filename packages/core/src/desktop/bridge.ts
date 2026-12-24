@@ -3,6 +3,7 @@ import { DESKTOP_BRIDGE_VERSION } from '@kn/plugin-api'
 // bundle evaluates, before any plugin can. See ./host-channel.ts.
 import './host-channel'
 import { createStorageBridge, type StorageHostBridge } from './storage-bridge'
+import { createSpacePageBridge } from './space-page-bridge'
 import type {
     BackgroundBridge,
     BrowserBridge,
@@ -559,6 +560,7 @@ export const createDesktopBridge = (): DesktopBridge | undefined => {
     const notifications = createNotificationBridge(host, capabilities)
     const background = createBackgroundBridge(host, capabilities)
     const tasks = createTaskBridge(host, capabilities)
+    const spacePage = createSpacePageBridge(host, capabilities)
 
     return {
         version: DESKTOP_BRIDGE_VERSION,
@@ -581,5 +583,6 @@ export const createDesktopBridge = (): DesktopBridge | undefined => {
         ...(notifications ? { notifications } : {}),
         ...(background ? { background } : {}),
         ...(tasks ? { tasks } : {}),
+        ...(spacePage ? { spacePage } : {}),
     }
 }

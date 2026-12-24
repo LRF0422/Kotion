@@ -17,6 +17,7 @@ import {
 } from './capabilities/http-body.mjs';
 import { classifyAddress, decideResolvedAddress, decideTarget } from './net-policy';
 import { getNetPolicy, setNetPolicy } from './net-policy-store';
+import { setupDomainHandlers } from './domain/index';
 import {
   clearCredentials,
   isEncryptionAvailable,
@@ -256,19 +257,14 @@ export function setupIpcHandlers() {
   const storageRuntime = setupStorageHandlers();
   app.on('will-quit', () => storageRuntime.dispose());
 
-  // ==================== generic plugin capabilities ====================
-  // net.socket (raw TCP/TLS streams), shell (system browser + loopback OAuth
-  // redirect), storage.secret (keychain-encrypted plugin KV), notification.*
-  // and background.* (host-driven timers). All of it is protocol-agnostic: the
-  // host moves bytes and owns the clock, a plugin owns the protocol. Outbound
-  // connections go through `assertBareHostAllowed` so they obey the same
-  // network policy (and the same switch) as http.request.
-  const capabilityRuntime = setupCapabilityHandlers({
-    assertAllowedPath,
-    assertHostAllowed: (host, reason) => assertBareHostAllowed(host, reason),
-    confirm: createElectronConfirm(),
-  });
-  app.on('will-quit', () => capabilityRuntime.dispose());
+  // ==================== generic plugin capabilities =============
+  // ==================== local-first domain data (SQLite) ====================
+  // Its own file (`domain.db`): the domain schema has its own version, so a
+  // different migration in another build cannot take the KV channel down, and
+  // plugin databases stay independent. The renderer reads from here first and
+  // never reaches the cloud for data it owns.
+  const domainRuntime = setupDomainHandlers(storageRuntime.location);
+  app.on('will-quit', () => domainRuntime.dispose());
 
   // ==================== system ====================
   handle('system.info', () => ({

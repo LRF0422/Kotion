@@ -260,9 +260,10 @@ pnpm test:storage
   Agent 崩溃日志、主题/语言等首帧偏好、Studio 的项目列表兼容镜像），它们属于后续迁移项——
   storage 服务本身不再碰它。
 - Agent SDK 的同步持久化（`AgentRunStore`/`AgentTabLock`）需要 write-behind 适配器才能落到 SQLite。
-- 领域表（spaces/pages/blocks 离线缓存 + 同步队列）尚未进 `main`。`feat/localfirst-sqlite` 把它们
-  直接加在了 `kotion.db`（v2–v4），这正是 storage v2 要避免的耦合：领域数据应该有**自己的文件**
-  （如 `domain.db`）和自己的 `user_version`，而不是和 KV 共用一个版本号。合并该分支时按这个边界拆。
+- **领域表（spaces/pages/blocks/文档 + 同步队列）已经落地**，见 **[LOCAL_FIRST.md](LOCAL_FIRST.md)**：
+  它们在**自己的 `domain.db`** 里（独立 `user_version`，schema v1–v3），主进程
+  `apps/desktop/src/main/domain/` 实现 `spacepage.*` 能力组；KV 的 `app.db` / `plugins/*.db`
+  不受领域迁移影响。
 - 当前 policy 是"不认识就重建"：换分支/降级应用会丢该 owner 的本地数据。这是有意的取舍，但需要
   在插件里用 `storage.durable` 判断，并避免把不可重建的数据只放在本地。
 - 主题等"首帧同步读"的偏好仍留在 localStorage；若要进 SQLite，需要在渲染前预加载。

@@ -18,6 +18,7 @@ import {
     Sparkles,
     Workflow,
     ChevronLeft,
+    HardDrive,
 } from "@kn/icon";
 import React, { PropsWithChildren, useContext, useMemo, Suspense, useEffect } from "react";
 import {
@@ -32,6 +33,7 @@ import {
 import { useUploadFile, useTranslation, usePluginSettings } from "@kn/common";
 import { MyAccount } from "./components/MyAccount";
 import { MySetting } from "./components/MySetting";
+import { LocalData } from "./components/LocalData";
 import { MyProfile } from "./components/MyProfile";
 import { MyMemory } from "./components/MyMemory";
 import { AgentAutomation } from "./components/AgentAutomation";
@@ -160,7 +162,10 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
             {
                 id: "workspace",
                 label: t("settings.nav.workspace"),
-                items: [{ id: "Member", label: t("settings.nav.members"), icon: <UserCog />, contentKey: "Member" }],
+                items: [
+                    { id: "Member", label: t("settings.nav.members"), icon: <UserCog />, contentKey: "Member" },
+                    { id: "LocalData", label: t("settings.nav.localData"), icon: <HardDrive />, contentKey: "LocalData" },
+                ],
             },
         ];
 
@@ -220,6 +225,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                         "管理持久目标与常驻团队；目标与团队由客户端 tick 驱动。",
                     ),
                 };
+            case "LocalData":
+                return { title: t("settings.localData.title"), description: t("settings.localData.desc") };
             default:
                 return { title: t("settings.title"), description: "" };
         }
@@ -250,6 +257,8 @@ export const SettingDlg: React.FC<PropsWithChildren<SettingDlgProps>> = ({ child
                 return <MyMemory />;
             case "AgentAutomation":
                 return <AgentAutomation />;
+            case "LocalData":
+                return <LocalData />;
             case "MyAccount":
             default:
                 return <MyAccount />;

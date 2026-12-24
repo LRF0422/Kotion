@@ -15,6 +15,26 @@ import type { DesktopTaskSnapshot, DesktopTaskStartOptions, DesktopTaskReportOpt
 import type { SshCredentialMetadata, SshCredentialInput, SshCredentialMutationResult, SshExecOptions, SshExecResult, SshTransferOptions, SshTransferResult, SshGrant, SshForgetOptions, SshSftpPathOptions, SshSftpMkdirOptions, SshSftpRenameOptions, SshSftpRemoveOptions, SshSftpListOptions, SshSftpListResult, SshSftpStatResult, SshSftpMutationResult, SshShellOpenOptions, SshShellSession, SshShellWriteOptions, SshShellResizeOptions, SshShellTarget, SshTunnelOptions, SshTunnelSession, SshTunnelCloseOptions } from './ssh'
 import type { DesktopBridge } from './bridge'
 import type { StorageBatchOperation, StorageBatchResult, StorageEntry, StorageInfo, StorageListOptions, StorageListResult, StorageSetOptions } from '../../storage/types'
+import type { DesktopSpacePageEnvelope } from './space-page'
+import type { Revision } from '../../domain/space-page/contracts'
+import type {
+    LocalBlockQuery,
+    LocalBlockRecord,
+    LocalDocumentRecord,
+    LocalHistoryDraft,
+    LocalHistoryRecord,
+    LocalMutationCount,
+    LocalOutboxDraft,
+    LocalOutboxEntity,
+    LocalOutboxEntry,
+    LocalOutboxQuery,
+    LocalOutboxState,
+    LocalPageQuery,
+    LocalPageRecord,
+    LocalSpaceQuery,
+    LocalSpaceRecord,
+    LocalStoreInfo,
+} from '../../domain/space-page/local-store'
 
 /**
  * Per-capability params/result contract.
@@ -189,4 +209,105 @@ export interface DesktopCapabilityContract {
         result: DesktopStorageEnvelope<StorageBatchResult>
     }
     'storage.namespaces': { params?: void; result: DesktopStorageEnvelope<string[]> }
+
+    /* ---- local-first domain data (spacepage.*) --------------------------- */
+    'spacepage.info': { params?: void; result: DesktopSpacePageEnvelope<LocalStoreInfo> }
+    'spacepage.getSpace': {
+        params: { spaceId: string }
+        result: DesktopSpacePageEnvelope<LocalSpaceRecord | null>
+    }
+    'spacepage.listSpaces': { params?: LocalSpaceQuery; result: DesktopSpacePageEnvelope<LocalSpaceRecord[]> }
+    'spacepage.countSpaces': { params?: LocalSpaceQuery; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.upsertSpaces': {
+        params: { records: LocalSpaceRecord[] }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.deleteSpaces': { params: { spaceIds: string[] }; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.remapSpace': {
+        params: { from: string; to: string }
+        result: DesktopSpacePageEnvelope<LocalMutationCount>
+    }
+    'spacepage.getPage': {
+        params: { pageId: string }
+        result: DesktopSpacePageEnvelope<LocalPageRecord | null>
+    }
+    'spacepage.listPages': { params?: LocalPageQuery; result: DesktopSpacePageEnvelope<LocalPageRecord[]> }
+    'spacepage.countPages': { params?: LocalPageQuery; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.upsertPages': {
+        params: { records: LocalPageRecord[] }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.deletePages': { params: { pageIds: string[] }; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.remapPage': {
+        params: { from: string; to: string }
+        result: DesktopSpacePageEnvelope<LocalMutationCount>
+    }
+    'spacepage.getDocument': {
+        params: { pageId: string }
+        result: DesktopSpacePageEnvelope<LocalDocumentRecord | null>
+    }
+    'spacepage.upsertDocument': {
+        params: { record: LocalDocumentRecord }
+        result: DesktopSpacePageEnvelope<void>
+    }
+    'spacepage.appendHistory': {
+        params: LocalHistoryDraft
+        result: DesktopSpacePageEnvelope<LocalHistoryRecord>
+    }
+    'spacepage.listHistory': {
+        params: { pageId: string; limit?: number }
+        result: DesktopSpacePageEnvelope<LocalHistoryRecord[]>
+    }
+    'spacepage.getHistoryDocument': {
+        params: { pageId: string; rev: Revision }
+        result: DesktopSpacePageEnvelope<LocalHistoryRecord | null>
+    }
+    'spacepage.markHistorySynced': {
+        params: { pageId: string; rev: Revision; remoteRev: Revision | null }
+        result: DesktopSpacePageEnvelope<boolean>
+    }
+    'spacepage.deleteHistory': {
+        params: { pageId: string }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.getBlock': {
+        params: { blockId: string }
+        result: DesktopSpacePageEnvelope<LocalBlockRecord | null>
+    }
+    'spacepage.listBlocks': { params?: LocalBlockQuery; result: DesktopSpacePageEnvelope<LocalBlockRecord[]> }
+    'spacepage.countBlocks': { params?: LocalBlockQuery; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.upsertBlocks': {
+        params: { records: LocalBlockRecord[] }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.deleteBlocks': { params: { blockIds: string[] }; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.enqueue': {
+        params: { entries: LocalOutboxDraft[] }
+        result: DesktopSpacePageEnvelope<number[]>
+    }
+    'spacepage.listOutbox': { params?: LocalOutboxQuery; result: DesktopSpacePageEnvelope<LocalOutboxEntry[]> }
+    'spacepage.claimOutbox': {
+        params?: { limit?: number }
+        result: DesktopSpacePageEnvelope<LocalOutboxEntry[]>
+    }
+    'spacepage.countOutbox': {
+        params?: { state?: LocalOutboxState }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.ackOutbox': { params: { ids: number[] }; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.failOutbox': {
+        params: { id: number; error: string }
+        result: DesktopSpacePageEnvelope<void>
+    }
+    'spacepage.retryOutbox': { params?: { ids?: number[] }; result: DesktopSpacePageEnvelope<number> }
+    'spacepage.markSynced': {
+        params: { entity: LocalOutboxEntity; ids: string[] }
+        result: DesktopSpacePageEnvelope<number>
+    }
+    'spacepage.getState': { params: { key: string }; result: DesktopSpacePageEnvelope<unknown> }
+    'spacepage.setState': {
+        params: { key: string; value: unknown }
+        result: DesktopSpacePageEnvelope<void>
+    }
+    'spacepage.clear': { params?: void; result: DesktopSpacePageEnvelope<void> }
 }

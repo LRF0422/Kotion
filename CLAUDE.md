@@ -119,6 +119,37 @@ pnpm clean:packages         # Clean all dist directories
 改动存储契约时，`packages/common/src/storage/storage.check.ts` 与
 `apps/desktop/src/main/storage/sqlite-store.check.ts` 的用例要一起更新。
 
+### Local-first 领域数据（Space / Page / Block）
+
+桌面端把 **Space / Page / Block / 页面文档** 也落在同一个 SQLite（schema v2/v3），
+渲染端通过 `spacePageService` 端口读写，**端口本身没有变**。
+**本地库是唯一权威，云端同步是可选能力（默认关闭）**：
+
+- 本地模式（默认）：读只查本地库（没有就是没有，不发请求），写落本地 + outbox，
+  `createPage/createSpace` 也用本地 id；不登录/不联网也能完整使用；
+- 云同步开启后：后台 `SyncEngine` 推送 outbox（`claimOutbox` 取件）+ 拉取云端更新，
+  断网照常改名/移动/收藏/新建页面；关闭同步不清空 outbox，再次开启时按序补推；
+- 开关与门槛：`LocalFirstSyncControl`（核心服务 `localFirst`）+
+  `LocalFirstSyncPolicyBridge`（默认「登录 + 付费方案 tier > 0」，即会员门槛；放宽改一行）；
+  UI 在**设置 → 工作空间 → 本地数据与同步**。
+- 主进程实现 `apps/desktop/src/main/domain/`（能力组 `spacepage.*`，与 `storage.*`
+  共用连接与数据库文件）；渲染端装配在
+  `packages/core/src/domain/space-page/local-first/`；
+- Web 端、或本地库打不开时（第一次 `LOCAL_STORE_UNAVAILABLE` 后整体切换）自动退回纯 HTTP 的
+  `createSpacePageService()`，行为与改造前一致；账号/组织切换会清掉本地缓存与队列（数据库是
+  每台机器一份，不是每个账号一份）。
+
+要点：**dirty 行不被干净的 upsert 覆盖**（且只在该实体最后一条排队项 ack 后清 dirty）；
+**临时 id 换绑是原子的且按主键逐行更新**（行、父子引用、块、文档、outbox payload 与 coalesce key）；
+**树完整性看 `pageTree.synced.<spaceId>` 标记而非"有没有行"**；**墓碑 `deleted` 是本地状态**，
+拉取不会清除；**outbox 用 `claimOutbox` 取件（pending → inflight）**，推送期间的合并型编辑会另起
+一条而不是覆盖在途 payload。
+
+详细语义、离线矩阵、限制与测试见 **[docs/LOCAL_FIRST.md](docs/LOCAL_FIRST.md)**；
+改动契约时 `packages/common/src/domain/space-page/local-store.ts`、
+`packages/core/src/desktop/space-page-bridge.ts`、
+`apps/desktop/src/main/domain/types.ts`、`apps/desktop/src/preload/index.ts` 四处要同步。
+
 
 ### 路由缓存 / Keep-alive（重要）
 

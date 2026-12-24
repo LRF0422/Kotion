@@ -17,7 +17,7 @@
 import Database from 'better-sqlite3';
 import { chmodSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { SCHEMA_VERSION, readSchemaVersion, runMigrations } from './schema';
+import { MIGRATIONS, readSchemaVersion, runMigrations, type Migration } from './schema';
 import {
     StorageError,
     assertKey,
@@ -140,10 +140,21 @@ function moveDatabaseAside(filePath: string): string {
  * storage channel down. The caller (`StorageManager`) scopes this to one
  * database, so a reset never touches another plugin's data.
  */
+export interface OpenSqliteOptions {
+    /** Migration set to apply. Defaults to the key-value schema. */
+    migrations?: Migration[];
+    /** Human label used in log/diagnostic messages. */
+    label?: string;
+}
+
 export function openStorageDatabase(
     filePath: string,
     log: (message: string) => void = () => {},
+    options: OpenSqliteOptions = {},
 ): OpenStorageDatabaseResult {
+    const migrations = options.migrations ?? MIGRATIONS;
+    const expectedVersion = migrations.length ? migrations[migrations.length - 1].version : 0;
+    const label = options.label ?? 'storage';
     const notes: string[] = [];
     const inMemory = filePath === ':memory:';
     if (!inMemory) mkdirSync(dirname(filePath), { recursive: true });
@@ -170,11 +181,11 @@ export function openStorageDatabase(
     };
 
     const migrate = (target: Database.Database): void => {
-        const result = runMigrations(target, undefined, (message) => {
+        const result = runMigrations(target, migrations, (message) => {
             notes.push(message);
             log(message);
         });
-        if (result.applied.length) notes.push(`[storage] schema v${result.from} -> v${result.to}`);
+        if (result.applied.length) notes.push(`[${label}] schema v${result.from} -> v${result.to}`);
     };
 
     let db: Database.Database | undefined;
@@ -212,11 +223,11 @@ export function openStorageDatabase(
     try {
         db = openOnce();
         const onDisk = readSchemaVersion(db);
-        if (onDisk > SCHEMA_VERSION) {
+        if (onDisk > expectedVersion) {
             discardedVersion = onDisk;
             // No compatibility mode: a newer layout is another build's data.
             db = discardAndRecreate(
-                `database schema v${onDisk} is newer than this build (v${SCHEMA_VERSION})`,
+                `database schema v${onDisk} is newer than this build (v${expectedVersion})`,
             );
         } else {
             try {
@@ -247,11 +258,11 @@ export function openStorageDatabase(
         throw new StorageError('STORAGE_UNAVAILABLE', 'storage database could not be opened');
     }
     const version = readSchemaVersion(opened);
-    if (version !== SCHEMA_VERSION) {
+    if (version !== expectedVersion) {
         opened.close();
         throw new StorageError(
             'STORAGE_UNAVAILABLE',
-            `storage schema is v${version}, expected v${SCHEMA_VERSION}`,
+            `${label} schema is v${version}, expected v${expectedVersion}`,
         );
     }
 

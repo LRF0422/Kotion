@@ -16,6 +16,7 @@
 export * from './platform'
 export * from './capabilities'
 export * from './storage-envelope'
+export * from './space-page'
 export * from './system'
 export * from './dialog'
 export * from './fs'
