@@ -85,7 +85,8 @@
       单值 2 MiB 限制（长对话不会因为历史变长而写入失败）。
 - [x] 桌面端不再回退后端 LLM 流式代理：未配置 Provider 时直接给出本地错误；
       模型目录只来自本地 Provider（空列表，不再请求 `/api/v1/models`）。
-      后端 LLM 代理代码保留待后续清理/仅可能供可选云模块使用。
+      后端 `/llm/stream` 控制器、SSE bridge、请求 DTO 与对应契约测试已删除；
+      服务端内部 `LlmGateway` 仍用于摘要 / 画像抽取 / 目标评估。
 - [x] Anthropic Messages 协议：system、多模态 image、tool_use/tool_result、
       thinking → reasoning、input_json_delta → tool_call.delta、usage 缓存命中与
       stop_reason 归一化；设置面板可按 Provider 选择协议（旧配置默认 OpenAI-compatible）。
@@ -107,7 +108,7 @@
       的 args/result/approval 大小上限）；`HostedAgentClient` 覆盖 `/runs/{id}/tool-calls/*`，
       审批卡片跨刷新恢复和本地 journal 的离线判断不再依赖服务端。
 - [ ] chat session 的 UI 索引仍有一份 localStorage 缓存（SQLite 已为权威，缓存仅作首屏）
-- 保留后端 LLM 代理代码仅用于可选云模块或后续清理
+- 后端 LLM 代理 HTTP 端点已删除；`LlmGateway` 保留为服务端内部调用
 
 > 文件本地化的实现位置：`apps/desktop/src/main/files/`（store/schema/protocol）、
 > `packages/common/src/core/desktop/files.ts`（能力契约）、
@@ -129,7 +130,8 @@
 - [x] 桌面端不向云端同步本地数据；`SyncEngine` 不装配，本地页面不连接协作房间
 
 ### P6 后端清理与验证
-- 删除不再被桌面端调用的后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
+- [x] 删除桌面端不再使用的后端 `/llm/stream` 控制器、SSE bridge、请求 DTO、工具参数索引器与 `LlmProxyContractTest`
+- [ ] 删除不再被桌面端调用的其它后端控制器/服务（agent 状态、文件中心、插件市场等，视 P2–P4 结果）
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
 - 测试：`check:local-first`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

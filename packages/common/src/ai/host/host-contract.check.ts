@@ -348,8 +348,5 @@ check('path parameters are encoded',
     fillAgentHostPath('/runs/:runId/claim', { runId: 'a/b c' }) === '/runs/a%2Fb%20c/claim')
 check('a missing path parameter throws instead of leaking ":runId"',
     throws(() => fillAgentHostPath('/runs/:runId/claim', {})))
-check('the LLM stream path is absolute and version-free',
-    AGENT_HOST_APIS.LLM_STREAM.url === '/llm/stream')
-
 console.log('\n' + pass + ' passed, ' + fail + ' failed')
 process.exit(fail === 0 ? 0 : 1)

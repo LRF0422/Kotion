@@ -1,5 +1,9 @@
 # 无状态后端 LLM 流式代理 —— 契约挖掘笔记
 
+> **已废弃（2026-12，本地优先改造）**：桌面端模型调用已改为客户端直连厂商
+> （`packages/core/src/ai/host/local-llm-transport.ts`），`/llm/stream` HTTP 端点及
+> 其桥接已删除。本文仅作为历史设计记录保留。
+
 > 只读研究笔记（未修改任何源码）。仓库：`/Users/leong/Desktop/knowledge/Kotion`。
 > 目标：agent loop 搬到浏览器/桌面客户端后，后端只保留**无状态 LLM 流式代理**（不跑循环、不存 run 状态）。
 > 本文所有结论附 `file:line`；「未确认」= 代码里没有直接证据。

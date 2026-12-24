@@ -1,6 +1,6 @@
 # Agent 客户端宿主化（存算分离）设计与迁移
 
-> 版本：v1（2026-12）。状态：**P0 契约已落地**（`packages/common/src/ai/host/`，77 项自检通过），
+> 版本：v1（2026-12）。状态：**P0 契约已落地**（`packages/common/src/ai/host/`，76 项自检通过），
 > P1 起未开始。本文是这次重构的**唯一决策来源**：实现与本文冲突时，先改本文再改代码。
 >
 > 前置阅读：[agent-kernel-spec.md](agent-kernel-spec.md)、
@@ -11,7 +11,8 @@
 > **本地优先改造后（2026-12）**：桌面端模型调用已改为**客户端直连厂商**（OpenAI-compatible /
 > Anthropic Messages，见 `packages/core/src/ai/host/local-llm-transport.ts` 与
 > [LOCAL_FIRST_REWRITE.md](../LOCAL_FIRST_REWRITE.md)），不再调用 `/llm/stream`。本文中
-> D1 的后端无状态 LLM 代理描述保留为历史/可选云设计，后端代理代码与相关计费闸门待后续清理。
+> D1 的后端无状态 LLM 代理描述保留为历史设计；HTTP 代理控制器/SSE bridge 已删除，
+> `LlmGateway` 仅供服务端内部摘要、画像抽取与目标评估使用。
 
 ---
 
@@ -590,7 +591,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 
 | 阶段 | 范围 | 验收（可执行） | 退出条件 |
 |---|---|---|---|
-| **P0（已完成）** | 设计 + 契约 | `pnpm --filter @kn/common check:agent-host` 77 项通过；无运行时改动 | 契约冻结 |
+| **P0（已完成）** | 设计 + 契约 | `pnpm --filter @kn/common check:agent-host` 76 项通过；无运行时改动 | 契约冻结 |
 | **P1 客户端引擎**（已完成） | `RunEngine`：主循环、状态机、工具挂起/恢复、checkpoint、事件追加、取消、截断续写 | 内存状态 API + 脚本化 LLM 的端到端测试：文本 run / 工具 run / 崩溃重放 / 取消 / 截断（`check:agent-runtime` 35 项） | 引擎能在无服务端 loop 的情况下跑完一个 run |
 | **P2 状态 API + UI 接线**（接近完成） | V52 + 全部端点；`host=client` 只建档；reconcile 排除 client run；取消走 heartbeat；checkpoint 保留客户端 schema 并可投影；`HostedAgentClient` 已通过 `configureAgentClientFactory` 注册，`useEditorAgent` 自动使用本地引擎。**剩：`seqCounters` 下线、RunStreamer gap、真实浏览器冒烟** | 客户端引擎接真 API 端到端；新建 run 100% host=client | 已完成代码路径切换 |
 | **P3 LLM 代理 + prompt/工具平权**（进行中） | `/llm/stream`、prompt 已落地；引擎内联 todos/scratchpad/run_state/memory/web/plan/delegate/wait/team 工具已落地；客户端会每 20s 认领无人执行的 client run | 工具矩阵逐项一致；目标/团队 run 能被在线客户端接管 | 客户端能力覆盖现有功能 |
@@ -674,7 +675,7 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `packages/common/src/ai/host/tool-call-accumulator.ts` | Java `ToolCallAccumulator` 的逐行为移植 |
 | `packages/common/src/ai/host/state-client.ts` | `AgentHostStateApi` 接口（由 `@kn/core` 实现） |
 | `packages/common/src/ai/host/host.ts` | host 身份/能力、接管能力差异、后台 host 选择 |
-| `packages/common/src/ai/host/host-contract.check.ts` | 77 项契约自检 |
+| `packages/common/src/ai/host/host-contract.check.ts` | 76 项契约自检 |
 | `packages/common/src/ai/host/engine/run-engine.ts` | 客户端 run 引擎（P1）：主循环、工具挂起/恢复、checkpoint、取消、截断续写 |
 | `packages/common/src/ai/host/engine/journal.ts` | 事件追加：本地 seq、批量、响应丢失幂等 |
 | `packages/common/src/ai/host/engine/in-memory-state.ts` | 测试用状态 API（强制 fence/CAS/幂等） |
@@ -694,9 +695,9 @@ TS 里必须变成 `Promise.race([nextInput(), deadlineTimer, cancelPromise])`�
 | `backend/.../script/migration/V52__agent_host.sql` | 租约/信封/输入/事件批次/终态/在线客户端 6 表 + 幂等 ALTER |
 | `backend/.../core/host/*` | 租约、事件追加 CAS、checkpoint、inputs、finalize 的服务端实现 |
 | `backend/.../core/web/AgentHostController.java` | 状态 API 端点（claim/heartbeat/release/events/checkpoint/finalize/inputs/todos/state） |
-| `backend/.../core/web/LlmStreamController.java` | 无状态 LLM SSE 代理 + 16 项单测 |
+| ~~`backend/.../core/web/LlmStreamController.java`~~ | 已删除；桌面端改为直连厂商，`LlmGateway` 仅供服务端内部摘要/画像/目标评估 |
 
-验证：`pnpm --filter @kn/common check:agent-host`（77 passed）、
+验证：`pnpm --filter @kn/common check:agent-host`（76 passed）、
 `pnpm --filter @kn/common check:agent-runtime`（112 passed）、
 `pnpm --filter @kn/common check:agent-manager`（24 passed）。
 

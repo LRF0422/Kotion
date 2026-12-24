@@ -406,7 +406,6 @@ export const AGENT_HOST_APIS = {
     PENDING_INPUTS: { method: 'GET', url: '/runs/:runId/inputs', name: 'List Pending Run Inputs' },
     ACK_INPUTS: { method: 'POST', url: '/runs/:runId/inputs/ack', name: 'Acknowledge Run Inputs' },
     ACTIVE_RUNS: { method: 'GET', url: '/runs', name: 'List Active Runs' },
-    LLM_STREAM: { method: 'POST', url: '/llm/stream', name: 'Stateless LLM Stream' },
     /** One client-triggered goal round: dispatch due goals, settle finished runs. */
     GOAL_TICK: { method: 'POST', url: '/goals/tick', name: 'Goal Tick' },
     /** One client-triggered team round: settle member runs, wake idle agents. */

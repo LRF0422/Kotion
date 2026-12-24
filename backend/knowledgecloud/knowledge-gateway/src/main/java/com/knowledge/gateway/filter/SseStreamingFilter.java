@@ -47,19 +47,15 @@ public class SseStreamingFilter implements GlobalFilter, Ordered {
 
     /**
      * Checks if the request path is likely to produce an SSE response.
-     * Includes the AgentCore run event stream
-     * ({@code /api/agent/v1/runs/{id}/events},
-     * also served through resume) and the stateless LLM proxy
-     * ({@code /api/agent/v1/llm/stream}) — these previously fell through and
-     * relied on the global X-Accel-Buffering header alone, which is not enough:
-     * a buffered {@code llm/stream} response turns the typewriter effect into
-     * "nothing, then everything" and inflates TTFT.
+     * Includes the AgentCore run event stream ({@code /api/agent/v1/runs/{id}/events},
+     * also served through resume). The stateless {@code /llm/stream} proxy was
+     * removed when clients moved to direct provider calls; the remaining provider
+     * paths stay listed for any gateway-routed streaming endpoint.
      */
     private boolean isSsePath(String path) {
         return path != null && (path.contains("/chat/completions")
                 || path.contains("/completions")
                 || path.contains("/api/agent/v1/runs")
-                || path.contains("/llm/")
                 || path.startsWith("/ws/"));
     }
 

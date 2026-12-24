@@ -385,7 +385,8 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
 
 agent 循环、子 agent、目标与团队调度正在从 `knowledge-agent-skills` 迁到客户端执行；
 后端保留**状态存储** + 出网能力端点（web_search/web_fetch）；桌面端 AI 已直连厂商，
-不再调用后端的无状态 LLM 流式代理（代理代码待清理/仅可能供可选云模块使用）。
+不再调用后端的无状态 LLM 流式代理；`/llm/stream` 控制器已删除，`LlmGateway` 仅供服务端内部
+摘要 / 画像抽取 / 目标评估使用。
 单写者靠服务端租约 + `fencingToken`，事件由客户端编号、服务端用 `baseSeq` CAS 裁决。
 
 - 契约与引擎：`packages/common/src/ai/host/`（类型/状态机/围栏/RunEngine/prompt/native-tools，112 项自检）
