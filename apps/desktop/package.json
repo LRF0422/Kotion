@@ -33,7 +33,6 @@
         "@kn/plugin-api-client": "workspace:*",
         "@kn/plugin-bitable": "workspace:*",
         "@kn/plugin-block-reference": "workspace:*",
-        "@kn/plugin-github": "workspace:*",
         "@kn/plugin-logicflow": "workspace:*",
         "@kn/plugin-main": "workspace:*",
         "@kn/plugin-plugin-studio": "workspace:*",

@@ -98,7 +98,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
 
 /**
  * Production packages only bundle the host-owned system plugins; optional
- * plugins (GitHub, AI, bitable, …) are loaded at runtime by PluginManager from
+ * plugins (AI, bitable, …) are loaded at runtime by PluginManager from
  * the user's installed plugins. Development still bundles them for convenience.
  */
 const loadInitialPlugins = async () => {

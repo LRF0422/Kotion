@@ -152,9 +152,9 @@ expectCode(
     'bad policy',
 )
 
-assert(isPluginTaskConversation('plugin-task-github-task-1'), 'task session prefix should match')
-assert(!isPluginTaskConversation('plugin-github-task-1'), 'ordinary plugin conversations are not task sessions')
-assert(pluginTaskConversationId('@kn/github', 'task-1').startsWith('plugin-task-kn_github-'),
+assert(isPluginTaskConversation('plugin-task-demo-task-1'), 'task session prefix should match')
+assert(!isPluginTaskConversation('plugin-demo-task-1'), 'ordinary plugin conversations are not task sessions')
+assert(pluginTaskConversationId('@kn/demo', 'task-1').startsWith('plugin-task-kn_demo-'),
     'task conversation ids should use the shared, sanitized prefix')
 
 console.log('[plugin-runtime] checks passed')

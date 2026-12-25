@@ -836,7 +836,7 @@ export class PluginManager {
      * (non-fatal — see `PluginInitResult.failures`), but it also means a plugin
      * the application already runs is needlessly fetched and evaluated, and the
      * user is told about a failure that is not one. A developer who installed the
-     * market builds of `Bitable` / `GitHub` would otherwise see a degraded-boot
+     * market builds of `Bitable` / `Zhihu` would otherwise see a degraded-boot
      * warning every time, even though the bundled source copies are active.
      *
      * Normalizing both sides answers the question the caller actually asks — "does
