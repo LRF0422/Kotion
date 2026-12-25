@@ -13,8 +13,8 @@
  * an eager editor guard: a factory that really needs the document must not be
  * registered where there is none (that produced the
  * "Cannot read properties of undefined (reading 'state')" failures). A group
- * declared `any`/`workspace` is editor-OPTIONAL instead, so a connector like
- * zhihu can answer a workspace-scope run without a live document — its
+ * declared `any`/`workspace` is editor-OPTIONAL instead, so a read-only
+ * connector can answer a workspace-scope run without a live document — its
  * factories already ignore the editor they are handed.
  *
  * @deprecated Author `AgentToolDefinition` directly for new capabilities.

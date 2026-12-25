@@ -38,7 +38,6 @@
         "@kn/plugin-plugin-studio": "workspace:*",
         "@kn/plugin-speech-to-text": "workspace:*",
         "@kn/plugin-theme": "workspace:*",
-        "@kn/plugin-zhihu": "workspace:*",
         "@kn/ui": "workspace:*",
         "@types/better-sqlite3": "^9.6.0",
         "@types/fs-extra": "^11.0.4",

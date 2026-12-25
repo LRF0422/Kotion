@@ -128,7 +128,7 @@ function checkLegacyAdapter(): void {
     }
     assert.throws(() => noEditor.tools![0].create(ctx(undefined)))
 
-    // A scope-wide group is editor-OPTIONAL: an editor-free connector (zhihu)
+    // A scope-wide group is editor-OPTIONAL: an editor-free connector
     // must instantiate in a workspace run, otherwise its agent would advertise
     // tool names no run can execute. The factory still receives whatever editor
     // the context has — here, none.

@@ -7,7 +7,6 @@ import { theme } from '@kn/plugin-theme'
 import { speechToText } from '@kn/plugin-speech-to-text'
 import { logicFlow } from '@kn/plugin-logicflow'
 import { apiClient } from '@kn/plugin-api-client'
-import { zhihu } from '@kn/plugin-zhihu'
 import { pluginStudio } from '@kn/plugin-plugin-studio'
 
 /**
@@ -28,6 +27,5 @@ export const bundledPlugins = [
     speechToText,
     // logicFlow,
     // apiClient,
-    zhihu,
     pluginStudio,
 ]
