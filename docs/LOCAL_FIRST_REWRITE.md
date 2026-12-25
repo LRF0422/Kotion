@@ -173,6 +173,9 @@
       `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
       `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端只保留无状态 web
       能力、用量/订阅统计与可选云模块。
+- [x] 可选云登录不再强制：退出登录、修改密码、离开组织、401/过期会话只清除云端身份并留在
+      本地工作区；`/login` 只由用户主动点击登录入口打开（供账号/会员/协作可选云使用）。
+      自测 `pnpm check:local-auth`。
 - [x] AI 已安装技能迁到 StorageService：`StorageServiceSkillStorage` 写 `app.skills`
       （StorageService/SQLite），旧 `kn_installed_skills` 首次加载迁移后删除；无 storage 时
       回退 `LocalSkillStorage`，API/Hybrid 适配器仅在显式 `apiBase` 时使用。
@@ -189,4 +192,4 @@
       服务端 LLM/模型目录/已保存技能。
 - 更新 CLAUDE.md / docs/LOCAL_FIRST.md / README，删除 “Web 端”、“云同步开关” 的过时描述
 - 端到端验证：无网络启动、新建空间/页面、编辑/保存/重启、附件、搜索、AI、插件重启后仍存在
-- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:models`、`check:skill-registry`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`
+- 测试：`check:local-first`、`check:agent-memory`、`check:agent-profile`、`check:agent-summary`、`check:agent-team`、`check:agent-goals`、`check:agent-run-store`、`check:plugin-boot`、`check:plugin-hub`、`check:plugin-bundle-store`、`check:plugin-bundle-persistence`、`check:plugin-secrets`、`check:models`、`check:local-auth`、`check:skill-registry`、`check:session-cache`、`check:session-merge`、`check:storage`、`check:desktop-capabilities`、`test:storage:electron`

@@ -219,7 +219,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
                 void signOut()
                     .catch(() => undefined)
                     .finally(() => {
-                        window.location.href = "/login";
+                        window.location.href = "/";
                         // If navigation is blocked (e.g. an embedded host), do
                         // not leave every later "log out" click latched.
                         setLoggingOut(false);

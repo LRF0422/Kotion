@@ -81,7 +81,7 @@ export const MobileTabBar: React.FC = () => {
             // signOut() also clears the remembered account and the desktop
             // keychain entry, so the next visitor does not get auto-logged in.
             void signOut().finally(() => {
-                window.location.href = "/login";
+                window.location.href = "/";
             });
         });
     }, []);

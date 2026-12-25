@@ -162,7 +162,7 @@ export const MyAccount: React.FC = () => {
             // The old password is now invalid: drop the remembered copy too so
             // auto-login cannot retry it.
             await signOut();
-            window.location.assign('/login');
+            window.location.assign("/");
         } finally {
             setPasswordSaving(false);
         }

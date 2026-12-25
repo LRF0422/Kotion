@@ -174,7 +174,7 @@ export const Member: React.FC = () => {
         // Leaving the organization ends this sign-in; drop the remembered
         // credentials with it.
         await signOut();
-        window.location.assign("/login");
+        window.location.assign("/");
     };
 
     const copyInvitationLink = async () => {

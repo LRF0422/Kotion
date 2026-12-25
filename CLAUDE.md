@@ -209,6 +209,9 @@ pnpm clean:packages         # Clean all dist directories
   插件市场（Shop）也按登录态降级：未登录只显示本地插件管理，登录后才加载云市场。
   AgentAutomation 本地可用（本地目标与团队）。
   本地 `SpacePageService` 不再暴露 members/collaboration/shares。
+  登录页只由用户主动点击「登录」进入；退出登录、修改密码、离开组织、401/过期会话都留在
+  本地工作区，不再强制跳 `/login`。旧 token/会话过期只清除可选云身份。自测
+  `pnpm check:local-auth`。
 - **后端清理**：服务端 `ThreadSummarizer`、画像抽取/存储/API（`ProfileExtractionService`、
   `ProfileExtractor`、`ProfileInjector`、`ProfileStore`、`UserProfileController` 及实体/mapper）
   已删除；Goal 的 `GoalService`/`GoalEvaluator`/`GoalScheduler`/`GoalController`、`AgentGoal*`

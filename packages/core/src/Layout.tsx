@@ -428,12 +428,20 @@ export function Layout({ onPluginsReady }: LayoutProps) {
         }
 
         const tokenContext = getTokenContextState(token)
+        const clearOptionalCloudIdentity = () => {
+            clearTokens()
+            dispatch({ type: 'UPDATE_USER', payload: undefined })
+            dispatch({ type: 'UPDATE_CONTEXTS', payload: { availableContexts: [], currentContextId: undefined } })
+        }
         const handleIdentityError = (e: any) => {
-            logger.error('Failed to load current account context', e)
             if (e?.response?.status === 401 || e?.code === 401) {
-                clearTokens()
-                navigator.go({ to: '/login' })
+                // Account cloud is optional: an expired/stale token must not
+                // replace the local workspace with the login page.
+                logger.info('Optional cloud session expired; staying in the local workspace')
+                clearOptionalCloudIdentity()
+                return
             }
+            logger.error('Failed to load current account context', e)
         }
         useApi(APIS.GET_ME).then(meRes => {
             dispatch({ type: 'UPDATE_USER', payload: meRes.data })
@@ -454,8 +462,7 @@ export function Layout({ onPluginsReady }: LayoutProps) {
                     window.location.assign('/')
                 } catch (error) {
                     logger.error('Unable to recover an unavailable authorization context', error)
-                    clearTokens()
-                    navigator.go({ to: '/login' })
+                    clearOptionalCloudIdentity()
                 }
                 return
             }

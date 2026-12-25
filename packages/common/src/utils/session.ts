@@ -60,16 +60,14 @@ export function isSessionRedirecting(): boolean {
     return isRedirecting
 }
 
-function redirectToLogin(): void {
+function dropExpiredSession(): void {
     clearTokens()
-    if (typeof window !== 'undefined') {
-        window.location.href = '/login'
-    }
 }
 
 /** Called when the session is definitively expired (refresh failed or no
- *  refresh token). Shows the injected prompt if available, otherwise redirects.
- *  Guarded so only one prompt appears even when many 401s arrive at once. */
+ *  refresh token). Shows the injected prompt if available; otherwise clears the
+ *  cloud session and leaves the local workspace in place. Guarded so only one
+ *  prompt appears even when many 401s arrive at once. */
 export function handleSessionExpired(): void {
     if (isRedirecting) return
     isRedirecting = true
@@ -77,7 +75,7 @@ export function handleSessionExpired(): void {
     if (_sessionExpiredHandler) {
         _sessionExpiredHandler()
     } else {
-        redirectToLogin()
+        dropExpiredSession()
     }
 }
 
