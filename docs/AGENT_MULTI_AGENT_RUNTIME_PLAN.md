@@ -381,6 +381,10 @@ AgentConversationController（宿主持有，每会话一个，随应用生命�
 
 ## 6. 事件总线 v2
 
+> **事件唤醒的细化重设计**（持久收件箱、lane、claim→run、任务/目标/团队接入）见
+> [AGENT_EVENT_WAKE_REDESIGN.md](AGENT_EVENT_WAKE_REDESIGN.md)。本节保留为背景与目标；
+> 与本文冲突的调度细节以新文为准。
+
 ### 6.1 事件信封
 
 ```ts
