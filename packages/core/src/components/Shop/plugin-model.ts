@@ -46,6 +46,19 @@ export const pluginRuntimeIdentity = (
   plugin: { pluginKey?: string; name?: string } | null | undefined,
 ): string => plugin?.pluginKey?.trim() || plugin?.name?.trim() || '';
 
+/**
+ * Whether an installed record is behind the version the backend marks as its
+ * active copy. The installed list can carry more than one version; the active
+ * one differs from the record id the UI is looking at when an update is ready.
+ */
+export const isPluginUpdateAvailable = (
+  plugin: Pick<PluginVersionRecord, "id" | "activeVersionId">,
+): boolean =>
+  Boolean(
+    plugin.activeVersionId &&
+      String(plugin.activeVersionId) !== String(plugin.id),
+  );
+
 export interface PluginVersionDescription {
   label?: string;
   content?: JSONContent | string | null;
@@ -62,6 +75,7 @@ export interface PluginRecord {
   maintainer?: string;
   category?: SerializedEnum;
   currentVersionId?: string | number;
+  currentVersionNumber?: string;
   currentVersion?: PluginVersionRecord;
   installeddVersions?: PluginVersionRecord[];
   installStatus?: SerializedEnum;

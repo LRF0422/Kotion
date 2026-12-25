@@ -243,6 +243,12 @@ export const resources = {
         featured: "精选推荐",
         "all-plugins": "全部插件",
         results: "搜索结果",
+        "recently-added": "最近收录",
+        "recent-hide": "隐藏此区块",
+        "recent-show": "显示最近收录",
+        "scroll-left": "向左滚动",
+        "scroll-right": "向右滚动",
+        repository: "打开仓库",
         install: "安装",
         installed: "已安装",
         active: "已启用",
@@ -277,9 +283,16 @@ export const resources = {
         },
       },
       pluginHub: {
-        title: "插件中心",
+        title: "插件市场",
+        subtitle: "发现社区插件，扩展 Kotion 的能力",
         detailBreadcrumb: "插件详情",
-        back: "返回插件中心",
+        back: "返回插件市场",
+        submit: "提交插件",
+        tabs: {
+          discover: "发现",
+          installed: "已安装",
+          updatesAvailable: "有可用更新",
+        },
         publish: "发布插件",
         manage: "管理插件",
         openInstalled: "已安装",
@@ -360,7 +373,7 @@ export const resources = {
           notFound: "未找到该插件",
           notFoundDesc: "它可能已被移除或尚未发布",
           retry: "重试",
-          back: "返回插件中心",
+          back: "返回插件市场",
           documentation: "插件介绍",
           docsEmpty: "暂无介绍内容",
           docsEmptyDesc: "开发者尚未为这个版本添加说明",
@@ -394,6 +407,31 @@ export const resources = {
         update: {
           success: "插件已更新",
           failed: "更新失败，请稍后重试",
+        },
+        local: {
+          source: {
+            dev: "本地开发",
+            installed: "市场安装",
+            system: "内置",
+          },
+          empty: "还没有安装本地插件",
+          emptyHint: "登录后可从插件市场安装，或通过插件开发台安装本地构建。",
+          desktopOnly: "桌面",
+          storedTitle: "已保存但未激活",
+          storedDesc:
+            "以下插件保存在本机但当前未激活（可能加载失败或尚未恢复）。移除后可重新安装。",
+          inactive: "未激活",
+          removeStored: "移除",
+          removeStoredSuccess: "已移除未激活插件",
+          removeStoredFailed: "移除失败，请重试",
+          marketplaceRequiresLogin:
+            "插件市场需要登录；本地已安装插件仍可离线管理和使用。",
+          removeStoredTitle: "移除未激活插件",
+          removeStoredDesc:
+            "移除 {{name}} 的本地保存？该插件当前未激活，移除后需要重新安装才能使用。",
+          removeStoredConfirm: "移除",
+          uninstallDesc:
+            "卸载 {{name}}？插件及其本地配置将从本机移除，重启后不会加载。",
         },
       },
       messageBox: {
@@ -1472,6 +1510,10 @@ export const resources = {
           models: "模型 ID（逗号分隔）",
           secretsUnavailable: "系统钥匙串不可用，API Key 将以明文保存到本地数据库。",
         },
+        localPlugins: {
+          title: "本地插件",
+          desc: "已安装在当前设备上的插件；无需登录即可使用和管理。",
+        },
         localData: {
           title: "本地数据",
           desc: "桌面端所有数据都保存在本机 SQLite，不向云端同步",
@@ -2119,6 +2161,12 @@ export const resources = {
         featured: "Featured",
         "all-plugins": "All plugins",
         results: "Results",
+        "recently-added": "Recently added",
+        "recent-hide": "Hide this block",
+        "recent-show": "Show recently added",
+        "scroll-left": "Scroll left",
+        "scroll-right": "Scroll right",
+        repository: "Open repository",
         install: "Install",
         installed: "Installed",
         active: "Active",
@@ -2153,9 +2201,16 @@ export const resources = {
         },
       },
       pluginHub: {
-        title: "Plugin Hub",
+        title: "Plugin Market",
+        subtitle: "Discover community plugins for Kotion",
         detailBreadcrumb: "Plugin details",
-        back: "Back to Plugin Hub",
+        back: "Back to Plugin Market",
+        submit: "Submit a plugin",
+        tabs: {
+          discover: "Discover",
+          installed: "Installed",
+          updatesAvailable: "Updates are available",
+        },
         publish: "Publish plugin",
         manage: "Manage plugins",
         openInstalled: "Installed",
@@ -2238,7 +2293,7 @@ export const resources = {
           notFound: "Plugin not found",
           notFoundDesc: "It may have been removed or is not yet published",
           retry: "Retry",
-          back: "Back to Plugin Hub",
+          back: "Back to Plugin Market",
           documentation: "Plugin overview",
           docsEmpty: "No documentation yet",
           docsEmptyDesc: "The developer has not added notes for this version",
@@ -2278,6 +2333,32 @@ export const resources = {
         update: {
           success: "Plugin updated",
           failed: "Update failed. Please try again.",
+        },
+        local: {
+          source: {
+            dev: "Local dev",
+            installed: "Marketplace",
+            system: "Built-in",
+          },
+          empty: "No local plugins installed yet",
+          emptyHint:
+            "Sign in to install from the marketplace, or install a local build through Plugin Studio.",
+          desktopOnly: "Desktop",
+          storedTitle: "Saved but inactive",
+          storedDesc:
+            "These plugins are saved on this device but are not active right now (they may have failed to load or not yet been restored). Remove one to reinstall it later.",
+          inactive: "Inactive",
+          removeStored: "Remove",
+          removeStoredSuccess: "Inactive plugin removed",
+          removeStoredFailed: "Could not remove the plugin. Please try again.",
+          marketplaceRequiresLogin:
+            "The plugin marketplace requires signing in. Local plugins can still be managed and used offline.",
+          removeStoredTitle: "Remove inactive plugin",
+          removeStoredDesc:
+            "Remove the local copy of {{name}}? It is currently inactive and would need to be reinstalled to use it.",
+          removeStoredConfirm: "Remove",
+          uninstallDesc:
+            "Uninstall {{name}}? The plugin and its local configuration will be removed from this device and will not load after restarting.",
         },
       },
       messageBox: {
@@ -3373,6 +3454,10 @@ export const resources = {
           clearKey: "Clear",
           models: "Model ids (comma separated)",
           secretsUnavailable: "The system keychain is unavailable; API keys will be stored unencrypted in the local database.",
+        },
+        localPlugins: {
+          title: "Local plugins",
+          desc: "Plugins installed on this device; available and manageable without signing in.",
         },
         localData: {
           title: "Local data",

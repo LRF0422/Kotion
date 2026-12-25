@@ -287,6 +287,19 @@ export const PluginDetail: React.FC = () => {
   return (
     <div className="min-h-full">
       <div className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 md:px-6 md:py-6 lg:px-8">
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={backToHub}
+          >
+            <ArrowLeft className="size-3.5" />
+            {t("pluginHub.title")}
+          </Button>
+          <span aria-hidden="true">/</span>
+          <span>{t("pluginHub.detailBreadcrumb")}</span>
+        </div>
         <PluginDetailHero
           plugin={plugin}
           iconUrl={plugin.icon ? usePath(plugin.icon) : undefined}

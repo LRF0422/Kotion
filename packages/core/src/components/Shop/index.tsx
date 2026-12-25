@@ -12,7 +12,6 @@ import {
   usePluginState,
   useSelector,
   useTranslation,
-  useUploadFile,
 } from "@kn/common";
 import { AlertCircle, Loader2, Trash2 } from "@kn/icon";
 import {
@@ -24,13 +23,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Button,
-  Sheet,
-  SheetContent,
-  SheetTitle,
-  cn,
   toast,
-  useResponsive,
 } from "@kn/ui";
 import React, {
   useCallback,
@@ -40,10 +33,14 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { InstalledExtensionsSidebar } from "./InstalledExtensionsSidebar";
+import { InstalledPluginsPanel } from "./InstalledPluginsPanel";
 import { LocalPluginManager } from "./LocalPluginManager";
-import { PluginHubTopBar } from "./PluginHubTopBar";
-import { PluginVersionRecord, pluginRuntimeIdentity } from "./plugin-model";
+import { PluginMarketHead, type PluginMarketTab } from "./PluginMarketHead";
+import {
+  isPluginUpdateAvailable,
+  PluginVersionRecord,
+  pluginRuntimeIdentity,
+} from "./plugin-model";
 
 /**
  * Plugin hub route. Signed-out users get the local, offline plugin list; the
@@ -62,16 +59,13 @@ export const PluginHub: React.FC = () => {
   );
 };
 
-const SIDEBAR_STORAGE_KEY = "kn:plugin-sidebar-collapsed";
 const pluginVersionKey = (plugin: PluginVersionRecord) =>
   String(plugin.id ?? plugin.subjectId ?? plugin.pluginKey ?? plugin.name);
 
 export const Shop: React.FC = () => {
-  const { isMobile, isTablet } = useResponsive();
   const { t } = useTranslation();
   const navigator = useNavigator();
   const location = useLocation();
-  const { usePath } = useUploadFile();
   const { pluginManager } = useContext(AppContext);
   const { loadedPluginNames, incompatiblePlugins } = usePluginState();
 
@@ -81,24 +75,23 @@ export const Shop: React.FC = () => {
   const [installedLoading, setInstalledLoading] = useState(true);
   const [installedError, setInstalledError] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
-  const [keyword, setKeyword] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingUpdateId, setPendingUpdateId] = useState<string>();
   const [pendingUninstallId, setPendingUninstallId] = useState<string>();
   const [pluginToUninstall, setPluginToUninstall] =
     useState<PluginVersionRecord>();
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1",
-  );
-  const outletScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const suppressNextPluginEventRef = useRef(false);
 
   const currentPluginId = useMemo(() => {
     const match = /^\/plugin-hub\/([^/]+)/.exec(location.pathname);
     return match?.[1];
   }, [location.pathname]);
+
+  const activeTab: PluginMarketTab =
+    !currentPluginId &&
+    new URLSearchParams(location.search).get("tab") === "installed"
+      ? "installed"
+      : "discover";
 
   const loadInstalled = useCallback(async (background = false) => {
     if (!background) setInstalledLoading(true);
@@ -132,34 +125,29 @@ export const Shop: React.FC = () => {
   }, [loadInstalled]);
 
   useEffect(() => {
-    outletScrollRef.current?.scrollTo({ top: 0 });
-  }, [location.pathname]);
-
-  const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((current) => {
-      const next = !current;
-      try {
-        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // Persistence is optional; the in-memory state still works.
-      }
-      return next;
-    });
-  }, []);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [location.pathname, location.search]);
 
   const navigateToPlugin = useCallback(
     (plugin: PluginVersionRecord) => {
       if (!plugin.subjectId) return;
       navigator.go({ to: `/plugin-hub/${plugin.subjectId}` });
-      setSidebarOpen(false);
     },
     [navigator],
   );
 
   const browseMarketplace = useCallback(() => {
     navigator.go({ to: "/plugin-hub" });
-    setSidebarOpen(false);
   }, [navigator]);
+
+  const selectTab = useCallback(
+    (tab: PluginMarketTab) => {
+      navigator.go({
+        to: tab === "installed" ? "/plugin-hub?tab=installed" : "/plugin-hub",
+      });
+    },
+    [navigator],
+  );
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -215,37 +203,10 @@ export const Shop: React.FC = () => {
     }
   }, [loadInstalled, pluginManager, pluginToUninstall, t]);
 
-  const sidebar = (
-    <InstalledExtensionsSidebar
-      plugins={installedPlugins}
-      keyword={keyword}
-      loading={installedLoading}
-      error={installedError}
-      refreshing={refreshing}
-      currentPluginId={currentPluginId}
-      loadedPluginNames={loadedPluginNames}
-      incompatiblePlugins={incompatiblePlugins}
-      pendingUpdateId={pendingUpdateId}
-      pendingUninstallId={pendingUninstallId}
-      collapsed={isTablet && sidebarCollapsed}
-      showUtilityActions={isMobile}
-      resolveIcon={(path) => (path ? usePath(path) : "")}
-      onKeywordChange={setKeyword}
-      onRefresh={handleRefresh}
-      onRetry={() => void loadInstalled()}
-      onBrowse={browseMarketplace}
-      onNavigate={navigateToPlugin}
-      onUpdate={handleUpdate}
-      onUninstall={setPluginToUninstall}
-      onToggleCollapsed={isTablet ? toggleSidebar : undefined}
-    />
+  const installedHasUpdate = useMemo(
+    () => installedPlugins.some(isPluginUpdateAvailable),
+    [installedPlugins],
   );
-
-  const contentColumns = isTablet
-    ? sidebarCollapsed
-      ? "grid-cols-[56px_minmax(0,1fr)]"
-      : "grid-cols-[272px_minmax(0,1fr)]"
-    : "grid-cols-[288px_minmax(0,1fr)]";
 
   const uninstalling = Boolean(
     pluginToUninstall &&
@@ -254,39 +215,39 @@ export const Shop: React.FC = () => {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-background">
-      <PluginHubTopBar
-        installedCount={installedPlugins.length}
-        onOpenInstalled={() => setSidebarOpen(true)}
-      />
-
-      <div
-        className={cn(
-          "min-h-0 flex-1",
-          isMobile ? "flex" : cn("grid", contentColumns),
-        )}
-      >
-        {isMobile ? (
-          <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-            <SheetContent
-              side="left"
-              className="w-[min(88vw,340px)] p-0 sm:max-w-none"
-            >
-              <SheetTitle className="sr-only">
-                {t("pluginHub.sidebar.title")}
-              </SheetTitle>
-              <div className="h-[100dvh] pb-safe pt-safe">{sidebar}</div>
-            </SheetContent>
-          </Sheet>
-        ) : (
-          <div className="h-full min-h-0 overflow-hidden">{sidebar}</div>
-        )}
-
-        <div
-          ref={outletScrollRef}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto"
-        >
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+        {currentPluginId ? (
           <Outlet />
-        </div>
+        ) : (
+          <>
+            <PluginMarketHead
+              activeTab={activeTab}
+              installedCount={installedPlugins.length}
+              installedHasUpdate={installedHasUpdate}
+              onTabChange={selectTab}
+            />
+            {activeTab === "installed" ? (
+              <InstalledPluginsPanel
+                plugins={installedPlugins}
+                loading={installedLoading}
+                error={installedError}
+                refreshing={refreshing}
+                loadedPluginNames={loadedPluginNames}
+                incompatiblePlugins={incompatiblePlugins}
+                pendingUpdateId={pendingUpdateId}
+                pendingUninstallId={pendingUninstallId}
+                onRefresh={handleRefresh}
+                onRetry={() => void loadInstalled()}
+                onBrowse={browseMarketplace}
+                onNavigate={navigateToPlugin}
+                onUpdate={handleUpdate}
+                onUninstall={setPluginToUninstall}
+              />
+            ) : (
+              <Outlet />
+            )}
+          </>
+        )}
       </div>
 
       <AlertDialog
