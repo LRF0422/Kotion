@@ -173,8 +173,9 @@
       `AgentRunDiscoveryController` 及其映射测试。桌面端 `HostedAgentClient` 始终使用本地
       `LocalAgentState`（无存储时内存），不再回退 HTTP state API；服务端只保留无状态 web
       能力、用量/订阅统计与可选云模块。
-- [x] 可选云登录不再强制：退出登录、修改密码、离开组织、401/过期会话只清除云端身份并留在
-      本地工作区；`/login` 只由用户主动点击登录入口打开（供账号/会员/协作可选云使用）。
+- [x] 可选云登录不再强制且不离开本地工作区：用户菜单/账户设置的登录、注册入口打开
+      `AuthDialog`（登录/注册在对话框内切换）；退出登录、修改密码、离开组织、401/过期会话
+      只清除云端身份并留在本地工作区。独立 `/login`、`/sign-up` 路由仅保留给旧链接/邀请回退。
       自测 `pnpm check:local-auth`。
 - [x] AI 已安装技能迁到 StorageService：`StorageServiceSkillStorage` 写 `app.skills`
       （StorageService/SQLite），旧 `kn_installed_skills` 首次加载迁移后删除；无 storage 时

@@ -28,7 +28,16 @@ import {
 import { recordSignIn } from "../../auth/last-sign-in"
 
 
-export function Login() {
+export interface LoginProps {
+    /** Render the form inside a dialog instead of the full-page shell. */
+    embedded?: boolean;
+    /** Called after a successful embedded sign-in (the route version navigates). */
+    onSuccess?: () => void;
+    /** Embedded sign-up switch; the full page keeps its link to /sign-up. */
+    onSwitchToSignUp?: () => void;
+}
+
+export function Login({ embedded = false, onSuccess, onSwitchToSignUp }: LoginProps = {}) {
 
     const [loading, setLoading] = useState(false)
     const [loginSuccess, setLoginSuccess] = useState(false)
@@ -134,8 +143,13 @@ export function Login() {
             // Always enter the workspace. First-run onboarding is handled in-app by
             // TourHost (auto-starts the welcome tour for users who haven't seen it).
             setLoginSuccess(true)
-            // Small delay so the overlay paints before React starts unmounting Login
-            setTimeout(() => navigate(getRedirectTarget()), 150)
+            // Small delay so the overlay paints before React starts unmounting Login.
+            // The embedded dialog closes and reloads the local workspace; it must
+            // never navigate to the standalone /login page.
+            setTimeout(() => {
+                if (embedded) onSuccess?.()
+                else navigate(getRedirectTarget())
+            }, 150)
         } catch (e: any) {
             const credentialError = isCredentialError(e)
             if (isAutoAttempt) {
@@ -211,7 +225,7 @@ export function Login() {
 
 
     return (
-        <div className="w-full lg:grid h-screen lg:grid-cols-[1fr_460px] bg-background">
+        <div className={embedded ? "w-full bg-background" : "w-full lg:grid h-screen lg:grid-cols-[1fr_460px] bg-background"}>
             {/* Login success transition overlay */}
             {loginSuccess && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background">
@@ -227,13 +241,13 @@ export function Login() {
             )}
 
             {/* Theme & Language Toggle */}
-            <div className="absolute top-4 right-4 flex items-center gap-2 z-50">
+            <div className={embedded ? "hidden" : "absolute top-4 right-4 flex items-center gap-2 z-50"}>
                 <ModeToggle />
                 <LanguageToggle />
             </div>
 
             {/* Left Side - Brand Panel (Notion-style) */}
-            <div className="hidden lg:flex relative overflow-hidden bg-muted/30 dark:bg-muted/10 border-r border-border">
+            <div className={embedded ? "hidden" : "hidden lg:flex relative overflow-hidden bg-muted/30 dark:bg-muted/10 border-r border-border"}>
                 {/* Decorative background — dot grid + soft radial accents */}
                 <svg className="absolute inset-0 w-full h-full opacity-[0.4] dark:opacity-[0.2]" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                     <defs>
@@ -358,10 +372,10 @@ export function Login() {
             </div>
 
             {/* Right Side - Login Form */}
-            <div className="flex items-center justify-center py-12 px-6 sm:px-8 bg-background border-l border-border">
+            <div className={embedded ? "w-full bg-background px-6 py-8 sm:px-8" : "flex items-center justify-center py-12 px-6 sm:px-8 bg-background border-l border-border"}>
                 <div className="mx-auto w-full max-w-[340px] space-y-7 animate-fade-in">
                     {/* Mobile Logo (shown on small screens only) */}
-                    <div className="lg:hidden text-center mb-6">
+                    <div className={embedded ? "text-center mb-6" : "lg:hidden text-center mb-6"}>
                         <h2 className="text-xl font-semibold tracking-tight">Knowledge</h2>
                     </div>
 
@@ -543,9 +557,19 @@ export function Login() {
 
                             <div className="text-center text-sm text-muted-foreground pt-1">
                                 {t("auth.login.noAccount")}{' '}
-                                <Link to="/sign-up" className="text-primary font-medium hover:text-primary/80 transition-colors">
-                                    {t("auth.login.signUpLink")}
-                                </Link>
+                                {embedded && onSwitchToSignUp ? (
+                                    <button
+                                        type="button"
+                                        onClick={onSwitchToSignUp}
+                                        className="text-primary font-medium hover:text-primary/80 transition-colors"
+                                    >
+                                        {t("auth.login.signUpLink")}
+                                    </button>
+                                ) : (
+                                    <Link to="/sign-up" className="text-primary font-medium hover:text-primary/80 transition-colors">
+                                        {t("auth.login.signUpLink")}
+                                    </Link>
+                                )}
                             </div>
                         </form>
                     </Form>

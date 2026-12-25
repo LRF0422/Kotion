@@ -30,6 +30,7 @@ import {
     toast,
 } from "@kn/ui";
 import React, { useEffect, useRef, useState } from "react";
+import { AuthDialog } from "../../AuthDialog";
 import { SettingsPanel, SettingsRow, SettingsSection } from "./primitives";
 
 type ProfileDraft = UpdateProfileBody;
@@ -54,6 +55,7 @@ export const MyAccount: React.FC = () => {
     const [passwordSaving, setPasswordSaving] = useState(false);
     const [password, setPassword] = useState<UpdatePasswordBody>(emptyPassword);
     const [formData, setFormData] = useState<ProfileDraft>({ name: "", realName: "", avatar: "" });
+    const [authOpen, setAuthOpen] = useState(false);
 
     useEffect(() => {
         setFormData({
@@ -72,25 +74,25 @@ export const MyAccount: React.FC = () => {
 
     const signedIn = Boolean(getAccessToken()) || Boolean(userInfo?.id);
     if (!signedIn) {
-        const target = window.location.pathname === "/login" || window.location.pathname === "/sign-up"
-            ? "/"
-            : window.location.pathname + window.location.search;
         return (
-            <SettingsPanel>
-                <SettingsSection>
-                    <div className="flex flex-col items-start gap-3 p-4 md:flex-row md:items-center md:justify-between">
-                        <p className="text-sm text-muted-foreground">
-                            {t(
-                                "settings.account.signedOutHint",
-                                "本地工作区数据保存在本机，不会上传云端。需要账号、会员或协作时再登录。",
-                            )}
-                        </p>
-                        <Button onClick={() => { window.location.href = "/login?redirect=" + encodeURIComponent(target); }}>
-                            {t("settings.account.signIn", "登录 / 注册")}
-                        </Button>
-                    </div>
-                </SettingsSection>
-            </SettingsPanel>
+            <>
+                <SettingsPanel>
+                    <SettingsSection>
+                        <div className="flex flex-col items-start gap-3 p-4 md:flex-row md:items-center md:justify-between">
+                            <p className="text-sm text-muted-foreground">
+                                {t(
+                                    "settings.account.signedOutHint",
+                                    "本地工作区数据保存在本机，不会上传云端。需要账号、会员或协作时再登录。",
+                                )}
+                            </p>
+                            <Button onClick={() => setAuthOpen(true)}>
+                                {t("settings.account.signIn", "登录 / 注册")}
+                            </Button>
+                        </div>
+                    </SettingsSection>
+                </SettingsPanel>
+                <AuthDialog open={authOpen} onOpenChange={setAuthOpen} />
+            </>
         );
     }
 

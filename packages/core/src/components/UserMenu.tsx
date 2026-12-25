@@ -42,6 +42,7 @@ import { readSignInHistory, type SignInHistory } from "../auth/last-sign-in";
 import { SettingDlg } from "./settings/SeetingDlg";
 import { PlanBadge } from "./subscription/PlanBadge";
 import { UpgradeDialog } from "./subscription/UpgradeDialog";
+import { AuthDialog } from "./AuthDialog";
 
 export interface UserMenuProps {
     /** Mobile drawer trigger uses the plain avatar. */
@@ -49,13 +50,6 @@ export interface UserMenuProps {
     /** Invoked before an action navigates away, so a host drawer can close. */
     onNavigate?: () => void;
 }
-
-const loginUrl = (): string => {
-    if (typeof window === "undefined") return "/login";
-    const path = window.location.pathname || "/";
-    const target = path === "/login" || path === "/sign-up" ? "/" : path + window.location.search;
-    return "/login?redirect=" + encodeURIComponent(target);
-};
 
 const MENU_ITEM_CLASS =
     "flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm [&_svg]:h-4 [&_svg]:w-4";
@@ -93,6 +87,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [settingsKey, setSettingsKey] = useState<string | undefined>(undefined);
     const [upgradeOpen, setUpgradeOpen] = useState(false);
+    const [authOpen, setAuthOpen] = useState(false);
     const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
     const [loggingOut, setLoggingOut] = useState(false);
 
@@ -185,9 +180,11 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
     }, [entitlementsLoading, hasFeature, openSettings, t]);
 
     const handleSignIn = useCallback(() => {
-        onNavigate?.();
-        window.location.href = loginUrl();
-    }, [onNavigate]);
+        // Open the optional cloud account dialog in place. Do not call
+        // onNavigate: on mobile the drawer unmounts this component, which would
+        // also unmount the dialog. The dropdown itself still closes.
+        setAuthOpen(true);
+    }, []);
 
     const handleUpgrade = useCallback(() => {
         // The dropdown closes on select; wait a tick before opening the dialog
@@ -390,6 +387,7 @@ export const UserMenu: React.FC<UserMenuProps> = ({ isMobile = false, onNavigate
             </AlertDialog>
 
             {/* Dialogs live outside the dropdown: its content unmounts on close. */}
+            <AuthDialog open={authOpen} onOpenChange={setAuthOpen} />
             <UpgradeDialog open={upgradeOpen} onOpenChange={setUpgradeOpen} />
             {/* One controlled settings dialog serves every deep link from the menu. */}
             <SettingDlg open={settingsOpen} onOpenChange={setSettingsOpen} initialKey={settingsKey} />

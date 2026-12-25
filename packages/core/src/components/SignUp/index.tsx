@@ -14,7 +14,16 @@ import React, { useState } from "react"
 import { LanguageToggle } from "../../locales/LanguageToggle"
 import { Loader2, Eye, EyeOff, Check, ArrowRight } from "@kn/icon"
 
-export function SignUpForm() {
+export interface SignUpFormProps {
+    /** Render the form inside a dialog instead of the full-page shell. */
+    embedded?: boolean;
+    /** Called after a successful embedded registration (switch back to sign-in). */
+    onSuccess?: () => void;
+    /** Embedded sign-in switch; the full page keeps its link to /login. */
+    onSwitchToSignIn?: () => void;
+}
+
+export function SignUpForm({ embedded = false, onSuccess, onSwitchToSignIn }: SignUpFormProps = {}) {
 
     const navigator = useNavigator()
     const { t } = useTranslation()
@@ -47,23 +56,22 @@ export function SignUpForm() {
     const handleSubmit = (values: z.infer<typeof formSchema>) => {
         setLoading(true)
         useApi(APIS.REGISTER, null, values).then((res) => {
-            navigator.go({
-                to: '/login'
-            })
+            if (embedded) onSuccess?.()
+            else navigator.go({ to: '/login' })
         }).catch(e => {
         }).finally(() => setLoading(false))
     }
 
     return (
-        <div className="w-full lg:grid h-screen lg:grid-cols-[1fr_460px] bg-background">
+        <div className={embedded ? "w-full bg-background" : "w-full lg:grid h-screen lg:grid-cols-[1fr_460px] bg-background"}>
             {/* Theme & Language Toggle */}
-            <div className="absolute top-4 right-4 flex items-center gap-2 z-50">
+            <div className={embedded ? "hidden" : "absolute top-4 right-4 flex items-center gap-2 z-50"}>
                 <ModeToggle />
                 <LanguageToggle />
             </div>
 
             {/* Left Side - Brand Panel (Notion-style) */}
-            <div className="hidden lg:flex relative overflow-hidden bg-muted/30 dark:bg-muted/10 border-r border-border">
+            <div className={embedded ? "hidden" : "hidden lg:flex relative overflow-hidden bg-muted/30 dark:bg-muted/10 border-r border-border"}>
                 {/* Decorative background — dot grid + soft radial accents */}
                 <svg className="absolute inset-0 w-full h-full opacity-[0.4] dark:opacity-[0.2]" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                     <defs>
@@ -186,10 +194,10 @@ export function SignUpForm() {
             </div>
 
             {/* Right Side - SignUp Form */}
-            <div className="flex items-center justify-center py-12 px-6 sm:px-8 bg-background border-l border-border">
+            <div className={embedded ? "w-full bg-background px-6 py-8 sm:px-8" : "flex items-center justify-center py-12 px-6 sm:px-8 bg-background border-l border-border"}>
                 <div className="mx-auto w-full max-w-[340px] space-y-7 animate-fade-in">
                     {/* Mobile Logo (shown on small screens only) */}
-                    <div className="lg:hidden text-center mb-6">
+                    <div className={embedded ? "text-center mb-6" : "lg:hidden text-center mb-6"}>
                         <h2 className="text-xl font-semibold tracking-tight">Knowledge</h2>
                     </div>
 
@@ -308,9 +316,19 @@ export function SignUpForm() {
 
                             <div className="text-center text-sm text-muted-foreground pt-1">
                                 {t("auth.signup.haveAccount")}{' '}
-                                <Link to="/login" className="text-primary font-medium hover:text-primary/80 transition-colors">
-                                    {t("auth.signup.loginLink")}
-                                </Link>
+                                {embedded && onSwitchToSignIn ? (
+                                    <button
+                                        type="button"
+                                        onClick={onSwitchToSignIn}
+                                        className="text-primary font-medium hover:text-primary/80 transition-colors"
+                                    >
+                                        {t("auth.signup.loginLink")}
+                                    </button>
+                                ) : (
+                                    <Link to="/login" className="text-primary font-medium hover:text-primary/80 transition-colors">
+                                        {t("auth.signup.loginLink")}
+                                    </Link>
+                                )}
                             </div>
                         </form>
                     </Form>
