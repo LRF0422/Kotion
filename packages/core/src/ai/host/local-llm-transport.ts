@@ -25,6 +25,99 @@ import {
 
 const stringifyError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+export interface LocalLlmTransportOptions {
+    /** How long to wait for the provider to answer with response headers. */
+    connectTimeoutMs?: number;
+    /** How long the stream may stay silent between chunks. */
+    idleTimeoutMs?: number;
+}
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 60_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
+
+interface ResolvedTimeouts {
+    connectMs: number;
+    idleMs: number;
+}
+
+function positiveTimeout(value: number | undefined, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function resolveTimeouts(options: LocalLlmTransportOptions | undefined): ResolvedTimeouts {
+    return {
+        connectMs: positiveTimeout(options?.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
+        idleMs: positiveTimeout(options?.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS),
+    };
+}
+
+interface RequestGuard {
+    signal: AbortSignal;
+    timedOut: () => "connect" | "idle" | null;
+    headersReceived: () => void;
+    onChunk: () => void;
+    dispose: () => void;
+}
+
+/**
+ * Owns the per-request abort signal. The caller's signal stays authoritative
+ * (cancellation is silent); this one additionally fires on a connect timeout
+ * before response headers and an idle timeout between streamed chunks.
+ */
+function createRequestGuard(callerSignal: AbortSignal | undefined, timeouts: ResolvedTimeouts): RequestGuard {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut: "connect" | "idle" | null = null;
+    const arm = (kind: "connect" | "idle"): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => {
+            timer = undefined;
+            timedOut = kind;
+            controller.abort();
+        }, kind === "connect" ? timeouts.connectMs : timeouts.idleMs);
+    };
+    const onCallerAbort = (): void => controller.abort();
+    if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+    arm("connect");
+    return {
+        signal: controller.signal,
+        timedOut: () => timedOut,
+        headersReceived: () => arm("idle"),
+        onChunk: () => arm("idle"),
+        dispose: () => {
+            if (timer !== undefined) clearTimeout(timer);
+            timer = undefined;
+            callerSignal?.removeEventListener("abort", onCallerAbort);
+        },
+    };
+}
+
+function timeoutMessage(
+    provider: LocalAiProviderWithKey,
+    kind: "connect" | "idle",
+    timeouts: ResolvedTimeouts,
+): string {
+    const name = provider.name || provider.id;
+    return kind === "connect"
+        ? `连接模型供应商 ${name} 超时（${timeouts.connectMs}ms）`
+        : `模型供应商 ${name} 超过 ${timeouts.idleMs}ms 没有返回数据`;
+}
+
+function timeoutError(
+    provider: LocalAiProviderWithKey,
+    kind: "connect" | "idle",
+    timeouts: ResolvedTimeouts,
+): LlmProxyError {
+    return new LlmProxyError(
+        kind === "connect" ? "LOCAL_AI_TIMEOUT" : "LOCAL_AI_IDLE_TIMEOUT",
+        timeoutMessage(provider, kind, timeouts),
+        true,
+    );
+}
+
 /** Build the OpenAI-compatible messages array from the agent's message log. */
 function buildMessages(messages: AgentChatMessage[]): Array<Record<string, unknown>> {
     // Filter out tool messages that do not follow an assistant+tool_calls turn.
@@ -301,6 +394,7 @@ async function* streamAnthropic(
     modelConfig: LocalAiProviderWithKey["models"][number] | undefined,
     request: LlmStreamRequest,
     signal?: AbortSignal,
+    timeouts: ResolvedTimeouts = resolveTimeouts(undefined),
 ): AsyncGenerator<LlmStreamEvent> {
     const localLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(provider.baseUrl);
     const headers: Record<string, string> = {
@@ -338,24 +432,31 @@ async function* streamAnthropic(
         if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
 
+    const guard = createRequestGuard(signal, timeouts);
     let response: Response;
     try {
         response = await fetch(localProviderMessagesUrl(provider), {
             method: "POST",
             headers,
             body: JSON.stringify(body),
-            signal,
+            signal: guard.signal,
+            redirect: "error",
         });
     } catch (error) {
-        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        const timeout = guard.timedOut();
+        guard.dispose();
+        if (signal?.aborted) return;
+        if (timeout) throw timeoutError(provider, timeout, timeouts);
         throw new LlmProxyError(
             "LOCAL_AI_NETWORK",
             `无法连接模型供应商 ${provider.name || provider.id}：${stringifyError(error)}`,
             true,
         );
     }
+    guard.headersReceived();
     if (!response.ok) {
         const text = await response.text().catch(() => "");
+        guard.dispose();
         let message = text;
         try {
             const parsed = JSON.parse(text) as Record<string, unknown>;
@@ -375,7 +476,10 @@ async function* streamAnthropic(
             response.status,
         );
     }
-    if (!response.body) throw new LlmProxyError("LOCAL_AI_NO_BODY", "模型供应商返回了空响应流");
+    if (!response.body) {
+        guard.dispose();
+        throw new LlmProxyError("LOCAL_AI_NO_BODY", "模型供应商返回了空响应流");
+    }
 
     const requestId =
         request.requestId ??
@@ -388,15 +492,17 @@ async function* streamAnthropic(
     let finishReason: string | undefined;
     let sawFinish = false;
     let done = false;
-    let inputTokens = 0;
+    let promptInputTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheCreationTokens = 0;
     let outputTokens = 0;
-    let cachedTokens = 0;
     let sawUsage = false;
 
     try {
         while (!done) {
             const { done: streamDone, value } = await reader.read();
             if (streamDone) break;
+            guard.onChunk();
             buffer += decoder.decode(value, { stream: true });
             let newline: number;
             while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -428,8 +534,9 @@ async function* streamAnthropic(
                     const message = json.message as Record<string, unknown> | undefined;
                     const usage = message?.usage as Record<string, unknown> | undefined;
                     if (usage) {
-                        inputTokens = asNumber(usage.input_tokens);
-                        cachedTokens = asNumber(usage.cache_read_input_tokens);
+                        promptInputTokens = asNumber(usage.input_tokens);
+                        cacheReadTokens = asNumber(usage.cache_read_input_tokens);
+                        cacheCreationTokens = asNumber(usage.cache_creation_input_tokens);
                         outputTokens = asNumber(usage.output_tokens);
                         sawUsage = true;
                     }
@@ -485,7 +592,15 @@ async function* streamAnthropic(
                             sawUsage = true;
                         }
                         if (usage.input_tokens !== undefined) {
-                            inputTokens = asNumber(usage.input_tokens);
+                            promptInputTokens = asNumber(usage.input_tokens);
+                            sawUsage = true;
+                        }
+                        if (usage.cache_read_input_tokens !== undefined) {
+                            cacheReadTokens = asNumber(usage.cache_read_input_tokens);
+                            sawUsage = true;
+                        }
+                        if (usage.cache_creation_input_tokens !== undefined) {
+                            cacheCreationTokens = asNumber(usage.cache_creation_input_tokens);
                             sawUsage = true;
                         }
                     }
@@ -498,30 +613,67 @@ async function* streamAnthropic(
             }
         }
     } catch (error) {
-        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        if (signal?.aborted) return;
+        if (guard.timedOut()) {
+            yield {
+                type: "error",
+                code: "LOCAL_AI_IDLE_TIMEOUT",
+                message: timeoutMessage(provider, "idle", timeouts),
+                retryable: true,
+                stage: "after_first_delta",
+            };
+            return;
+        }
         if (error instanceof LlmProxyError) throw error;
         yield {
             type: "error",
             code: "LOCAL_AI_STREAM_ERROR",
             message: stringifyError(error),
-            retryable: false,
+            retryable: true,
             stage: "after_first_delta",
         };
         return;
     } finally {
+        guard.dispose();
+        try {
+            await reader.cancel();
+        } catch {
+            // ignore
+        }
         try {
             reader.releaseLock();
         } catch {
             // ignore
         }
     }
+    if (signal?.aborted) return;
+    if (guard.timedOut()) {
+        yield {
+            type: "error",
+            code: "LOCAL_AI_IDLE_TIMEOUT",
+            message: timeoutMessage(provider, "idle", timeouts),
+            retryable: true,
+            stage: "after_first_delta",
+        };
+        return;
+    }
+    if (!sawFinish && !done) {
+        yield {
+            type: "error",
+            code: "LOCAL_AI_STREAM_TRUNCATED",
+            message: `模型供应商 ${provider.name || provider.id} 的响应流在完成前中断，未收到结束标记`,
+            retryable: true,
+            stage: "after_first_delta",
+        };
+        return;
+    }
     if (sawUsage) {
         yield {
             type: "usage",
             usage: {
-                promptTokens: inputTokens,
+                promptTokens: promptInputTokens + cacheReadTokens + cacheCreationTokens,
                 completionTokens: outputTokens,
-                cachedPromptTokens: cachedTokens,
+                cachedPromptTokens: cacheReadTokens,
             },
         };
     }
@@ -556,10 +708,11 @@ async function* streamLocal(
     defaultProviderId: string | undefined,
     request: LlmStreamRequest,
     signal?: AbortSignal,
+    timeouts: ResolvedTimeouts = resolveTimeouts(undefined),
 ): AsyncGenerator<LlmStreamEvent> {
     const { provider, model, modelConfig } = resolveProvider(providers, request, defaultProviderId);
     if (provider.protocol === "anthropic") {
-        yield* streamAnthropic(provider, model, modelConfig, request, signal);
+        yield* streamAnthropic(provider, model, modelConfig, request, signal, timeouts);
         return;
     }
     const localLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(provider.baseUrl);
@@ -597,25 +750,32 @@ async function* streamLocal(
         if (toolChoice !== undefined) body.tool_choice = toolChoice;
     }
 
+    const guard = createRequestGuard(signal, timeouts);
     let response: Response;
     try {
         response = await fetch(localProviderChatUrl(provider), {
             method: "POST",
             headers,
             body: JSON.stringify(body),
-            signal,
+            signal: guard.signal,
+            redirect: "error",
         });
     } catch (error) {
-        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        const timeout = guard.timedOut();
+        guard.dispose();
+        if (signal?.aborted) return;
+        if (timeout) throw timeoutError(provider, timeout, timeouts);
         throw new LlmProxyError(
             "LOCAL_AI_NETWORK",
             `无法连接模型供应商 ${provider.name || provider.id}：${stringifyError(error)}`,
             true,
         );
     }
+    guard.headersReceived();
 
     if (!response.ok) {
         const text = await response.text().catch(() => "");
+        guard.dispose();
         let message = text;
         try {
             const parsed = JSON.parse(text) as Record<string, unknown>;
@@ -635,7 +795,10 @@ async function* streamLocal(
             response.status,
         );
     }
-    if (!response.body) throw new LlmProxyError("LOCAL_AI_NO_BODY", "模型供应商返回了空响应流");
+    if (!response.body) {
+        guard.dispose();
+        throw new LlmProxyError("LOCAL_AI_NO_BODY", "模型供应商返回了空响应流");
+    }
 
     const requestId =
         request.requestId ??
@@ -648,13 +811,22 @@ async function* streamLocal(
     let finishReason: string | undefined;
     let finished = false;
     let sawFinish = false;
-    let toolIndexFallback = 0;
     const toolIndexes = new Map<string, number>();
+    const knownIndexes = new Set<number>();
+    let maxExplicitIndex = -1;
+    let nextSyntheticIndex = 0;
+    let lastOpenedIndex: number | undefined;
+    const allocateSyntheticIndex = (): number => {
+        const index = Math.max(nextSyntheticIndex, maxExplicitIndex + 1);
+        nextSyntheticIndex = index + 1;
+        return index;
+    };
 
     try {
         while (!finished) {
             const { done, value } = await reader.read();
             if (done) break;
+            guard.onChunk();
             buffer += decoder.decode(value, { stream: true });
             let newline: number;
             while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -703,15 +875,40 @@ async function* streamLocal(
                             const fn = (call.function ?? {}) as Record<string, unknown>;
                             const name = typeof fn.name === "string" ? fn.name : undefined;
                             const argumentsDelta = typeof fn.arguments === "string" ? fn.arguments : undefined;
+                            const hasIndex = typeof call.index === "number" && Number.isFinite(call.index);
                             let index: number;
-                            if (typeof call.index === "number" && Number.isFinite(call.index)) {
-                                index = call.index;
+                            let opensCall = false;
+                            if (hasIndex) {
+                                index = call.index as number;
+                                maxExplicitIndex = Math.max(maxExplicitIndex, index);
+                                if (id) {
+                                    const known = toolIndexes.get(id);
+                                    if (known === undefined) {
+                                        toolIndexes.set(id, index);
+                                        opensCall = true;
+                                    } else {
+                                        index = known;
+                                    }
+                                } else if (!knownIndexes.has(index)) {
+                                    opensCall = true;
+                                }
                             } else if (id) {
-                                index = toolIndexes.get(id) ?? toolIndexFallback++;
-                                toolIndexes.set(id, index);
+                                const known = toolIndexes.get(id);
+                                if (known !== undefined) {
+                                    index = known;
+                                } else {
+                                    index = allocateSyntheticIndex();
+                                    toolIndexes.set(id, index);
+                                    opensCall = true;
+                                }
+                            } else if (lastOpenedIndex !== undefined) {
+                                index = lastOpenedIndex;
                             } else {
-                                index = 0;
+                                index = allocateSyntheticIndex();
+                                opensCall = true;
                             }
+                            knownIndexes.add(index);
+                            if (opensCall) lastOpenedIndex = index;
                             if (id || name || argumentsDelta) {
                                 yield {
                                     type: "tool_call.delta",
@@ -737,28 +934,66 @@ async function* streamLocal(
             }
         }
     } catch (error) {
-        if (signal?.aborted || (error as { name?: string })?.name === "AbortError") return;
+        if (signal?.aborted) return;
+        if (guard.timedOut()) {
+            yield {
+                type: "error",
+                code: "LOCAL_AI_IDLE_TIMEOUT",
+                message: timeoutMessage(provider, "idle", timeouts),
+                retryable: true,
+                stage: "after_first_delta",
+            };
+            return;
+        }
         if (error instanceof LlmProxyError) throw error;
         yield {
             type: "error",
             code: "LOCAL_AI_STREAM_ERROR",
             message: stringifyError(error),
-            retryable: false,
+            retryable: true,
             stage: "after_first_delta",
         };
         return;
     } finally {
+        guard.dispose();
+        try {
+            await reader.cancel();
+        } catch {
+            // ignore
+        }
         try {
             reader.releaseLock();
         } catch {
             // ignore
         }
     }
+    if (signal?.aborted) return;
+    if (guard.timedOut()) {
+        yield {
+            type: "error",
+            code: "LOCAL_AI_IDLE_TIMEOUT",
+            message: timeoutMessage(provider, "idle", timeouts),
+            retryable: true,
+            stage: "after_first_delta",
+        };
+        return;
+    }
+    if (!finished && !sawFinish) {
+        yield {
+            type: "error",
+            code: "LOCAL_AI_STREAM_TRUNCATED",
+            message: `模型供应商 ${provider.name || provider.id} 的响应流在完成前中断，未收到结束标记`,
+            retryable: true,
+            stage: "after_first_delta",
+        };
+        return;
+    }
     if (!sawFinish) yield { type: "finish", reason: finishReason ?? "stop" };
 }
 
 /** Direct provider only: the desktop never falls back to the server LLM proxy. */
-export function createLocalFirstAgentLlmClient(): AgentLlmClient {
+export function createLocalFirstAgentLlmClient(options: LocalLlmTransportOptions = {}): AgentLlmClient {
+    const timeouts = resolveTimeouts(options);
     return {
         async *stream(request: LlmStreamRequest, signal?: AbortSignal): AsyncGenerator<LlmStreamEvent> {
             const config = await loadLocalAiRuntimeConfig();
@@ -768,7 +1003,7 @@ export function createLocalFirstAgentLlmClient(): AgentLlmClient {
                     "尚未配置模型供应商。请在 设置 → 账号 → AI 模型 中添加 Provider 和 API Key。",
                 );
             }
-            yield* streamLocal(config.providers, config.defaultProviderId, request, signal);
+            yield* streamLocal(config.providers, config.defaultProviderId, request, signal, timeouts);
         },
     };
 }

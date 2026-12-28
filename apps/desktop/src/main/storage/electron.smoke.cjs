@@ -25,7 +25,7 @@
  *   apps/desktop/node_modules/.bin/electron \
  *     apps/desktop/src/main/storage/electron.smoke.cjs --no-sandbox
  */
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, ipcMain } = require('electron')
 
 // `ELECTRON_RUN_AS_NODE=1` (set by some shells/CI runners) makes the electron
 // binary behave as plain Node, where `require('electron')` is the npm shim and
@@ -39,7 +39,7 @@ if (!process.versions.electron) {
 }
 
 const { build } = require('esbuild')
-const { existsSync, mkdirSync, rmSync } = require('node:fs')
+const { existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 
 const appRoot = resolve(__dirname, '../../..')
@@ -131,7 +131,38 @@ async function run() {
     const domainModule = require(join(workDir, 'domain.cjs'))
     const domain = domainModule.setupDomainHandlers(storageRoot)
     check('main: domain repository opened', domain.store !== null, domain.failure || '')
+
     const fileModule = require(join(workDir, 'files.cjs'))
+    // An unwritable storage root must degrade the file capability, not throw out
+    // of setupIpcHandlers before the window exists. A regular file as the root's
+    // parent makes mkdirSync fail deterministically on every platform.
+    const blockedParent = join(workDir, 'blocked-parent')
+    writeFileSync(blockedParent, 'not a directory')
+    let unavailableFiles
+    try {
+        unavailableFiles = fileModule.setupFileHandlers(join(blockedParent, 'storage'), {
+            log: () => {},
+            installProtocol: false,
+        })
+    } catch (error) {
+        unavailableFiles = { threw: String(error) }
+    }
+    check(
+        'main: an unusable file root degrades instead of aborting setup',
+        Boolean(unavailableFiles)
+            && unavailableFiles.store === null
+            && /unavailable/i.test(String(unavailableFiles.failure)),
+        JSON.stringify(unavailableFiles),
+    )
+    // The fail-closed branch above registered the real file.* channels; clear
+    // them so the normal setup below can claim them again.
+    for (const capability of fileModule.FILE_CAPABILITIES) {
+        try {
+            ipcMain.removeHandler('desktop:' + capability)
+        } catch {
+            // not registered
+        }
+    }
     const fileRuntime = fileModule.setupFileHandlers(storageRoot, { log: () => {}, installProtocol: false })
     check('main: local file store opened', fileRuntime.store !== null, fileRuntime.failure || '')
 

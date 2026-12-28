@@ -43,6 +43,14 @@ export class ToolCallAccumulator {
     private readonly byId = new Map<string, MutableCall>()
     private nextSyntheticIndex = 0
 
+    /**
+     * Providers that omit tool-call ids get `gen-<n>`; without a per-run/step
+     * namespace those ids repeat across turns and collide in the tool-call
+     * ledger / approval cache. The engine passes a prefix for synthetic ids;
+     * the default keeps this class usable and deterministic on its own.
+     */
+    constructor(private readonly syntheticPrefix = '') {}
+
     /** Apply one fragment. Unknown ids/indices create a new call. */
     onFragment(fragment: ToolCallFragment): void {
         const id = fragment.id ?? null
@@ -57,7 +65,9 @@ export class ToolCallAccumulator {
             target = this.byIndex.get(index)
         }
         if (!target) {
-            const callId = id !== null ? id : 'gen-' + (index !== null ? index : this.nextSyntheticIndex)
+            const callId = id !== null
+                ? id
+                : this.syntheticPrefix + 'gen-' + (index !== null ? index : this.nextSyntheticIndex)
             target = {
                 callId,
                 name: null,

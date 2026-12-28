@@ -99,6 +99,12 @@ export interface AgentRunEngineOptions {
     subAgents?: AgentSubAgentPort
     /** Resident-team tools, injected for a team-bound run. */
     team?: AgentTeamPort
+    /**
+     * Automatic prompt compaction (history folding + oversized tool-result
+     * pruning). On by default; set false to send the full transcript and let
+     * the provider's context window be the only limit.
+     */
+    compactContext?: boolean
 }
 
 export type AgentRunStopReason = 'terminal' | 'parked' | 'cancelled' | 'lease_lost'
@@ -276,7 +282,14 @@ export class AgentRunEngine {
                 this.status = 'WAITING_TOOLS'
             } else if (this.runState.suspendReason) {
                 this.status = this.runState.suspendReason === 'waiting_tools' ? 'WAITING_TOOLS' : 'SUSPENDED'
-            } else if (this.status === 'QUEUED') {
+            } else if (this.runState.pendingPlanCallId) {
+                this.status = 'SUSPENDED'
+            } else if (this.status === 'QUEUED' || this.status === 'SUSPENDED' || this.status === 'WAITING_TOOLS') {
+                // The row's status lags behind the checkpoint (e.g. a plan
+                // decision was applied and checkpointed, then the process
+                // died before the next event). An empty park state means the
+                // run was resumed, not parked; leave it stuck and even a
+                // user_message could never wake it.
                 this.status = 'RUNNING'
             }
         } else if (this.status === 'QUEUED') {
@@ -668,10 +681,12 @@ export class AgentRunEngine {
             ? this.runState!.messages[inputBoundary - 1]
             : undefined
         const promptInputIndex = currentInput ? promptMessages.indexOf(currentInput) : -1
-        const messages = compactAgentPromptMessages(promptMessages, {
-            tools: this.envelope!.noTools ? undefined : this.envelope!.toolCatalog,
-            anchorFromIndex: promptInputIndex >= 0 ? promptInputIndex : undefined,
-        })
+        const messages = this.options.compactContext === false
+            ? promptMessages
+            : compactAgentPromptMessages(promptMessages, {
+                tools: this.envelope!.noTools ? undefined : this.envelope!.toolCatalog,
+                anchorFromIndex: promptInputIndex >= 0 ? promptInputIndex : undefined,
+            })
         const request = {
             model: this.envelope!.model,
             messages,
@@ -685,7 +700,13 @@ export class AgentRunEngine {
             },
         }
 
-        const accumulator = new ToolCallAccumulator()
+        // Synthetic ids (for providers that omit tool_call.id) must not repeat
+        // across turns/runs: the ledger, journal and approval cache treat a
+        // callId as globally identifying one execution. A short deterministic
+        // run+step prefix keeps them stable across a retry of the same step.
+        const accumulator = new ToolCallAccumulator(
+            'tc' + textFingerprint(this.envelope!.runId + ':' + this.runState!.nextStep) + '-'
+        )
         this.abort = new AbortController()
         let finishReason: string | undefined
         this.runState!.assistantText = ''
@@ -827,6 +848,18 @@ export class AgentRunEngine {
     ): Promise<'continue' | 'parked'> {
         const specs = this.routableSpecs()
         const toolMap = toolRecordOf(specs)
+        // A provider may reuse a tool_call id across turns (and some omit it
+        // entirely). The ledger, journal and approval cache treat a callId as
+        // globally identifying one execution, so a reused id would skip the
+        // new tool and return the old result. Rename collisions as they appear
+        // in this run's conversation; the assistant/tool pair stays consistent.
+        const usedCallIds = new Set<string>()
+        for (const message of this.runState!.messages) {
+            for (const toolCall of message.tool_calls ?? []) {
+                if (typeof toolCall.id === 'string' && toolCall.id) usedCallIds.add(toolCall.id)
+            }
+        }
+        let duplicateCallIdSeq = 0
         const assistant: AgentChatMessage = {
             role: 'assistant',
             content: this.runState!.assistantText.trim().length > 0 ? this.runState!.assistantText : undefined,
@@ -847,6 +880,15 @@ export class AgentRunEngine {
             // reads as "it kept working after I stopped it". Calls not started
             // are not journaled, so the transcript has no half-turn for them.
             if (this.cancelled) break
+            if (usedCallIds.has(call.callId)) {
+                let candidate: string
+                do {
+                    duplicateCallIdSeq += 1
+                    candidate = call.callId + '#r' + duplicateCallIdSeq
+                } while (usedCallIds.has(candidate))
+                call.callId = candidate
+            }
+            usedCallIds.add(call.callId)
             const wanted = call.name!
             const resolved = resolveToolName(wanted, toolMap) ?? wanted
             assistant.tool_calls!.push({
@@ -862,6 +904,25 @@ export class AgentRunEngine {
                 type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments,
                 kind: spec?.kind,
             })
+
+            // Native tools execute inline without the client catalog. A run
+            // whose policy withheld one (Ask mode, a restricted custom agent,
+            // a plugin run) must still refuse a hallucinated call: the
+            // advertised catalog is the contract, not a hint.
+            if (isNativeTool(resolved) && !spec) {
+                const error = 'TOOL_NOT_OFFERED: ' + resolved + ' 没有在本次运行中提供，请只使用本次运行实际提供的工具。'
+                this.journal!.append({
+                    type: 'tool.completed', callId: call.callId, tool: resolved, ok: false, error, durationMs: 0,
+                })
+                this.runState!.messages.push({
+                    role: 'tool', tool_call_id: call.callId, name: resolved,
+                    content: stringifyToolResult({ error }),
+                })
+                this.recordObservation(resolved, call.callId, false, error, stepStartedAt, {
+                    status: 'blocked',
+                })
+                continue
+            }
 
             // Plan gate: before approval only read-only tools may run.
             if (this.envelope!.mode === 'plan' && !this.runState!.planGateOpen

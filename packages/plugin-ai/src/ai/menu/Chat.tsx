@@ -27,6 +27,7 @@ import { readModelParams, MODEL_PARAMS_STORAGE_KEY } from "./chat-helpers"
 import { useModelPreference } from "../model-preference"
 import { useChatSessions } from "./useChatSessions"
 import { useSessionActions, type ChatPanelControls } from "./use-session-actions"
+import { isKernelHomePath } from "../home/home-paths"
 
 // ─── Persistence keys ──────────────────────────────────────────────
 
@@ -60,10 +61,11 @@ export const ExpandableChatDemo: React.FC<{
     onClose?: () => void
 }> = ({ editor, embedded, onClose }) => {
     const { t } = useTranslation()
-    // On the full-page /ai surface the dock hands its conversations to that
-    // surface (one agent per conversation; see chat/agent-surface).
+    // On the full-page home surface (/home, and its legacy /ai alias) the dock
+    // hands its conversations to that surface (one agent per conversation; see
+    // chat/agent-surface).
     const location = useLocation()
-    const yieldToKernel = location.pathname === '/ai'
+    const yieldToKernel = isKernelHomePath(location.pathname)
 
     // ─── Model / mode preferences (persisted, shared by every tab) ──
     const [selectedModel, handleModelChange] = useModelPreference()

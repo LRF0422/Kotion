@@ -25,7 +25,7 @@ import {
 } from './plugin-config-service'
 import { StorageServicePluginConfigStorage } from './plugin-config-storage'
 import { createMemoryStorage } from '../storage'
-import type { SecretBridge } from '../core/desktop/secrets'
+import type { DesktopSecretMutationResult, SecretBridge } from '../core/desktop/secrets'
 
 let pass = 0
 let fail = 0
@@ -341,11 +341,19 @@ async function testStore(): Promise<void> {
     )
 }
 
-function createMemorySecretBridge(options: { available?: boolean } = {}): SecretBridge & {
+function createMemorySecretBridge(options: {
+    available?: boolean
+    probeError?: Error
+    setResult?: DesktopSecretMutationResult
+    removeResult?: DesktopSecretMutationResult
+    removeError?: Error
+} = {}): SecretBridge & {
     values: Map<string, string>
+    calls: { available: number; set: number; remove: number }
 } {
     const available = options.available !== false
     const values = new Map<string, string>()
+    const calls = { available: 0, set: 0, remove: 0 }
     const id = (namespace: string, key: string) => `${namespace}\u0000${key}`
     const metadata = (key: string, value: string) => ({
         key,
@@ -355,10 +363,15 @@ function createMemorySecretBridge(options: { available?: boolean } = {}): Secret
     })
     return {
         values,
+        calls,
         async available() {
+            calls.available += 1
+            if (options.probeError) throw options.probeError
             return available
         },
         async set({ namespace, key, value }) {
+            calls.set += 1
+            if (options.setResult) return options.setResult
             if (!available) {
                 return { ok: false, code: 'SECRET_NO_KEYCHAIN', error: 'no keychain' }
             }
@@ -381,6 +394,9 @@ function createMemorySecretBridge(options: { available?: boolean } = {}): Secret
                 .map(([key, value]) => metadata(key.slice(prefix.length), value))
         },
         async remove({ namespace, key }) {
+            calls.remove += 1
+            if (options.removeError) throw options.removeError
+            if (options.removeResult) return options.removeResult
             values.delete(id(namespace, key))
             return { ok: true }
         },
@@ -536,6 +552,119 @@ async function testStorageServiceAdapter(): Promise<void> {
         migratedConfig?.personalAccessToken === SECRET_MASK
             && !JSON.stringify(migratedConfig).includes('ghp_legacy')
             && migratedSecrets?.personalAccessToken === 'ghp_legacy',
+    )
+
+    const probeFailure = new Error('No handler registered for desktop:storage.secretAvailable')
+
+    // A broken keychain probe must not keep an uninstalled plugin's config row.
+    const probeRemoveStorage = createMemoryStorage()
+    const probeRemoveSecrets = createMemorySecretBridge({ probeError: probeFailure })
+    const probeRemove = new StorageServicePluginConfigStorage(probeRemoveStorage, probeRemoveSecrets)
+    await probeRemoveStorage.set(
+        'app.plugin-config',
+        `cfg.${encodeURIComponent('probe-remove')}`,
+        {
+            version: 1,
+            pluginKey: 'probe-remove',
+            config: { defaultOwner: 'acme' },
+            updatedAt: new Date().toISOString(),
+        },
+    )
+    let removeFailed = false
+    try {
+        await probeRemove.remove('probe-remove')
+    } catch {
+        removeFailed = true
+    }
+    check('a probe failure does not block config removal', !removeFailed)
+    check('the config row is deleted when the keychain probe fails', (await probeRemove.load('probe-remove')) === null)
+    check(
+        'encrypted removal is still attempted best-effort',
+        probeRemoveSecrets.calls.remove === 1,
+        probeRemoveSecrets.calls.remove,
+    )
+
+    const failingRemoveStorage = createMemoryStorage()
+    const failingRemoveSecrets = createMemorySecretBridge({
+        removeError: new Error('secret store unreachable'),
+    })
+    const failingRemove = new StorageServicePluginConfigStorage(failingRemoveStorage, failingRemoveSecrets)
+    await failingRemoveStorage.set(
+        'app.plugin-config',
+        `cfg.${encodeURIComponent('probe-remove-error')}`,
+        {
+            version: 1,
+            pluginKey: 'probe-remove-error',
+            config: { defaultOwner: 'acme' },
+            updatedAt: new Date().toISOString(),
+        },
+    )
+    let failingRemoveFailed = false
+    try {
+        await failingRemove.remove('probe-remove-error')
+    } catch {
+        failingRemoveFailed = true
+    }
+    check('an unreachable secret store does not block config removal', !failingRemoveFailed)
+    check(
+        'the config row is deleted even when secret removal throws',
+        (await failingRemove.load('probe-remove-error')) === null,
+    )
+
+    // A save that carries no credentials must not depend on the keychain at all.
+    const probeSaveStorage = createMemoryStorage()
+    const probeSaveSecrets = createMemorySecretBridge({ probeError: probeFailure })
+    const probeSave = new StorageServicePluginConfigStorage(probeSaveStorage, probeSaveSecrets)
+    let noSecretSaveFailed = false
+    try {
+        await probeSave.save('probe-save', { defaultOwner: 'acme' })
+        await probeSave.save('probe-empty-secret', { apiKey: '', defaultOwner: 'acme' })
+    } catch {
+        noSecretSaveFailed = true
+    }
+    check('a probe failure does not block a save without secrets', !noSecretSaveFailed)
+    check('an empty credential field is a no-secret save too', (await probeSave.load('probe-empty-secret'))?.defaultOwner === 'acme')
+    check(
+        'a no-secret save writes the config row without calling secret set',
+        (await probeSave.load('probe-save'))?.defaultOwner === 'acme' && probeSaveSecrets.calls.set === 0,
+        JSON.stringify({ config: await probeSave.load('probe-save'), calls: probeSaveSecrets.calls }),
+    )
+
+    // A credential-bearing save must still fail loudly when the probe fails.
+    const probeCredentialStorage = createMemoryStorage()
+    const probeCredentialSecrets = createMemorySecretBridge({ probeError: probeFailure })
+    const probeCredential = new StorageServicePluginConfigStorage(
+        probeCredentialStorage,
+        probeCredentialSecrets,
+    )
+    let credentialSaveFailed = false
+    try {
+        await probeCredential.save('probe-credential', { personalAccessToken: 'ghp_new' })
+    } catch {
+        credentialSaveFailed = true
+    }
+    check('a new credential still surfaces a keychain probe failure', credentialSaveFailed)
+    check(
+        'a refused credential leaves no config row behind',
+        (await probeCredential.load('probe-credential')) === null,
+    )
+
+    // A failed encrypted write must not be mistaken for success.
+    const setFailureStorage = createMemoryStorage()
+    const setFailureSecrets = createMemorySecretBridge({
+        setResult: { ok: false, code: 'SECRET_NO_KEYCHAIN', error: 'no keychain' },
+    })
+    const setFailure = new StorageServicePluginConfigStorage(setFailureStorage, setFailureSecrets)
+    let setFailureRaised = false
+    try {
+        await setFailure.save('probe-set-failure', { personalAccessToken: 'ghp_new' })
+    } catch {
+        setFailureRaised = true
+    }
+    check('a refused secret write is surfaced', setFailureRaised)
+    check(
+        'a refused secret write leaves no config row behind',
+        (await setFailure.load('probe-set-failure')) === null,
     )
 }
 

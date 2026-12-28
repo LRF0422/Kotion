@@ -22,6 +22,21 @@ import {
 import type { PluginManagementEntry, PluginSource } from "./plugin-management";
 import { pluginScriptLoader, peekPluginRegistration } from "../utils/import-util";
 import { HotComponentRegistry } from "./plugin-hot-component";
+import {
+    PluginRuntimeHealth,
+    pluginRuntimeHealth,
+    type PluginFaultKind,
+    type PluginQuarantineRecord,
+} from "./plugin-runtime-health";
+import {
+    PluginSandboxHost,
+    type PluginSandboxConfig,
+    type PluginSandboxHandler,
+    type PluginSandboxNodeBackend,
+    type PluginSandboxRunOptions,
+    type PluginSandboxStorage,
+    type PluginSandboxTask,
+} from "./plugin-sandbox";
 import type {
     PluginBundle,
     PluginBundleRestoreResult,
@@ -31,7 +46,7 @@ import type {
 } from "./plugin-bundle";
 import { logger } from "../utils/logger";
 import { PluginConfigStore } from "../services/plugin-config-service";
-import { event, PLUGIN_INCOMPATIBLE } from "../event";
+import { event, PLUGIN_CHANGED, PLUGIN_INCOMPATIBLE } from "../event";
 import { Editor } from "@tiptap/core";
 import {
     agentScopeMatches,
@@ -159,6 +174,11 @@ export interface PluginConfig {
      * refuse to install it.
      */
     desktopOnly?: boolean
+    /**
+     * Headless tasks that run in a per-plugin Web Worker instead of the host
+     * renderer. See `plugin-sandbox.ts` — handlers must be self-contained.
+     */
+    sandbox?: PluginSandboxConfig
 }
 
 export class KPlugin<T extends PluginConfig> {
@@ -179,6 +199,7 @@ export class KPlugin<T extends PluginConfig> {
     private _skills?: AgentSkillDefinition[]
     private _agent?: AgentContribution
     private _desktopOnly?: boolean
+    private _sandbox?: PluginSandboxConfig
 
     constructor(config: T) {
         this.name = config.name
@@ -196,6 +217,7 @@ export class KPlugin<T extends PluginConfig> {
         this._skills = config.skills
         this._agent = config.agent
         this._desktopOnly = config.desktopOnly
+        this._sandbox = config.sandbox
     }
 
     /** Whether this plugin needs desktop (Electron) capabilities. */
@@ -252,6 +274,11 @@ export class KPlugin<T extends PluginConfig> {
     /** Kernel agent contribution declared by this plugin. */
     get agent(): AgentContribution | undefined {
         return this._agent
+    }
+
+    /** Sandboxed headless task declarations (see `plugin-sandbox.ts`). */
+    get sandbox(): PluginSandboxConfig | undefined {
+        return this._sandbox
     }
 
     /**
@@ -454,6 +481,25 @@ export interface PluginManagerOptions {
      * installs are persisted and `restoreBundles()` brings them back on boot.
      */
     bundleStore?: PluginBundleStore
+    /**
+     * Per-plugin runtime fault accounting used by the React boundaries and the
+     * tool/callback guards. Defaults to the process-wide registry; tests pass
+     * their own for isolation.
+     */
+    runtimeHealth?: PluginRuntimeHealth
+    /**
+     * Sandbox worker host. Defaults to a host that proxies `http.request` through
+     * the desktop bridge when present and shares `runtimeHealth`. Tests inject a
+     * host with a fake Worker.
+     */
+    sandboxHost?: PluginSandboxHost
+    /** Host-backed plugin-scoped KV for sandbox tasks (`ctx.storage`). */
+    sandboxStorage?: PluginSandboxStorage
+    /**
+     * Process-isolated desktop lane. When present, tasks declaring
+     * `runtime: 'node'` (and only capabilities that lane supports) run there.
+     */
+    sandboxNodeBackend?: PluginSandboxNodeBackend
 }
 
 export interface PluginApiIncompatibility {
@@ -701,13 +747,36 @@ export class PluginManager {
      * already knows instead of mounting a different component. See
      * `plugin-hot-component.tsx` for why that is what preserves panel state.
      */
-    private _hotComponents = new HotComponentRegistry()
+    private _hotComponents: HotComponentRegistry
+    /** Runtime fault registry; quarantined plugins are dropped from the active set. */
+    private _runtimeHealth: PluginRuntimeHealth
+    private _runtimeHealthUnsubscribe: () => void
+    /** Per-plugin Web Worker runtime for declared headless tasks. */
+    private _sandboxHost: PluginSandboxHost
 
     constructor(options: PluginManagerOptions, initalPlugins: KPlugin<any>[]) {
         this._resolveUrl = options.resolveUrl
         this._hostApiVersion = options.hostApiVersion
         this._loadTimeoutMs = options.loadTimeoutMs ?? 10_000
         this._bootstrapTimeoutMs = options.bootstrapTimeoutMs ?? 15_000
+        this._runtimeHealth = options.runtimeHealth ?? pluginRuntimeHealth
+        this._hotComponents = new HotComponentRegistry(this._runtimeHealth)
+        const desktop = options.coreServices?.desktop
+        this._sandboxHost = options.sandboxHost ?? new PluginSandboxHost({
+            health: this._runtimeHealth,
+            ...(options.sandboxStorage ? { storage: options.sandboxStorage } : {}),
+            ...(options.sandboxNodeBackend ? { node: options.sandboxNodeBackend } : {}),
+            ...(desktop ? {
+                invokeCapability: (capability: string, params: unknown) => {
+                    if (!desktop.has(capability as any)) {
+                        return Promise.reject(new Error(
+                            `Host capability "${capability}" is not available in this host`,
+                        ))
+                    }
+                    return desktop.invoke(capability as any, params as any) as Promise<unknown>
+                },
+            } : {}),
+        })
         this._serviceRegistry = new ServiceRegistry(options.coreServices)
         this._serviceRegistryView = Object.freeze({
             get: <K extends keyof Services>(name: K) => this._serviceRegistry.get(name),
@@ -744,6 +813,11 @@ export class PluginManager {
             })
         }
         this._commit(initial, 'boot', { silent: true })
+        this._runtimeHealthUnsubscribe = this._runtimeHealth.subscribe((healthEvent) => {
+            if (healthEvent.type === 'quarantined') {
+                this._deactivateQuarantinedPlugin(healthEvent.pluginKey)
+            }
+        })
         logger.debug('Initial plugins loaded:', this._initialPlugins)
     }
 
@@ -989,7 +1063,12 @@ export class PluginManager {
 
         // A removed plugin's render identities go with it: installing it again is
         // a mount, not a reload, so its state should start over.
-        for (const key of removedKeys) this._hotComponents.release(key)
+        for (const key of removedKeys) {
+            this._hotComponents.release(key)
+            // A removed/quarantined plugin must not keep a Worker (or an
+            // in-flight task holding host capabilities) alive.
+            this._sandboxHost?.disposePlugin(key)
+        }
 
         if (!options.silent) {
             logger.debug(`plugin registry committed (${reason}): ${nextEntries.size} plugin(s)`)
@@ -1204,6 +1283,15 @@ export class PluginManager {
             void plugin.routes
             void plugin.editorExtensions
             void plugin.pageTypes
+            void plugin.tools
+            void plugin.skills
+            void plugin.menus
+            void plugin.locales
+            void plugin.settings
+            void plugin.tours
+            void plugin.dockPanels
+            void plugin.agent
+            void plugin.sandbox
             // Read by activation (_entryForInstance) and by the service plan, so
             // prove them accessible before the plugin can reach either.
             void plugin.pluginKey
@@ -1240,6 +1328,10 @@ export class PluginManager {
     }
 
     public async init(remotePlugins: readonly RemotePluginInput[]): Promise<PluginInitResult> {
+        // Restore persisted quarantine decisions before deciding what to load.
+        // Fault counters are session-local; only "this plugin was quarantined"
+        // survives a restart.
+        await this._runtimeHealth.hydrate()
         logger.info('Initializing remote plugins:', remotePlugins)
         logger.info('Current init status:', this._init)
 
@@ -1304,6 +1396,18 @@ export class PluginManager {
             if (!this._isProvidedByHost(plugin.pluginKey, plugin.name)) return true
             logger.info(`Skipping remote plugin ${plugin.pluginKey}: already provided by the host`)
             return false
+        }).filter(plugin => {
+            // A quarantined plugin was already found broken in this or a previous
+            // session. Loading it again would just reproduce the failure; leave it
+            // out until the user explicitly re-enables it.
+            if (
+                this._runtimeHealth.isQuarantined(plugin.pluginKey)
+                || this._runtimeHealth.isQuarantined(plugin.name)
+            ) {
+                logger.info(`Skipping remote plugin ${plugin.pluginKey}: quarantined after repeated runtime failures`)
+                return false
+            }
+            return true
         })
 
         try {
@@ -1582,8 +1686,159 @@ export class PluginManager {
                 })
         }
         this.forgetPluginConfig(persistedPluginKey)
+        this._runtimeHealth.forget(key)
+        if (persistedPluginKey && persistedPluginKey !== key) this._runtimeHealth.forget(persistedPluginKey)
         logger.info('Plugin uninstalled:', key)
         return true
+    }
+
+    /**
+     * Drop a plugin that accumulated too many runtime failures.
+     *
+     * Unlike {@link uninstallPlugin} this keeps the persisted bundle and the
+     * user's configuration: the plugin is disabled, not removed. A later
+     * `retryPlugin()` (or an explicit reinstall) brings it back. System plugins
+     * are never dropped — they are the application, and losing the shell would
+     * be worse than the failing feature.
+     */
+    private _deactivateQuarantinedPlugin(pluginKey: string): void {
+        const entry = this._entries.get(pluginKey)
+            ?? [...this._entries.values()].find(candidate =>
+                candidate.meta.pluginKey === pluginKey || candidate.meta.name === pluginKey)
+        if (!entry) return
+        if (entry.meta.source === 'system' || this._isInitialPluginKey(entry.key)) {
+            logger.error(
+                `Host plugin "${entry.meta.name}" was quarantined after repeated failures; `
+                + 'it stays active because dropping it would break the application shell',
+            )
+            return
+        }
+
+        this.clearPluginCache()
+        const next = new Map(this._entries)
+        next.delete(entry.key)
+        this._commit(next, `quarantine:${entry.key}`)
+        this._forgetPluginCss(entry.key)
+        logger.error(
+            `Plugin "${entry.meta.name}" (${entry.key}) was removed from the active registry `
+            + 'after repeated runtime failures; its installed bundle is kept',
+        )
+        // Route and dock projections are rebuilt from the registry only when the
+        // shell hears about a change. `refresh` makes App rebuild the router
+        // without making Layout re-init (and possibly reload) everything.
+        event.emit(PLUGIN_CHANGED, { source: 'refresh' })
+    }
+
+    /** Quarantined plugins, newest first. */
+    getQuarantinedPlugins(): PluginQuarantineRecord[] {
+        return this._runtimeHealth.listQuarantined()
+    }
+
+    /**
+     * Lift a quarantine and try to restore the plugin from its persisted bundle.
+     *
+     * Returns true when the plugin is active afterwards. A failed restore leaves
+     * the plugin inactive but does NOT recreate the quarantine — the user just
+     * asked for one retry, and the next failure will quarantine it again.
+     */
+    async retryPlugin(identifier: string): Promise<boolean> {
+        const entry = this._entryFor(identifier)
+        const keys = new Set<string>([identifier])
+        if (entry) {
+            keys.add(entry.key)
+            if (entry.meta.pluginKey) keys.add(entry.meta.pluginKey)
+            if (entry.meta.name) keys.add(entry.meta.name)
+        }
+        for (const record of this._runtimeHealth.listQuarantined()) {
+            if (
+                record.pluginKey === identifier
+                || record.pluginName === identifier
+                || (entry && record.pluginKey === entry.key)
+            ) {
+                keys.add(record.pluginKey)
+            }
+        }
+        for (const key of keys) this._runtimeHealth.reinstate(key)
+
+        if (entry && this._entries.has(entry.key)) return true
+        // Restores only bundles that are not quarantined; every other quarantine
+        // stays in place, so retrying one plugin cannot accidentally re-enable
+        // another known-bad one.
+        await this.restoreBundles()
+        const active = this._keyFor(identifier) !== undefined
+        if (active) event.emit(PLUGIN_CHANGED, { source: 'refresh' })
+        return active
+    }
+
+    /**
+     * Locate a declared sandbox task by handler identity across active plugins.
+     *
+     * This is why the sandbox service takes the handler function instead of a
+     * plugin key: a plugin already holds its own handler reference, and the host
+     * can prove ownership by finding that exact function in an active plugin's
+     * declaration — no guessing of registry keys and no self-declared identity.
+     */
+    private _findSandboxTask(handler: PluginSandboxHandler): {
+        entry: ActivePlugin
+        taskName: string
+        task: PluginSandboxTask
+    } | undefined {
+        for (const entry of this._entries.values()) {
+            const tasks = entry.plugin.sandbox?.tasks
+            if (!tasks) continue
+            for (const [taskName, task] of Object.entries(tasks)) {
+                if (task && task.handler === handler) return { entry, taskName, task }
+            }
+        }
+        return undefined
+    }
+
+    /** Whether an active plugin declared this exact handler as a sandbox task. */
+    hasSandboxTask(handler: PluginSandboxHandler): boolean {
+        return this._findSandboxTask(handler) !== undefined
+    }
+
+    /**
+     * Run one declared sandbox task in its plugin's Worker.
+     *
+     * The handler's source is evaluated in the Worker; it must be self-contained.
+     * Declared permissions are enforced by the Worker host, not passed through to
+     * the host capability invoker unchecked.
+     */
+    runSandboxTask(
+        handler: PluginSandboxHandler,
+        input?: unknown,
+        options: PluginSandboxRunOptions = {},
+    ): Promise<unknown> {
+        const found = this._findSandboxTask(handler)
+        if (!found) {
+            return Promise.reject(new Error(
+                'The requested function is not a declared sandbox task of an active plugin',
+            ))
+        }
+        const { entry, taskName, task } = found
+        if (typeof task.handler !== 'function') {
+            return Promise.reject(new Error(`Sandbox task "${taskName}" has no handler function`))
+        }
+        let source: string
+        try {
+            source = task.handler.toString()
+        } catch (error) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+        }
+        return this._sandboxHost.run({
+            pluginKey: entry.key,
+            pluginName: entry.meta.name,
+            task: taskName,
+            handlerSource: source,
+            input,
+            ...(task.runtime ? { runtime: task.runtime } : {}),
+            ...(Array.isArray(task.permissions) ? { permissions: task.permissions } : {}),
+            ...(options.timeoutMs !== undefined
+                ? { timeoutMs: options.timeoutMs }
+                : (task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {})),
+            ...(options.signal ? { signal: options.signal } : {}),
+        })
     }
 
     /**
@@ -1598,6 +1853,10 @@ export class PluginManager {
      * manager decides what that means.
      */
     async installBundle(bundle: PluginBundle, callBack?: () => void): Promise<PluginInstallOutcome> {
+        // An explicit install/hot-reload is the user's retry: lift any quarantine
+        // for this plugin before evaluating the new build.
+        const key = bundle.pluginKey || bundle.name
+        if (key) this._runtimeHealth.reinstate(key)
         return this.installBundleInternal(bundle, callBack, true)
     }
 
@@ -1607,6 +1866,7 @@ export class PluginManager {
      */
     async restoreBundles(): Promise<PluginBundleRestoreResult> {
         const result: PluginBundleRestoreResult = { restored: [], failed: [] }
+        await this._runtimeHealth.hydrate()
         if (!this._bundleStore) return result
         let bundles: PluginBundle[]
         try {
@@ -1618,6 +1878,13 @@ export class PluginManager {
         for (const bundle of bundles) {
             const key = bundle.pluginKey || bundle.name
             if (!key || this._isInitialPluginKey(bundle.pluginKey)) continue
+            if (
+                this._runtimeHealth.isQuarantined(bundle.pluginKey || key)
+                || this._runtimeHealth.isQuarantined(bundle.name)
+            ) {
+                logger.info(`Skipping persisted plugin ${key}: quarantined after repeated runtime failures`)
+                continue
+            }
             // A host/remote plugin already owns this key; a persisted copy must
             // not silently replace it in the same boot.
             if (this._entries.has(bundle.pluginKey)) continue
@@ -1966,6 +2233,9 @@ export class PluginManager {
             logger.error(`Plugin ${getRemotePluginInputName(input)} is missing required runtime metadata`)
             return false
         }
+        // Re-installing is an explicit retry, just like installing a bundle.
+        this._runtimeHealth.reinstate(descriptor.pluginKey)
+        if (descriptor.name) this._runtimeHealth.reinstate(descriptor.name)
         if (this._isProvidedByHost(descriptor.pluginKey, descriptor.name)) {
             logger.warn(`Plugin ${descriptor.pluginKey} is provided by the host and cannot be installed remotely`)
             return false
@@ -1998,6 +2268,64 @@ export class PluginManager {
         }
     }
 
+    /**
+     * Wrap one plugin-owned callback so a failure is attributed before it
+     * propagates. Sync throws and rejected promises are both caught; the error is
+     * rethrown unchanged so the caller's own error handling still runs.
+     */
+    private _guardPluginCallback<T extends (...args: any[]) => any>(
+        pluginKey: string,
+        pluginName: string,
+        kind: PluginFaultKind,
+        source: string,
+        fn: T,
+    ): T {
+        const health = this._runtimeHealth
+        const guarded = function (this: unknown, ...args: unknown[]): unknown {
+            try {
+                const result = (fn as (...innerArgs: unknown[]) => unknown).apply(this, args)
+                if (result && typeof (result as { then?: unknown }).then === 'function') {
+                    return Promise.resolve(result).catch((error: unknown) => {
+                        health.reportFault(pluginKey, kind, error, { pluginName, source })
+                        throw error
+                    })
+                }
+                return result
+            } catch (error) {
+                health.reportFault(pluginKey, kind, error, { pluginName, source })
+                throw error
+            }
+        }
+        return guarded as unknown as T
+    }
+
+    /**
+     * Wrap the editor command callbacks a plugin contributed.
+     *
+     * These run from event handlers inside the editor (slash menu, block menu),
+     * outside any React error boundary, so without this a throwing plugin action
+     * was only visible as an uncaught window error. The Tiptap extension itself is
+     * still not isolated — see the P1 sandbox plan.
+     */
+    private _guardExtensionActions(pluginKey: string, pluginName: string, instance: KPlugin<any>): void {
+        for (const extension of instance.editorExtensions) {
+            const name = extension.name || 'extension'
+            const slash = extension.slashConfig as Array<Record<string, unknown>> | undefined
+            for (const item of slash ?? []) {
+                if (!item || typeof item.action !== 'function') continue
+                item.action = this._guardPluginCallback(
+                    pluginKey, pluginName, 'command', `slash:${name}`, item.action as (...args: any[]) => any,
+                )
+            }
+            for (const item of (extension.blockMenuConfig ?? []) as Array<Record<string, unknown>>) {
+                if (!item || typeof item.action !== 'function') continue
+                item.action = this._guardPluginCallback(
+                    pluginKey, pluginName, 'command', `blockMenu:${name}`, item.action as (...args: any[]) => any,
+                )
+            }
+        }
+    }
+
     /*
      * The activation pipeline, shared by every install path: version handshake,
      * `KPlugin` extraction, component-identity wrapping, plan, commit.
@@ -2025,6 +2353,12 @@ export class PluginManager {
             // the time anything here can refuse it.
             this._restorePluginCss(key)
             return { ok: false, key, reason }
+        }
+
+        if (this._runtimeHealth.isQuarantined(key) || this._runtimeHealth.isQuarantined(descriptor.name)) {
+            return reject(
+                'it was quarantined after repeated runtime failures; re-enable it explicitly to try again',
+            )
         }
 
         const incompatibility = this._getApiIncompatibility(registration.meta, descriptor)
@@ -2076,6 +2410,7 @@ export class PluginManager {
         // point — not at each resolve site (see `KPlugin.mapComponents`).
         instance.mapComponents((kind, id, component) =>
             this._hotComponents.resolve(key, `${kind}:${id}`, component))
+        this._guardExtensionActions(key, instance.name, instance)
 
         const entry = this._entryForInstance(instance, options.source, descriptor, options.sourceLabel)
         const next = new Map(this._entries)
@@ -2599,6 +2934,7 @@ export class PluginManager {
                     priority?: number
                     scope?: AgentScope | AgentScope[]
                 },
+                attributable = true,
             ) => {
                 // One executor per editor the tool is actually CALLED against.
                 //
@@ -2626,6 +2962,12 @@ export class PluginManager {
                         // whole catalog down with it: skip that tool and keep the
                         // rest.
                         logger.warn(`Tool ${wireName} could not be instantiated`, error)
+                        if (attributable) {
+                            this._runtimeHealth.reportFault(entry.pluginKey, 'tool', error, {
+                                pluginName: entry.pluginName,
+                                source: `${wireName}:factory`,
+                            })
+                        }
                         return null
                     }
                 }
@@ -2673,13 +3015,15 @@ export class PluginManager {
                     // ToolProvider#registerPluginTools.
                     priority: def.priority,
                     requiresEditor,
-                    execute,
+                    execute: attributable
+                        ? this._guardPluginCallback(entry.pluginKey, entry.pluginName, 'tool', wireName, execute)
+                        : execute,
                 }
             }
 
             for (const tool of projected.tools ?? []) {
                 if (!tool || !tool.name) continue
-                instantiate(this.agentWireNameFor(entry.pluginKey, tool), tool.create, tool)
+                instantiate(this.agentWireNameFor(entry.pluginKey, tool), tool.create, tool, true)
             }
 
             for (const raw of projected.include ?? []) {
@@ -2690,7 +3034,9 @@ export class PluginManager {
                     continue
                 }
                 if (!agentScopeMatches(ref.scope ?? impl.scope, scope)) continue
-                instantiate(toAgentWireName(entry.pluginKey, impl.name), impl.create, impl)
+                // `include` names a host-implemented tool. Its failures are the
+                // host's, not the plugin's, so do not attribute/quarantine on them.
+                instantiate(toAgentWireName(entry.pluginKey, impl.name), impl.create, impl, false)
             }
 
             if (Object.keys(record).length > 0) {

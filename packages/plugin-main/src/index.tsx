@@ -1,4 +1,3 @@
-import { Home } from './pages/Home'
 import { StartPage } from './pages/StartPage'
 import { StandalonePage } from './pages/StandalonePage'
 import { Spaces } from './pages/Spaces'
@@ -12,7 +11,7 @@ import { SpaceHub } from './pages/SpaceHub'
 import { TeamSpaceHome } from './pages/TeamSpaceHome'
 import { KPlugin, PluginConfig } from '@kn/common'
 import React from 'react'
-import { LayoutGrid } from '@kn/icon'
+import { Sparkles } from '@kn/icon'
 import "@kn/ui/globals.css"
 import { mainDockPanels } from './dock'
 import { PageArtifactCard, PagePreviewPane } from './ai/PageArtifact'
@@ -39,7 +38,6 @@ export const DefaultPluginInstance = new DefaultPlugin({
   status: 'ACTIVE',
   routes: [
     { name: '/', path: '/', element: <StartPage /> },
-    { name: '/home', path: '/home', element: <Home /> },
     {
       name: '/page/:spaceId/:pageId',
       path: '/page/:spaceId/:pageId',
@@ -86,11 +84,11 @@ export const DefaultPluginInstance = new DefaultPlugin({
   menus: [
     {
       name: 'Home',
-      icon: <LayoutGrid className="h-5 w-5" />,
+      icon: <Sparkles className="h-5 w-5" />,
       key: '/home',
       attachTabs: true,
       id: '/home',
-      activePaths: ['/', '/home', '/spaces', '/all-spaces', '/space-detail']
+      activePaths: ['/', '/home', '/ai', '/spaces', '/all-spaces', '/space-detail']
     }
   ],
   /**
@@ -124,41 +122,6 @@ export const DefaultPluginInstance = new DefaultPlugin({
       { kind: 'space', render: SpacePreviewPane },
     ],
   },
-  // 主页功能引导:在 welcome 引导(priority 100)之后自动接续播放
-  tours: [
-    {
-      id: 'home-intro',
-      name: '主页功能',
-      trigger: 'auto',
-      priority: 90,
-      version: 1,
-      steps: [
-        {
-          id: 'new-page',
-          target: '[data-tour="home-new-page"]',
-          title: '新建页面',
-          description: '一键在个人空间创建文档,马上开始记录想法。',
-          placement: 'bottom',
-          route: '/home',
-          allowInteraction: true,
-        },
-        {
-          id: 'new-space',
-          target: '[data-tour="home-new-space"]',
-          title: '创建空间',
-          description: '用「空间」把相关文档归类管理,像文件夹一样组织知识。',
-          placement: 'bottom',
-        },
-        {
-          id: 'all-spaces',
-          target: '[data-tour="home-all-spaces"]',
-          title: '全部空间',
-          description: '在这里查看和管理你的所有空间。',
-          placement: 'bottom',
-        },
-      ],
-    },
-  ],
   dockPanels: mainDockPanels,
   locales: {
     "zh": {

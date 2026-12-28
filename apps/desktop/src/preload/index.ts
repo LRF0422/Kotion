@@ -259,6 +259,12 @@ const HOST_CAPABILITIES = [
   'credentials.load',
   'credentials.save',
   'credentials.clear',
+  // Plugin sandbox process lane (desktop only). Host-internal: claimed once by
+  // the app shell, never exposed through the plugin-facing `invoke` allowlist.
+  'sandbox.node.run',
+  'sandbox.node.cancel',
+  'sandbox.node.dispose',
+  'sandbox.node.disposeAll',
 ] as readonly string[]
 
 let hostClaimed = false

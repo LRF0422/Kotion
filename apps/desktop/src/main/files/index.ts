@@ -114,10 +114,13 @@ export function setupFileHandlers(
     const inMemory = storageRoot === ':memory:';
     const location = inMemory ? ':memory:' : join(storageRoot, 'files.db');
     const blobsDir = inMemory ? join(process.cwd(), '.tmp-files') : join(storageRoot, 'files');
-    mkdirSync(blobsDir, { recursive: true });
 
     let opened: ReturnType<typeof openStorageDatabase>;
     try {
+        // Creating the blob directory is part of opening the store: if the
+        // storage root is unwritable, fail closed here instead of throwing out
+        // of setupIpcHandlers and preventing the window from ever being created.
+        mkdirSync(blobsDir, { recursive: true });
         opened = openStorageDatabase(location, log, { migrations: FILE_MIGRATIONS, label: 'files' });
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

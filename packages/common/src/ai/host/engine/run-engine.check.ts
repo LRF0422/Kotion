@@ -78,7 +78,8 @@ function engineFor(
     web?: import('./native-tools').AgentWebPort,
     subAgents?: import('./native-tools').AgentSubAgentPort,
     team?: import('./native-tools').AgentTeamPort,
-    onEvent?: (event: AgentEvent) => void
+    onEvent?: (event: AgentEvent) => void,
+    compactContext?: boolean
 ): AgentRunEngine {
     return new AgentRunEngine({
         state,
@@ -89,6 +90,7 @@ function engineFor(
         subAgents,
         team,
         onEvent,
+        compactContext,
     })
 }
 
@@ -368,6 +370,36 @@ console.log('\nduplicate-read guard: same bytes twice is a loop')
         outcome.status === 'COMPLETED' && engine.state!.loopNudges === 0
         && !JSON.stringify(llm.requests[0]).includes('重复调用提醒'),
         { outcome, nudges: engine.state!.loopNudges })
+}
+
+// ============================================================================
+console.log('\nprompt compaction runs by default and can be switched off')
+// ============================================================================
+
+{
+    const big = 'm'.repeat(300_000)
+    const messages: any[] = [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'earlier' },
+        { role: 'user', content: big },
+    ]
+    const compactedState = new InMemoryAgentState({ envelope: envelope({ messages }) })
+    const compactedLlm = new ScriptedLlm([textScript('ok')])
+    await start(compactedState, engineFor(compactedState, compactedLlm))
+    const compacted = compactedLlm.requests[0].messages
+    check('the default request is compacted under budget pressure',
+        !compacted.some(message => message.content === big)
+        && JSON.stringify(compacted).includes('middle pruned'))
+
+    const losslessState = new InMemoryAgentState({ envelope: envelope({ messages }) })
+    const losslessLlm = new ScriptedLlm([textScript('ok')])
+    await start(losslessState, engineFor(
+        losslessState, losslessLlm, undefined, undefined, undefined, undefined, undefined, false,
+    ))
+    const lossless = losslessLlm.requests[0].messages
+    check('compactContext:false sends the oversized history intact',
+        lossless.some(message => message.content === big))
 }
 
 // ============================================================================
@@ -712,6 +744,98 @@ console.log('\nunfinished todo guard: a summary is not a finished run')
     const state = new InMemoryAgentState({
         envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
     })
+    const anonymousTodo = (title: string): LlmStreamEvent[] => [
+        { type: 'start', requestId: 'req-anon', model: 'test-model' },
+        {
+            type: 'tool_call.delta', index: 0, name: 'update_todos',
+            argumentsDelta: JSON.stringify({ items: [{ id: 't1', title, status: 'completed' }] }),
+        },
+        { type: 'finish', reason: 'tool_calls' },
+    ]
+    const llm = new ScriptedLlm([
+        anonymousTodo('first anonymous call'),
+        anonymousTodo('second anonymous call'),
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const requested = eventsOf(state)
+        .filter(event => event.type === 'tool.requested')
+        .map(event => (event as any).callId)
+    check(
+        'synthetic tool-call ids stay unique across steps of one run',
+        outcome.status === 'COMPLETED' && requested.length === 2 && requested[0] !== requested[1],
+        requested,
+    )
+}
+
+{
+    const state = new InMemoryAgentState({ envelope: envelope() })
+    let searches = 0
+    const web = {
+        search: async () => {
+            searches += 1
+            return { ok: true }
+        },
+        fetch: async () => ({ ok: true }),
+    }
+    const llm = new ScriptedLlm([
+        [
+            { type: 'start', requestId: 'req-hidden', model: 'test-model' },
+            {
+                type: 'tool_call.delta', index: 0, id: 'hidden-web', name: 'web_search',
+                argumentsDelta: JSON.stringify({ query: 'should not run' }),
+            },
+            { type: 'finish', reason: 'tool_calls' },
+        ],
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm, undefined, web as any)
+    const outcome = await start(state, engine)
+    const blocked = eventsOf(state).find(event =>
+        event.type === 'tool.completed' && (event as any).tool === 'web_search')
+    check(
+        'a native tool withheld from the run is refused even when the model calls it',
+        outcome.status === 'COMPLETED' && searches === 0 && (blocked as any)?.ok === false
+            && String((blocked as any)?.error ?? '').includes('TOOL_NOT_OFFERED'),
+        { searches, blocked },
+    )
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
+    const reusedId = (title: string): LlmStreamEvent[] => [
+        { type: 'start', requestId: 'req-reused', model: 'test-model' },
+        {
+            type: 'tool_call.delta', index: 0, id: 'reused-call', name: 'update_todos',
+            argumentsDelta: JSON.stringify({ items: [{ id: 't1', title, status: 'completed' }] }),
+        },
+        { type: 'finish', reason: 'tool_calls' },
+    ]
+    const llm = new ScriptedLlm([
+        reusedId('first use of the id'),
+        reusedId('second use of the id'),
+        textScript('done'),
+    ])
+    const engine = engineFor(state, llm)
+    const outcome = await start(state, engine)
+    const requested = eventsOf(state)
+        .filter(event => event.type === 'tool.requested')
+        .map(event => (event as any).callId)
+    check(
+        'a provider reusing an explicit tool-call id is remapped for the new execution',
+        outcome.status === 'COMPLETED' && requested.length === 2
+            && requested[0] === 'reused-call' && requested[1] !== requested[0],
+        requested,
+    )
+}
+
+{
+    const state = new InMemoryAgentState({
+        envelope: envelope({ toolCatalog: withNativeTools(envelope().toolCatalog) }),
+    })
     const llm = new ScriptedLlm([
         todoScript([{ id: 't1', title: 'step one', status: 'pending' }]),
         textScript('summary one'),
@@ -767,6 +891,31 @@ console.log('\nunfinished todo guard: a summary is not a finished run')
             status: noToolsOutcome.status,
             requests: noToolsLlm.requests.length,
         })
+}
+
+{
+    const env = envelope()
+    const baseState = createRunState(env, 10)
+    const resumeState = new InMemoryAgentState({
+        envelope: env,
+        status: 'SUSPENDED',
+        checkpoint: {
+            runId: env.runId,
+            seq: 0,
+            schemaVersion: 1,
+            state: baseState,
+            updatedAt: 0,
+        },
+    })
+    const resumeLlm = new ScriptedLlm([textScript('recovered after approval')])
+    const resumeEngine = engineFor(resumeState, resumeLlm)
+    const claim = await resumeState.claimRun(env.runId, { hostId: 'host-a' })
+    const outcome = await resumeEngine.run(claim)
+    check(
+        'a SUSPENDED row with no remaining park state resumes instead of parking forever',
+        outcome.status === 'COMPLETED' && resumeLlm.requests.length === 1,
+        { outcome, requests: resumeLlm.requests.length },
+    )
 }
 
 // ============================================================================

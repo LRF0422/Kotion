@@ -18,6 +18,9 @@ import {
     type CustomAgent,
 } from './custom-agents'
 import type { AgentCapabilityCatalog, SkillPayload, ToolPayload } from '../capabilities/payload-types'
+import { isReadOnlyTool } from '../capabilities/CapabilityCatalog'
+import { BUILTIN_TOOL_METADATA } from '../discovery/tool-metadata'
+import { createCustomAgentTools } from '../tools/custom-agent-tools'
 
 function checkNormalizeDropsInvalid(): void {
     assert.deepEqual(normalizeCustomAgents(null), [])
@@ -280,6 +283,21 @@ function checkUnavailableCapabilities(): void {
     assert.deepEqual(unavailableCapabilityNames(catalog, null), { skills: [], tools: [] })
 }
 
+function checkSaveCustomAgentIsNotReadOnly(): void {
+    const meta = BUILTIN_TOOL_METADATA.find(item => item.name === 'saveCustomAgent')
+    assert.ok(meta, 'saveCustomAgent metadata must exist')
+    const tool = createCustomAgentTools().saveCustomAgent
+    assert.ok(tool, 'saveCustomAgent must be created')
+    assert.equal(tool.readOnly, false, 'saveCustomAgent must declare itself mutating')
+    assert.equal(
+        isReadOnlyTool(meta, tool),
+        false,
+        'an explicit readOnly:false must win over the interaction category (plan gate / safe retry)'
+    )
+    // Tools that do not declare mutation stay read-only through their category.
+    assert.equal(isReadOnlyTool({ category: 'interaction' }, {}), true)
+}
+
 function checkResolveCapabilitiesOnSave(): void {
     const existing = { mode: 'custom' as const, skills: ['doc-review'], tools: ['write'] }
 
@@ -329,6 +347,7 @@ function main(): void {
     checkUnresolvedConfiguredSkillKeepsDiscovery()
     checkCapabilityGapNote()
     checkUnavailableCapabilities()
+    checkSaveCustomAgentIsNotReadOnly()
     checkResolveCapabilitiesOnSave()
     console.log('custom-agents checks passed')
 }

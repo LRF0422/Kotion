@@ -1074,6 +1074,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     const agent = useEditorAgent({
         conversationId: sessionId,
         tools: isAskMode ? [] : toolSpecs,
+        nativeToolPolicy: isAskMode ? 'none' : agentCapabilities ? 'state' : undefined,
         skills: isAskMode ? [] : skills,
         deferredTools: isAskMode ? [] : deferredTools,
         resolveTools,

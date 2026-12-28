@@ -32,7 +32,7 @@ import { Marketplace } from "./components/Shop/Marketplace";
 
 import { resources } from "./locales/resources"
 import { merge } from "lodash";
-import { AgentPaneProvider, useRegistryVersion, useI18nInitialized, clearContextSensitiveClientState, normalizeTokenResponse, notifyContextChanged, setRequestToast, setSessionExpiredHandler, resetSessionExpiredGuard, setEntitlementRequiredHandler, setAgentContextWhitelist, subscribeToContextChanges, useAsyncEffect, useSafeState, useTranslation, useApi, useUploadFile, APIS, saveTokens } from "@kn/common"
+import { AgentPaneProvider, useRegistryVersion, useI18nInitialized, clearContextSensitiveClientState, normalizeTokenResponse, notifyContextChanged, setRequestToast, setSessionExpiredHandler, resetSessionExpiredGuard, setEntitlementRequiredHandler, setAgentContextWhitelist, subscribeToContextChanges, useAsyncEffect, useSafeState, useTranslation, useApi, useUploadFile, APIS, saveTokens, pluginRuntimeHealth, type PluginHealthPersistenceState } from "@kn/common"
 import { registerCoreAgentTools, registerCoreToolFactories } from "./ai/tools/register"
 import { registerOffscreenEditorBridge, setMaxOffscreenSessions } from "./ai/offscreen"
 import { registerAgentDocumentBridge } from "./ai/agentdoc"
@@ -51,6 +51,7 @@ import ReactDOM from "react-dom";
 import { PLUGIN_API_VERSION } from "@kn/plugin-api";
 import * as pluginApi from "@kn/plugin-api";
 import { createDesktopBridge } from "./desktop/bridge";
+import { createNodePluginSandboxBackend } from "./desktop/plugin-sandbox-node";
 import { OrganizationInvitationAccept } from "./components/settings/OrganizationInvitationAccept";
 import { createSpacePageService } from "./domain/space-page";
 import { createLocalFirstSpacePageService } from "./domain/space-page/local-first";
@@ -66,11 +67,11 @@ const { createBrowserRouter,
     createRoutesFromElements, Route, RouterProvider, Provider, EntitlementsProvider,
     AppContext, i18n, initReactI18next, LanguageDetector, event, PLUGIN_CHANGED, PLUGIN_INIT_SUCCESS, createRoot } = common;
 
-const reslove = (config: common.RouteConfig) => {
+const reslove = (config: common.RouteConfig & { pluginKey?: string }) => {
     // Wrap each plugin route element with PluginErrorBoundary to isolate plugin errors
     // so a single plugin crash doesn't take down the entire application.
     const wrappedElement = config.element
-        ? <PluginErrorBoundary pluginName={config.name} variant="page">{config.element}</PluginErrorBoundary>
+        ? <PluginErrorBoundary pluginName={config.name} pluginKey={config.pluginKey} variant="page">{config.element}</PluginErrorBoundary>
         : undefined
 
     // Route cache participation and the route's *pattern* travel on `handle`:
@@ -384,6 +385,18 @@ export const App: React.FC<AppProps> = (props) => {
         // stay absent on the web, so plugins use useOptionalService("desktop").
         const desktop = createDesktopBridge()
         const storage = createAppStorage(desktop)
+        // Persist only the quarantine decisions (see plugin-runtime-health.ts).
+        // Fault counters are session-local, so a restart is a fresh chance, while
+        // a plugin that already broke badly stays disabled until re-enabled.
+        pluginRuntimeHealth.setPersistence({
+            load: async () => {
+                const entry = await storage.get<PluginHealthPersistenceState>('app.plugin-health', 'quarantine')
+                return entry?.value ?? null
+            },
+            save: async (state) => {
+                await storage.set('app.plugin-health', 'quarantine', state)
+            },
+        })
         if (desktop) {
             // Local-first plugin configuration: durable StorageService (SQLite on
             // desktop) for the redacted config, OS-encrypted storage for credentials.
@@ -403,6 +416,7 @@ export const App: React.FC<AppProps> = (props) => {
             logger.warn(`runtimeMenus: dropped "${key}" from ${owner} (${reason})`)
         })
         const pinnedPages = common.createPinnedPagesService({ storage, menus: runtimeMenus })
+        const nodeSandboxBackend = createNodePluginSandboxBackend()
         const manager = new common.PluginManager({
             // Plugin artifacts are served from the public (no-auth) plugin endpoint
             // so script tags need no Authorization query param and SRI/CORS work.
@@ -410,6 +424,24 @@ export const App: React.FC<AppProps> = (props) => {
                 .replace('/oss/endpoint/download', '/oss/endpoint/public/plugin'),
             hostApiVersion: PLUGIN_API_VERSION,
             ...(bundleStore ? { bundleStore } : {}),
+            ...(nodeSandboxBackend ? { sandboxNodeBackend: nodeSandboxBackend } : {}),
+            // Sandbox tasks get a KV scoped to their own plugin namespace.
+            // The Worker never chooses the namespace; the host derives it here.
+            sandboxStorage: {
+                get: async (pluginKey, key) => {
+                    const scope = common.createPluginStorage(storage, pluginKey)
+                    return scope ? (await scope.get(key))?.value ?? null : null
+                },
+                set: async (pluginKey, key, value) => {
+                    const scope = common.createPluginStorage(storage, pluginKey)
+                    if (!scope) throw new Error('Plugin storage is unavailable in this host')
+                    await scope.set(key, value)
+                },
+                delete: async (pluginKey, key) => {
+                    const scope = common.createPluginStorage(storage, pluginKey)
+                    return scope ? await scope.delete(key) : false
+                },
+            },
             coreServices: {
                 spacePageService,
                 spaceCloudService,
@@ -429,6 +461,12 @@ export const App: React.FC<AppProps> = (props) => {
             has: (name: string) => manager.hasPlugin(name),
             getActiveNames: () => manager.getAllPluginNames(),
             subscribe: (listener: () => void) => manager.onChange(listener),
+        })
+        // Headless plugin tasks run in per-plugin Web Workers. The handler is
+        // looked up in active plugin declarations, so the service needs no
+        // self-declared plugin key (see plugin-sandbox.ts).
+        manager.registerCoreService('pluginSandbox', {
+            run: (handler, input, options) => manager.runSandboxTask(handler, input, options),
         })
         // Fuller plugin-management surface: the studio (and any future
         // management UI) lists installed plugins with source/version and
@@ -509,11 +547,18 @@ export const App: React.FC<AppProps> = (props) => {
             const key = `document:${pageId}:${spaceId ?? ""}:${rev ?? change.timestamp ?? Date.now()}`
             void (async () => {
                 let title: string | undefined
+                let resolvedSpaceId = spaceId
                 try {
                     const metadata = await spacePageService.pages.getPageMetadata(pageId)
                     title = metadata?.title
+                    // Local-first document changes omit spaceId from the
+                    // change payload; recover it from the page row so
+                    // eventFilterJson filters on spaceId still match.
+                    if (!resolvedSpaceId && metadata?.spaceId) {
+                        resolvedSpaceId = String(metadata.spaceId)
+                    }
                 } catch {
-                    // The event still carries pageId/spaceId; a missing title is non-fatal.
+                    // The event still carries pageId; a missing title is non-fatal.
                 }
                 await client.publishGoalEvent({
                     source: "wiki",
@@ -522,7 +567,7 @@ export const App: React.FC<AppProps> = (props) => {
                     dedupeKey: key,
                     payload: {
                         pageId,
-                        ...(spaceId ? { spaceId } : {}),
+                        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
                         ...(title ? { title } : {}),
                         scope: change.payload.scope,
                         ...(rev == null ? {} : { rev }),

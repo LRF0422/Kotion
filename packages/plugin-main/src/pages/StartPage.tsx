@@ -1,29 +1,28 @@
 import React from 'react'
 import { Navigate, pinnedPageRoute, usePinnedPages } from '@kn/common'
-import { Home } from './Home'
 
 /**
- * What `/` renders: either the dashboard, or the page the user set as their
- * startup page.
+ * What `/` opens: either the user's startup page, or the home page.
  *
- * `/` is the address the window opens with, so it — not `/home` — is where the
- * redirect belongs. `/home` keeps rendering the dashboard, which is what leaves
- * the rail's Home entry usable once a startup page is set.
+ * The home page is the full-page AI assistant owned by plugin-ai at `/home`.
+ * plugin-main only owns this entry redirect, so the surface stays with the
+ * plugin that implements it (and plugin-main does not depend on plugin-ai).
+ * The rail's Home entry still navigates to `/home` when a startup page is set.
  *
  * The redirect target is the standalone page route (`/page/…`), so the app opens
  * on the *page*: no page tree, no tab strip, nothing from the workspace to read
  * around. Getting to the space from there is the breadcrumb's job.
  *
- * Nothing renders until the stored choice has been read: painting the dashboard
+ * Nothing renders until the stored choice has been read: painting the home
  * first and then replacing the history entry would flash (and fetch) the wrong
  * page on every launch. A host without the service never hydrates, so the
- * dashboard is the fallback there.
+ * home page is the fallback there.
  */
 export const StartPage: React.FC = () => {
     const { available, hydrated, home } = usePinnedPages()
-    // Nothing until the stored choice is read: painting the dashboard first and
+    // Nothing until the stored choice is read: painting the home first and
     // then replacing the history entry would flash (and fetch) the wrong page.
     if (available && !hydrated) return null
     if (home) return <Navigate to={pinnedPageRoute(home)} replace />
-    return <Home />
+    return <Navigate to="/home" replace />
 }

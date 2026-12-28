@@ -36,11 +36,10 @@ import type { Message } from '../menu/chat-types'
 import type { ChatSessionMeta } from '../menu/chat-sessions'
 
 /**
- * Kernel Home — the workspace-level AI surface, owned by the AI plugin.
+ * Kernel Home — the workspace-level AI surface and the product homepage.
  *
- * A page the AI plugin contributes (route + sider menu); plugin-main has no AI
- * code and does not know this surface exists. Removing the AI plugin removes
- * the surface.
+ * The AI plugin owns the `/home` route (and its legacy `/ai` alias);
+ * plugin-main's Home entry points at it without importing this surface.
  *
  * It is the same chat as the side dock, full width — the same tab strip, the
  * same empty state, the same composer, the same engine runs — plus the kernel

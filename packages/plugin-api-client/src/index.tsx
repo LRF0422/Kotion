@@ -1,5 +1,6 @@
 import { KPlugin, PluginConfig } from '@kn/common'
 import { ApiRequestExt } from './extension'
+import { apiClientSandbox } from './services/request-tasks'
 
 interface ApiClientPluginConfig extends PluginConfig {}
 
@@ -18,6 +19,7 @@ export const apiClient = new ApiClientPlugin({
     name: 'API Client',
     desktopOnly: true,
     editorExtension: [ApiRequestExt],
+    sandbox: apiClientSandbox,
     locales: {
         zh: { translation: { apiClient: { title: '接口调试' } } },
         en: { translation: { apiClient: { title: 'API Client' } } },

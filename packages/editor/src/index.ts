@@ -18,7 +18,7 @@ export { useEditorExtension } from "./editor/use-extension"
 export { TiptapCollabProvider, HocuspocusProvider } from "@hocuspocus/provider"
 export {
     useEditor, useReactNodeView, EditorContent,
-    type NodeViewProps, NodeViewWrapper, NodeViewContent, type NodeViewRenderer, ReactNodeViewRenderer,
+    type NodeViewProps, NodeViewWrapper, NodeViewContent, type NodeViewRenderer,
     Node as PMNode, MarkViewContent, ReactMarkViewRenderer, ReactRenderer
 } from "@tiptap/react"
 export { mergeAttributes } from "@tiptap/core"
@@ -28,7 +28,7 @@ export { EditorState, TextSelection, NodeSelection, Plugin, PluginKey, type Tran
 export { EditorView, Decoration, DecorationSet, type DecorationSource } from "@tiptap/pm/view"
 export { findParentNode } from "prosemirror-utils"
 
-export { BubbleMenu, type BubbleMenuProps, Divider, Resizable, NodeViewErrorBoundary, withNodeViewErrorBoundary } from "./components"
+export { BubbleMenu, type BubbleMenuProps, Divider, Resizable, NodeViewErrorBoundary, withNodeViewErrorBoundary, ReactNodeViewRenderer } from "./components"
 
 export {
     normalizeWidths as normalizeColumnWidths,
@@ -55,4 +55,3 @@ export type {
     LayoutCellSpec,
     LayoutRowSpec
 } from "./extensions"
-

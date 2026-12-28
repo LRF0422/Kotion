@@ -83,9 +83,18 @@ const withBigTool: AgentChatMessage[] = [
     assistantCall('call-1'),
     tool('call-1', huge),
 ]
-const pruned = compactAgentPromptMessages(withBigTool)
+const keptHuge = compactAgentPromptMessages(withBigTool)
+const keptHugeTool = keptHuge.find(message => message.role === 'tool')
+check('a tool result that fits the window is kept intact even when oversized',
+    keptHugeTool?.content === huge)
+
+const pruned = compactAgentPromptMessages(withBigTool, {
+    maxContextTokens: 8_000,
+    compactionThreshold: 0.75,
+    tools: [],
+})
 const prunedTool = pruned.find(message => message.role === 'tool')
-check('oversized tool results are head/tail pruned',
+check('over-budget tool results are head/tail pruned as a fallback',
     !!prunedTool && prunedTool.content!.length < huge.length && prunedTool.content!.includes('middle pruned'))
 check('pruning preserves the tool-call linkage', prunedTool?.tool_call_id === 'call-1')
 
@@ -99,7 +108,11 @@ const withDiscovery: AgentChatMessage[] = [
     assistantCall('call-2', 'load_skill'),
     tool('call-2', discovery),
 ]
-const keptDiscovery = compactAgentPromptMessages(withDiscovery)
+const keptDiscovery = compactAgentPromptMessages(withDiscovery, {
+    maxContextTokens: 8_000,
+    compactionThreshold: 0.75,
+    tools: [],
+})
     .find(message => message.role === 'tool')
 check('tool/skill discovery payloads are never character-pruned',
     keptDiscovery?.content === discovery)
@@ -112,6 +125,29 @@ for (let index = 0; index < 20; index++) {
 }
 const currentUser = user('CURRENT TASK')
 const currentAnswer = assistant('current work')
+
+// A fresh oversized tool result is the newest information the model has: fold
+// old history first and leave its middle intact while the tail still fits.
+const bigRecent = 'r'.repeat(20_000)
+const recentToolHistory: AgentChatMessage[] = [
+    system('rules'),
+    ...oldHistory,
+    currentUser,
+    assistantCall('call-3'),
+    tool('call-3', bigRecent),
+]
+const recentCompacted = compactAgentPromptMessages(recentToolHistory, {
+    maxContextTokens: 16_000,
+    compactionThreshold: 0.75,
+    tools: [],
+})
+const retainedRecent = recentCompacted.find(message => message.tool_call_id === 'call-3')
+check('folding old history keeps the newest oversized tool result verbatim',
+    retainedRecent?.content === bigRecent)
+check('the old history still folds under the tighter budget',
+    recentCompacted.some(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+    && !recentCompacted.includes(oldHistory[0]))
+
 const fullHistory: AgentChatMessage[] = [system('rules'), ...oldHistory, currentUser, currentAnswer]
 const compacted = compactAgentPromptMessages(fullHistory, {
     maxContextTokens: 8_000,
@@ -231,6 +267,72 @@ check('long-run folding keeps tool call/result pairs valid',
     toolPairsBalanced(compactedLongRun))
 check('long-run folding stays within budget',
     estimateAgentMessagesTokens(compactedLongRun) <= Math.floor(8_000 * 0.75))
+
+// Assistant conclusions are the point of a long task: folding the bulky tool
+// traffic must not also fold away what the model already established.
+const noteRun: AgentChatMessage[] = [system('rules'), ...oldHistory, user('LONG TASK')]
+const noteTask = noteRun[noteRun.length - 1]
+const taskNote = assistant('已确认的关键结论：接口 X 的字段 Y 必填（不能丢）')
+noteRun.push(taskNote)
+for (let index = 0; index < 30; index++) {
+    noteRun.push(assistantCall(`note-${index}`))
+    noteRun.push(tool(`note-${index}`, `note-result-${index} ` + 'r'.repeat(300)))
+}
+const compactedNote = compactAgentPromptMessages(noteRun, {
+    maxContextTokens: 8_000,
+    compactionThreshold: 0.75,
+    anchorFromIndex: noteRun.indexOf(noteTask),
+})
+check('assistant conclusions from the current run stay verbatim',
+    compactedNote.includes(taskNote))
+check('the current run still folds its tool traffic',
+    compactedNote.some(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+    && compactedNote.length < noteRun.length)
+
+// A folded tool step must still say which source it touched and with which
+// arguments, so a fact can be recovered by a targeted re-read later.
+const locatorCall: AgentChatMessage = {
+    role: 'assistant',
+    content: '',
+    tool_calls: [{
+        id: 'loc-1',
+        type: 'function',
+        function: {
+            name: 'readPluginProjectFile',
+            arguments: JSON.stringify({ path: '/repo/src/agentTools.ts', offset: 275, limit: 60 }),
+        },
+    }],
+}
+const locatorResult: AgentChatMessage = {
+    role: 'tool',
+    tool_call_id: 'loc-1',
+    name: 'readPluginProjectFile',
+    content: 'line 275: export function audit() { return true } ' + 'z'.repeat(300),
+}
+const locatorHistory: AgentChatMessage[] = [
+    system('rules'),
+    user('read the audit file'),
+    locatorCall,
+    locatorResult,
+    ...oldHistory,
+    user('CURRENT TASK'),
+]
+const locatorCurrent = locatorHistory[locatorHistory.length - 1]
+const compactedLocator = compactAgentPromptMessages(locatorHistory, {
+    maxContextTokens: 1_500,
+    compactionThreshold: 0.75,
+    chunkMessages: 2,
+    anchorFromIndex: locatorHistory.indexOf(locatorCurrent),
+})
+const locatorDigest = compactedLocator.find(message =>
+    message.name === AGENT_CONTEXT_FOLDED_NAME
+    && (message.content ?? '').includes('readPluginProjectFile'))
+check('folded tool steps keep the tool name and argument locator',
+    !!locatorDigest
+    && locatorDigest.content!.includes('agentTools.ts')
+    && locatorDigest.content!.includes('offset'))
+check('the task instruction still survives the locator fold',
+    compactedLocator.includes(locatorCurrent))
 
 // Same input -> same request bytes (prefix cache stability).
 const firstPass = compactAgentPromptMessages(fullHistory, {

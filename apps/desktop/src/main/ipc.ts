@@ -10,6 +10,8 @@ import { setupSshIpcHandlers } from './ssh/index';
 import { setupStorageHandlers } from './storage/index';
 import { setupCapabilityHandlers, createElectronConfirm } from './capabilities/handlers';
 import { setupConfirmIpcHandlers } from './confirm/index';
+import { guardIpcHandler } from './ipc-guard';
+import { setupPluginSandboxNodeIpc } from './plugin-sandbox/index';
 import {
   chooseBodyRepresentation,
   decodeBody,
@@ -219,8 +221,16 @@ export {
   detectCharset as httpDetectCharset,
 };
 
+/**
+ * The few plugin-facing handlers that are also safe to call from the main-owned
+ * sandbox process lane. Stored before the IPC wrapper so the process lane reuses
+ * the exact same implementation (and network policy) as a renderer invoke.
+ */
+const UTILITY_CAPABILITY_HANDLERS = new Map<string, CapabilityHandler>();
+
 const handle = (capability: string, fn: CapabilityHandler): void => {
-  ipcMain.handle('desktop:' + capability, (event, params) => fn(event, params));
+  if (capability === 'http.request') UTILITY_CAPABILITY_HANDLERS.set(capability, fn);
+  ipcMain.handle('desktop:' + capability, guardIpcHandler(capability, (event, params) => fn(event, params)));
 };
 
 export function setupIpcHandlers() {
@@ -258,7 +268,20 @@ export function setupIpcHandlers() {
   const storageRuntime = setupStorageHandlers();
   app.on('will-quit', () => storageRuntime.dispose());
 
-  // ==================== generic plugin capabilities =============
+  // ==================== generic plugin capabilities ====================
+  // net.socket (raw TCP/TLS streams), shell (system browser + loopback OAuth
+  // redirect), storage.secret (keychain-encrypted plugin KV), notification.*
+  // and background.* (host-driven timers). All of it is protocol-agnostic: the
+  // host moves bytes and owns the clock, a plugin owns the protocol. Outbound
+  // connections go through `assertBareHostAllowed` so they obey the same
+  // network policy (and the same switch) as http.request.
+  const capabilityRuntime = setupCapabilityHandlers({
+    assertAllowedPath,
+    assertHostAllowed: (host, reason) => assertBareHostAllowed(host, reason),
+    confirm: createElectronConfirm(),
+  });
+  app.on('will-quit', () => capabilityRuntime.dispose());
+
   // ==================== local-first domain data (SQLite) ====================
   // Its own file (`domain.db`): the domain schema has its own version, so a
   // different migration in another build cannot take the KV channel down, and
@@ -796,6 +819,23 @@ export function setupIpcHandlers() {
     } catch (error) {
       console.warn('[desktop] failed to set traffic light position', error);
     }
+  });
+
+  // ==================== plugin sandbox process lane (host-internal) ====================
+  // The renderer's PluginSandboxHost reaches these through the claimed host
+  // channel only. The child process gets the same http.request implementation
+  // registered above; no other capability is forwarded to it.
+  setupPluginSandboxNodeIpc({
+    invokeCapability: async (capability, params) => {
+      if (capability !== 'http.request') {
+        throw new Error(`Host capability "${capability}" is not available in the plugin process lane`);
+      }
+      const handler = UTILITY_CAPABILITY_HANDLERS.get(capability);
+      if (!handler) throw new Error('desktop http.request handler is not registered');
+      // The http.request handler never reads the IPC event (verified by its
+      // signature); the process lane has no renderer event to provide.
+      return await handler(undefined as unknown as Electron.IpcMainInvokeEvent, params);
+    },
   });
 
   console.log('Desktop capability handlers ready');

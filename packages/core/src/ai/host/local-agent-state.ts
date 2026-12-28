@@ -42,6 +42,8 @@ import {
     type RunStatus,
     type RunView,
     type StorageService,
+    LEASE_CLAIM_COOLDOWN_MS,
+    LEASE_CLOCK_SKEW_MS,
 } from "@kn/common";
 
 const NAMESPACE = appStorageNamespace("agent");
@@ -62,7 +64,12 @@ interface StoredRun {
     batches: Record<string, { firstSeq: number; lastSeq: number }>;
     cancelRequested: boolean;
     finalized: boolean;
-    finalProjection?: AgentFinalizeProjection;
+    /** Transcript generation at the time this run froze its history. */
+    transcriptGeneration?: number;
+    finishReason?: string;
+    errorCode?: string;
+    errorMessage?: string;
+    suspendReason?: "plan_approval" | "budget" | "children";
     todos: AgentTodoItem[];
     createdAt: number;
     updatedAt: number;
@@ -70,6 +77,21 @@ interface StoredRun {
 
 const TERMINAL: ReadonlySet<RunStatus> = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 const isTerminal = (status: RunStatus): boolean => TERMINAL.has(status);
+
+/** Events that mean the host is actively working on the run again. */
+const RUNNING_EVENTS: ReadonlySet<string> = new Set([
+    "run.created",
+    "step.started",
+    "text.delta",
+    "reasoning.delta",
+    "tool.requested",
+    "sub.spawned",
+    "sub.completed",
+    "sub.failed",
+    "plan.proposed",
+    "todo.updated",
+    "user.message",
+]);
 
 const newId = (prefix: string): string =>
     `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
@@ -114,6 +136,61 @@ export class LocalAgentState implements AgentHostStateApi {
         await setLargeValue(this.storage, NAMESPACE, runKey(run.runId), run);
     }
 
+    /**
+     * The state contract says every successful fenced write renews the lease:
+     * a hidden/backgrounded window throttles timers, and a run that is actively
+     * writing events/checkpoints must not fence itself out.
+     */
+    private renewLease(run: StoredRun): void {
+        if (!run.lease) return;
+        run.lease = {
+            ...run.lease,
+            expiresAt: this.now() + run.lease.ttlMs,
+        };
+    }
+
+    private applyEventStatus(run: StoredRun, event: AgentEvent): void {
+        if (event.type === "run.completed") {
+            run.status = "COMPLETED";
+            run.finishReason = typeof event.finishReason === "string" ? event.finishReason : undefined;
+            run.errorCode = undefined;
+            run.errorMessage = undefined;
+            run.suspendReason = undefined;
+            return;
+        }
+        if (event.type === "run.failed") {
+            run.status = "FAILED";
+            run.errorCode = typeof event.code === "string" ? event.code : undefined;
+            run.errorMessage = typeof event.error === "string" ? event.error : undefined;
+            run.finishReason = undefined;
+            run.suspendReason = undefined;
+            return;
+        }
+        if (event.type === "run.cancelled") {
+            run.status = "CANCELLED";
+            run.finishReason = undefined;
+            run.errorCode = undefined;
+            run.errorMessage = undefined;
+            run.suspendReason = undefined;
+            return;
+        }
+        if (event.type === "run.suspended") {
+            run.status = event.reason === "waiting_tools" ? "WAITING_TOOLS" : "SUSPENDED";
+            run.suspendReason =
+                event.reason === "plan_approval" || event.reason === "budget" || event.reason === "children"
+                    ? event.reason
+                    : undefined;
+            return;
+        }
+        if (isTerminal(run.status)) return;
+        // `tool.completed` may still leave other calls outstanding, so the next
+        // `run.suspended`/`step.started` event is authoritative for that case.
+        if (event.type !== "tool.completed" && RUNNING_EVENTS.has(event.type)) {
+            run.status = "RUNNING";
+            run.suspendReason = undefined;
+        }
+    }
+
     private assertFence(run: StoredRun, fence: AgentFence, requireLive: boolean): void {
         const lease = run.lease;
         if (!lease || lease.fencingToken !== fence.fencingToken || lease.hostId !== fence.hostId) {
@@ -150,13 +227,19 @@ export class LocalAgentState implements AgentHostStateApi {
         return this.serialize("create/" + request.clientRequestId, async () => {
             const existing = await this.storage.get<string>(NAMESPACE, createKey(request.clientRequestId));
             if (existing) {
-                const run = await this.mustRun(existing.value);
-                return {
-                    runId: run.runId,
-                    conversationId: run.conversationId,
-                    status: run.status,
-                    host: run.envelope.host,
-                };
+                const run = await this.readRun(existing.value);
+                if (run) {
+                    return {
+                        runId: run.runId,
+                        conversationId: run.conversationId,
+                        status: run.status,
+                        host: run.envelope.host,
+                    };
+                }
+                // A previous attempt stored the idempotency key but died before
+                // the run record was durable. Heal the dangling pointer instead
+                // of making this user action permanently unretryable.
+                await this.storage.delete(NAMESPACE, createKey(request.clientRequestId));
             }
             const runId = newId("run");
             const now = this.now();
@@ -196,21 +279,25 @@ export class LocalAgentState implements AgentHostStateApi {
                     console.warn("[agent] memory injection failed", error);
                 }
             }
-            const messages = persistSession && this.sessions
-                ? await this.sessions.prepareHistory(
-                      request.conversationId,
-                      request.messages,
-                      request.contextNote,
-                      request.parentRunId ? request.systemPrompt : undefined,
-                      {
-                          skills: request.skills,
-                          deferredTools: request.deferredTools,
-                          toolNames: (request.tools ?? []).map((tool) => tool.name),
-                          memoryLines,
-                          profileLines,
-                      },
-                  )
-                : request.messages;
+            let messages = request.messages;
+            let transcriptGeneration = 0;
+            if (persistSession && this.sessions) {
+                const prepared = await this.sessions.prepareHistoryForRun(
+                    request.conversationId,
+                    request.messages,
+                    request.contextNote,
+                    request.parentRunId ? request.systemPrompt : undefined,
+                    {
+                        skills: request.skills,
+                        deferredTools: request.deferredTools,
+                        toolNames: (request.tools ?? []).map((tool) => tool.name),
+                        memoryLines,
+                        profileLines,
+                    },
+                );
+                messages = prepared.messages;
+                transcriptGeneration = prepared.transcriptGeneration;
+            }
             const envelope: AgentRunEnvelope = {
                 runId,
                 conversationId: request.conversationId,
@@ -231,6 +318,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 ...(request.maxSteps === undefined ? {} : { maxSteps: request.maxSteps }),
                 ...(request.noTools === undefined ? {} : { noTools: request.noTools }),
                 ...(request.teamRun ? { teamRun: true } : {}),
+                ...(request.nativeToolPolicy === undefined ? {} : { nativeToolPolicy: request.nativeToolPolicy }),
                 createdAt: now,
             };
             const run: StoredRun = {
@@ -245,6 +333,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 batches: {},
                 cancelRequested: false,
                 finalized: false,
+                transcriptGeneration,
                 todos: [],
                 createdAt: now,
                 updatedAt: now,
@@ -258,13 +347,28 @@ export class LocalAgentState implements AgentHostStateApi {
     async claimRun(runId: string, request: AgentRunClaimRequest): Promise<AgentRunClaimResult> {
         return this.serialize(runId, async () => {
             const run = await this.mustRun(runId);
+            if (isTerminal(run.status)) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.RUN_TERMINAL, "run is terminal", { status: 409 });
+            }
             const now = this.now();
-            if (run.lease && now < run.lease.expiresAt && run.lease.hostId !== request.hostId) {
+            const lease = run.lease;
+            const sameOwner = Boolean(
+                lease
+                && lease.hostId === request.hostId
+                && (lease.deviceId ?? "") === (request.deviceId ?? ""),
+            );
+            // Same tab reloading may replace its own still-live lease. A
+            // different tab/process must wait for expiry + the claim cooldown
+            // so the old host cannot still be starting a side effect.
+            const takeoverOwn = Boolean(request.takeover && sameOwner);
+            const live = Boolean(lease && now < lease.expiresAt + LEASE_CLOCK_SKEW_MS);
+            const cooling = Boolean(lease && now < lease.expiresAt + LEASE_CLAIM_COOLDOWN_MS);
+            if (lease && !takeoverOwn && (live || cooling)) {
                 throw new AgentStateError(AGENT_HOST_ERRORS.LEASE_HELD, "lease held", {
                     lease: {
-                        hostId: run.lease.hostId,
-                        expiresAt: run.lease.expiresAt,
-                        fencingToken: run.lease.fencingToken,
+                        hostId: lease.hostId,
+                        expiresAt: lease.expiresAt,
+                        fencingToken: lease.fencingToken,
                     },
                 });
             }
@@ -356,15 +460,9 @@ export class LocalAgentState implements AgentHostStateApi {
             run.lastSeq = firstSeq + events.length - 1;
             run.batches[request.batchId] = { firstSeq, lastSeq: run.lastSeq };
             for (const event of events) {
-                if (event.type === "run.completed") run.status = "COMPLETED";
-                else if (event.type === "run.failed") run.status = "FAILED";
-                else if (event.type === "run.cancelled") run.status = "CANCELLED";
-                else if (event.type === "run.suspended") {
-                    run.status = event.reason === "waiting_tools" ? "WAITING_TOOLS" : "SUSPENDED";
-                } else if (event.type === "run.created" && run.status === "QUEUED") {
-                    // Claim is recorded by a lease; the first event does not change status.
-                }
+                this.applyEventStatus(run, event);
             }
+            this.renewLease(run);
             await this.writeRun(run);
             return { firstSeq, lastSeq: run.lastSeq, accepted: events.length };
         });
@@ -384,6 +482,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 });
             }
             run.checkpoint = { ...checkpoint, runId, updatedAt: this.now() };
+            this.renewLease(run);
             await this.writeRun(run);
         });
     }
@@ -396,17 +495,36 @@ export class LocalAgentState implements AgentHostStateApi {
         return this.serialize(runId, async () => {
             const run = await this.mustRun(runId);
             this.assertFence(run, fence, false);
-            if (projection) {
-                run.finalProjection = projection;
-                if (this.sessions && !run.envelope.noTools) {
-                    // Project the run's model log into the local chat session
-                    // before finalizing; a failure here retries the whole finalize.
-                    await this.sessions.recordProjection(run.conversationId, projection);
-                }
+            if (run.finalized) {
+                return {
+                    finalized: true,
+                    projected: true,
+                    reason: "already_finalized",
+                    status: run.status,
+                };
+            }
+            let projected = true;
+            let reason: string | undefined;
+            if (projection && this.sessions && !run.envelope.noTools) {
+                // Project the run's model log into the local chat session
+                // before finalizing; a failure here retries the whole finalize.
+                // The generation check makes clear/delete/import win over a run
+                // that was still in flight when the user acted.
+                projected = await this.sessions.recordProjectionIfCurrent(
+                    run.conversationId,
+                    projection,
+                    run.transcriptGeneration ?? 0,
+                );
+                if (!projected) reason = "session_changed";
             }
             run.finalized = true;
             await this.writeRun(run);
-            return { finalized: true, projected: true, status: run.status };
+            return {
+                finalized: true,
+                projected,
+                ...(reason ? { reason } : {}),
+                status: run.status,
+            };
         });
     }
 
@@ -428,6 +546,8 @@ export class LocalAgentState implements AgentHostStateApi {
             usage?: { promptTokens?: number; completionTokens?: number; cachedPromptTokens?: number };
             assistantText?: string;
             pendingToolCalls?: RunView["pendingTools"];
+            pendingPlanCallId?: string;
+            pendingPlan?: string;
         };
         const usage = state.usage;
         return {
@@ -439,11 +559,17 @@ export class LocalAgentState implements AgentHostStateApi {
             status: run.status,
             lastSeq: run.lastSeq,
             replayThroughSeq: run.lastSeq,
+            ...(run.finishReason ? { finishReason: run.finishReason } : {}),
+            ...(run.errorCode ? { errorCode: run.errorCode } : {}),
+            ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
+            ...(run.suspendReason ? { suspendReason: run.suspendReason } : {}),
             promptTokens: usage?.promptTokens ?? 0,
             completionTokens: usage?.completionTokens ?? 0,
             cachedPromptTokens: usage?.cachedPromptTokens ?? 0,
             ...(typeof state.assistantText === "string" ? { assistantText: state.assistantText } : {}),
             pendingTools: Array.isArray(state.pendingToolCalls) ? state.pendingToolCalls : [],
+            ...(typeof state.pendingPlanCallId === "string" ? { pendingPlanCallId: state.pendingPlanCallId } : {}),
+            ...(typeof state.pendingPlan === "string" ? { pendingPlan: state.pendingPlan } : {}),
             createTime: run.createdAt,
             updateTime: run.updatedAt,
         };
@@ -487,6 +613,7 @@ export class LocalAgentState implements AgentHostStateApi {
                     input.consumedAt = this.now();
                 }
             }
+            this.renewLease(run);
             await this.writeRun(run);
         });
     }
@@ -523,6 +650,7 @@ export class LocalAgentState implements AgentHostStateApi {
             const run = await this.mustRun(runId);
             this.assertFence(run, fence, false);
             run.todos = items;
+            this.renewLease(run);
             await this.writeRun(run);
         });
     }

@@ -1,11 +1,14 @@
 import React from "react"
 import { AlertTriangle, RefreshCw } from "@kn/icon"
 import { Button } from "@kn/ui"
+import { pluginRuntimeHealth } from "@kn/common"
 
 interface PluginErrorBoundaryProps {
     children: React.ReactNode
     /** Plugin name for display purposes */
     pluginName?: string
+    /** Stable plugin registry key, used for runtime fault attribution. */
+    pluginKey?: string
     /** Fallback variant: 'inline' for node views, 'page' for route pages */
     variant?: 'inline' | 'page'
 }
@@ -34,9 +37,19 @@ export class PluginErrorBoundary extends React.Component<PluginErrorBoundaryProp
 
     componentDidCatch(error: Error, info: React.ErrorInfo) {
         console.error(`[PluginErrorBoundary] Plugin "${this.props.pluginName || 'unknown'}" crashed:`, error, info)
+        if (this.props.pluginKey) {
+            pluginRuntimeHealth.reportFault(this.props.pluginKey, 'render', error, {
+                ...(this.props.pluginName ? { pluginName: this.props.pluginName } : {}),
+                source: 'route',
+            })
+        }
     }
 
     handleReset = () => {
+        if (this.props.pluginKey) {
+            // Retrying is a deliberate fresh start for this plugin.
+            pluginRuntimeHealth.reinstate(this.props.pluginKey)
+        }
         this.setState({ hasError: false, error: null })
     }
 

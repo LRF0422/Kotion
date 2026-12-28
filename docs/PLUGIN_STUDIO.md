@@ -97,7 +97,7 @@
 | `listPluginProjects` | 列出内置目录里的工程（含 pluginKey / 入口 / 是否在监听） |
 | `createPluginProject` | 在**内置目录**按模板（`panel`/`page`/`settings`/`command`/`blank`）创建工程，**不需要选目录** |
 | `writePluginProjectFile` | 写工程文件（自动建父目录），用于改源码 |
-| `readPluginProjectFile` | 读工程文件（带行号；编辑前必须先读，宿主强制） |
+| `readPluginProjectFile` | 读工程文件（带行号；编辑前必须先读，宿主强制）。按**序列化字符预算**分页（单页 < 12k，和上下文压缩器的裁剪上限对齐），返回 `truncated` / `hasMore` / `nextOffset`——还有后续行时用 `nextOffset` 续读，不要重复读同一段；单行超长会裁剪并标记 `lineTruncated` |
 | `editPluginProjectFile` | 精确替换（`oldString`→`newString`，唯一性校验；改代码优先用它） |
 | `listPluginProjectFiles` | 列出工程内源码文件（跳过 node_modules/dist） |
 | `searchPluginProject` | 在工程源码里按**子串**搜索（大小写不敏感；返回文件+行号）。日常定位符号用下面的 grep |

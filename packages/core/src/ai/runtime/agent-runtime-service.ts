@@ -286,7 +286,6 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                     approval?: 'deny' | 'require'
                     approvalTimeoutMs?: number
                     conversationId?: string
-                    skipTeamBinding?: boolean
                     stopWhen?: (results: ToolResultLike[]) => boolean
                 } = {},
             ): Promise<PluginAgentRunHandle> => {
@@ -337,7 +336,16 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                     maxSteps: normalized.maxSteps,
                     model: normalized.model,
                     mode: 'execute',
-                    ...(overrides.skipTeamBinding ? { skipTeamBinding: true } : {}),
+                    // Plugin runs get only the tools their scoped catalog
+                    // declares; native web/memory/delegate/todos must not
+                    // bypass that least-privilege list.
+                    nativeToolPolicy: 'none',
+                    // A plugin-initiated run is never the user's resident team
+                    // coordinator chat: binding here would rewrite the team's
+                    // conversation pointer and leak the team prompt/tools into
+                    // a scoped plugin run. Tasks already relied on this opt-out;
+                    // goals do too. Plugin run/ask need it for the same reason.
+                    skipTeamBinding: true,
                 }
                 const driver = new PluginRunDriver({
                     client: client(),
@@ -475,6 +483,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                             source: task.source,
                             type: task.type,
                             title: task.title,
+                            ...(task.summary ? { summary: task.summary } : {}),
                         },
                         tools: input.tools ?? 'own+readonly',
                         approval: 'require',
@@ -485,7 +494,6 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                         extraTools: [decisionTool(task)],
                         approval: 'require',
                         approvalTimeoutMs: TASK_APPROVAL_TIMEOUT_MS,
-                        skipTeamBinding: true,
                         stopWhen: results => results.some(result =>
                             isDecisionToolResult(result.result)),
                         contextNote: buildPluginAgentContextNote({
@@ -496,6 +504,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
                                 source: task.source,
                                 type: task.type,
                                 title: task.title,
+                                ...(task.summary ? { summary: task.summary } : {}),
                             },
                         }),
                     })
@@ -1163,7 +1172,7 @@ function decidePluginApproval(
 ): boolean {
     const entry = toolApprovals.get(callId)
     if (!entry || !isOwnApproval(entry, pluginKey)) return false
-    return toolApprovals.decide(callId, decision)
+    return toolApprovals.decide(callId, decision, entry.scope)
 }
 
 // ============================================================================
@@ -1348,15 +1357,17 @@ function cleanTaskText(value: unknown, max: number): string {
 
 function buildPluginTaskPrompt(task: PluginTask, input: PluginTaskInput): string {
     const lines: string[] = [
-        '【外部任务】' + task.title,
-        '来源：' + task.source + ' / ' + task.type,
+        '【外部任务】',
+        '<task-data>',
+        taskJson({
+            title: task.title,
+            source: task.source,
+            type: task.type,
+            ...(task.summary ? { summary: task.summary } : {}),
+            ...(input.payload !== undefined ? { payload: input.payload } : {}),
+        }),
+        '</task-data>',
     ]
-    if (task.summary) lines.push('摘要：' + task.summary)
-    if (input.payload !== undefined) {
-        lines.push('<task-data>')
-        lines.push(taskJson(input.payload))
-        lines.push('</task-data>')
-    }
     if (input.instructions) {
         lines.push('【插件指引】')
         lines.push(input.instructions)
@@ -1380,14 +1391,23 @@ function buildPluginTaskFollowUpPrompt(
 ): string {
     const lines: string[] = [
         '【用户对决策的回答】',
-        '任务：' + task.title + '（' + task.source + ' / ' + task.type + '）',
-        '问题：' + decision.question,
+        '<task-data>',
+        taskJson({
+            title: task.title,
+            source: task.source,
+            type: task.type,
+            question: decision.question,
+            ...(answer.optionId
+                ? {
+                    selectedOptionId: answer.optionId,
+                    selectedOptionLabel: optionLabel || answer.optionId,
+                }
+                : {}),
+        }),
+        '</task-data>',
     ]
-    if (answer.optionId) {
-        lines.push('选择：' + (optionLabel || answer.optionId))
-    }
     if (answer.text) {
-        lines.push('补充：' + answer.text)
+        lines.push('用户补充：' + answer.text)
     }
     lines.push('')
     lines.push('继续原任务。不要重复已经完成的动作；如果还有别的决策，再次调用 requestUserDecision 并结束本轮。')
@@ -1424,7 +1444,9 @@ function taskJson(value: unknown): string {
     if (text.length > PLUGIN_TASK_MAX_PAYLOAD_CHARS) {
         text = text.slice(0, PLUGIN_TASK_MAX_PAYLOAD_CHARS) + '…（已截断）'
     }
-    return text.replace(/<\/task-data>/gi, '<\\/task-data>')
+    // Escape any closing-tag-shaped suffix, including whitespace/case variants
+    // (`</task-data >`), so an untrusted field cannot terminate the block early.
+    return text.replace(/<\/task-data/gi, '<\\/task-data')
 }
 
 /**

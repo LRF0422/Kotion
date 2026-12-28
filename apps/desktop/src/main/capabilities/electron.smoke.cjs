@@ -713,6 +713,25 @@ async function run() {
     check('schedule: 10ms becomes 1000ms', clamped && clamped.intervalMs === 1000, JSON.stringify(clamped))
     const cancelledAll = await call('background.cancelAll')
     check('cancelAll: clears the table', cancelledAll >= 1, String(cancelledAll))
+    const beforeReload = await call('background.schedule', {
+        taskId: 'smoke.reload',
+        intervalMs: 60_000,
+        initialDelayMs: 60_000,
+    })
+    check(
+        'schedule: a task is registered before the page reload',
+        beforeReload && beforeReload.taskId === 'smoke.reload',
+        JSON.stringify(beforeReload),
+    )
+    // A full navigation keeps the same WebContents id; the host must still drop
+    // the old page's scheduler, otherwise its timers keep waking the new page.
+    await win.loadURL(PAGE)
+    const afterReload = await call('background.list')
+    check(
+        'reload: the previous page\'s scheduler and tasks are gone',
+        Array.isArray(afterReload) && afterReload.length === 0,
+        JSON.stringify(afterReload),
+    )
 
     // ======================= 9. http body decoding =======================
     console.log('\nhttp.request: body representation helpers')

@@ -14,10 +14,12 @@
  * conversation and the UI still reads the projector's transcript.
  *
  * Tiers, mirroring the server-side policy:
- *   1. prune over-sized tool results (head + marker + tail) — idempotent;
- *   2. replace the oldest non-essential chunks with stable per-chunk digests
+ *   1. replace the oldest non-essential chunks with stable per-chunk digests
  *      until the message budget fits (chunk boundaries are anchored to the
  *      start of the history, so folds are append-only across turns);
+ *   2. prune over-sized tool results (head + marker + tail) — only when the
+ *      retained tail still cannot fit, because a tool result the model just
+ *      received must not lose its middle while the window has room for it;
  *   3. cap any single message that alone cannot fit.
  *
  * The current run's user turn and any later user steering turns are pinned
@@ -25,6 +27,9 @@
  * a long multi-step run remains foldable. The latest injected context blocks
  * and skill discovery payloads are pinned too because they are the only copy
  * of the current capabilities in the prompt.
+ *
+ * The engine gate (`AgentRunEngineOptions.compactContext`) is ON by default;
+ * set it to false to send the full transcript instead.
  */
 import type { AgentChatMessage, AgentToolSpec } from '../agent/types'
 
@@ -43,9 +48,9 @@ export const AGENT_CONTEXT_DEFAULTS = {
     /** A tool result longer than this (characters) is head/tail pruned. */
     toolResultMaxChars: 12_000,
     /** Character cap for the folded-history digest. */
-    digestMaxChars: 2_400,
+    digestMaxChars: 3_200,
     /** Per-line clipping inside the digest. */
-    snippetMaxChars: 160,
+    snippetMaxChars: 320,
 } as const
 
 export interface AgentContextCompactionOptions {
@@ -163,7 +168,8 @@ function capContent(content: string, maxChars: number): string {
     const tail = Math.max(0, Math.floor(maxChars * 0.2))
     const tailStart = Math.min(Math.max(head, content.length - tail), content.length)
     return content.slice(0, Math.min(head, content.length))
-        + '\n\n[... middle pruned: ' + content.length + ' chars ...]\n\n'
+        + '\n\n[... middle pruned: ' + content.length +
+        ' chars — 中段不可见；需要时请用更小范围重读，并把结论写进 scratchpad ...]\n\n'
         + content.slice(tailStart)
 }
 
@@ -205,16 +211,24 @@ function digestLine(message: AgentChatMessage): string | null {
         return text ? '用户：' + text : null
     }
     if (message.role === 'assistant') {
+        const parts: string[] = []
         const text = snippet(contentText(message), AGENT_CONTEXT_DEFAULTS.snippetMaxChars)
-        if (text) return '助手：' + text
+        if (text) parts.push('助手：' + text)
         const calls = message.tool_calls
-            ?.map(call => call.function?.name)
-            .filter((name): name is string => !!name)
-        return calls && calls.length > 0 ? '助手调用：' + calls.join('、') : null
+            ?.map(call => {
+                const name = call.function?.name
+                if (!name) return ''
+                const args = snippet(call.function?.arguments ?? '', 140)
+                return args ? `${name}(${args})` : name
+            })
+            .filter((entry): entry is string => entry.length > 0)
+        if (calls && calls.length > 0) parts.push('调用：' + calls.join('、'))
+        return parts.length > 0 ? parts.join('；') : null
     }
     if (message.role === 'tool') {
         const text = snippet(contentText(message), AGENT_CONTEXT_DEFAULTS.snippetMaxChars)
-        return text ? '工具结果：' + text : null
+        if (!text) return null
+        return (message.name ? `工具结果(${message.name})：` : '工具结果：') + text
     }
     return null
 }
@@ -251,7 +265,9 @@ function buildDigest(
  * Latest context block per name, plus every tool group that carries a skill /
  * tool discovery payload. Those messages are the only copy of the currently
  * loaded capabilities, so losing them breaks later tool calls and skill
- * instructions.
+ * instructions. Inside the current run, user instructions and assistant
+ * conclusions also stay verbatim: they are the task's working memory, while
+ * bulky tool results are what compression is allowed to fold.
  */
 function collectEssentialIndices(
     messages: readonly AgentChatMessage[],
@@ -280,7 +296,9 @@ function collectEssentialIndices(
         const from = Math.min(messages.length - 1, Math.max(1, anchorFromIndex))
         for (let index = from; index < messages.length; index++) {
             const message = messages[index]
-            if (index === from || (message.role === 'user' && !isEngineAuthoredUser(message))) {
+            if (index === from
+                || (message.role === 'user' && !isEngineAuthoredUser(message))
+                || (message.role === 'assistant' && contentText(message).length > 0)) {
                 essential.add(index)
             }
         }
@@ -364,22 +382,29 @@ function pruneToolResults(
  * dropped. Fold boundaries are fixed message chunks anchored at the start of
  * the history, so a chunk folded in one request keeps exactly the same digest
  * in every later request. The final chunk is always kept verbatim.
+ *
+ * A request that already fits is returned untouched: pruning a tool result is
+ * a last-resort budget fallback, not a permanent truncation. Pruning first
+ * (as this gate used to) meant a page returned by a read tool had its middle
+ * silently dropped even when the model had context to spare — the model then
+ * saw an incomplete file and kept re-reading the same source.
  */
 export function compactAgentPromptMessages(
     messagesInput: readonly AgentChatMessage[],
     options: AgentContextCompactionOptions = {},
 ): AgentChatMessage[] {
-    const messages = pruneToolResults(
-        messagesInput,
-        options.toolResultMaxChars ?? AGENT_CONTEXT_DEFAULTS.toolResultMaxChars,
-    )
-    if (messages.length <= 1) return messages
+    // Keep the caller's objects; the request builder shares message identity
+    // with state.messages (anchor lookup relies on it).
+    const messages = messagesInput
+    if (messages.length <= 1) return messages.slice()
 
     const maxContextTokens = options.maxContextTokens ?? AGENT_CONTEXT_DEFAULTS.maxContextTokens
     const threshold = options.compactionThreshold ?? AGENT_CONTEXT_DEFAULTS.compactionThreshold
     const toolTokens = options.toolTokens ?? estimateToolsTokens(options.tools)
     const budget = Math.max(1, Math.floor(maxContextTokens * threshold) - toolTokens)
-    if (estimateAgentMessagesTokens(messages) <= budget) return messages
+    // Under budget: no pruning, no folding. The model sees exactly what the
+    // tools returned, so a large read stays complete while it fits.
+    if (estimateAgentMessagesTokens(messages) <= budget) return messages.slice()
 
     const chunkMessages = Math.max(1, options.chunkMessages ?? AGENT_CONTEXT_DEFAULTS.chunkMessages)
     const essential = collectEssentialIndices(messages, options.anchorFromIndex)
@@ -400,7 +425,7 @@ export function compactAgentPromptMessages(
         return buildDigest(dropped, digestMaxChars)
     })
 
-    let selected = messages
+    let selected: AgentChatMessage[] = messages.slice()
     let fits = false
     for (let folded = 1; folded <= maxFold; folded++) {
         selected = materializeChunks(messages, essential, chunks, digests, folded)
@@ -415,9 +440,17 @@ export function compactAgentPromptMessages(
         // rather than dropping the messages the next step needs.
         selected = materializeChunks(messages, essential, chunks, digests, maxFold)
     }
-    return estimateAgentMessagesTokens(selected) > budget
-        ? capOversizedMessages(selected, budget)
-        : selected
+    if (estimateAgentMessagesTokens(selected) <= budget) return selected
+    // Folding all foldable history still left the retained tail over budget:
+    // now (and only now) shorten over-sized tool results, then cap whatever
+    // remains.
+    const pruned = pruneToolResults(
+        selected,
+        options.toolResultMaxChars ?? AGENT_CONTEXT_DEFAULTS.toolResultMaxChars,
+    )
+    return estimateAgentMessagesTokens(pruned) > budget
+        ? capOversizedMessages(pruned, budget)
+        : pruned
 }
 
 /** Last resort: one huge paste/tool dump cannot own the whole window. */

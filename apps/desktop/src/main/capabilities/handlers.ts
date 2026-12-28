@@ -18,6 +18,7 @@
 import { app, BrowserWindow, ipcMain, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { askConfirmation } from '../confirm/index'
+import { guardIpcHandler } from '../ipc-guard'
 import { createSecretStore, secretFilePath } from './secrets.mjs'
 import {
     SOCKET_MAX_SESSIONS,
@@ -94,7 +95,7 @@ const asRecord = (value: unknown): Record<string, any> =>
 const TASK_SWEEP_INTERVAL_MS = 10_000
 
 const handle = (capability: string, fn: (event: Electron.IpcMainInvokeEvent, params: unknown) => unknown): void => {
-    ipcMain.handle('desktop:' + capability, (event, params) => fn(event, params))
+    ipcMain.handle('desktop:' + capability, guardIpcHandler(capability, fn))
 }
 
 /* ------------------------------------------------------------------ *
@@ -729,9 +730,11 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
 
     /* ========================== background ============================= */
 
-    /** One scheduler per renderer, so a window reload cannot leak timers. */
+    /** One scheduler per live page; reload/navigation and window destruction both drop it. */
     const schedulers = new Map<number, ReturnType<typeof createTaskScheduler>>()
     const powerBlockers = new Map<string, number>()
+    /** WebContents ids that already have the lifecycle listeners below. */
+    const watchedSchedulers = new Set<number>()
 
     const setKeepAwake = (taskId: string, wants: boolean) => {
         const existing = powerBlockers.get(taskId)
@@ -755,11 +758,38 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
         return false
     }
 
+    const disposeScheduler = (key: number): void => {
+        const scheduler = schedulers.get(key)
+        if (!scheduler) return
+        scheduler.dispose()
+        schedulers.delete(key)
+        for (const id of [...powerBlockers.keys()]) {
+            if (id.startsWith(`${key}:`)) setKeepAwake(id, false)
+        }
+    }
+
+    const watchSchedulerOwner = (owner: Electron.WebContents): void => {
+        const key = owner.id
+        if (watchedSchedulers.has(key)) return
+        watchedSchedulers.add(key)
+        owner.once('destroyed', () => {
+            watchedSchedulers.delete(key)
+            disposeScheduler(key)
+        })
+        // A reload/full navigation keeps the same WebContents id, so
+        // `destroyed` alone would leave the previous page's timers running.
+        owner.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+            if (!isMainFrame || isInPlace) return
+            disposeScheduler(key)
+        })
+    }
+
     const schedulerFor = (event: Electron.IpcMainInvokeEvent) => {
         const key = event.sender.id
         let scheduler = schedulers.get(key)
         if (!scheduler) {
             const owner = event.sender
+            watchSchedulerOwner(owner)
             scheduler = createTaskScheduler({
                 onTick: (tick) => {
                     // The window may have gone away between the timer firing and
@@ -771,13 +801,6 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
                 log: (message) => console.warn(message),
             })
             schedulers.set(key, scheduler)
-            owner.once('destroyed', () => {
-                scheduler?.dispose()
-                schedulers.delete(key)
-                for (const id of [...powerBlockers.keys()]) {
-                    if (id.startsWith(`${key}:`)) setKeepAwake(id, false)
-                }
-            })
         }
         return scheduler
     }

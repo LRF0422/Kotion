@@ -508,6 +508,10 @@ export class SubRunWorker {
     private async executeWithLimit(runId: string, callId: string, call: ChildCall): Promise<ToolExecutionResult> {
         await this.acquireSlot()
         try {
+            // The store may still be hydrating (SQLite is read asynchronously)
+            // and its writes are write-behind. Wait for both before trusting a
+            // persisted result or recording a new intent marker.
+            await this.store?.flush?.()
             const saved = this.store?.loadToolResult(runId, callId)
             if (saved?.status === 'started') {
                 return {
@@ -519,6 +523,7 @@ export class SubRunWorker {
                 return { ok: saved.ok === true, result: saved.result, error: saved.error }
             }
             this.store?.saveToolStarted(runId, callId)
+            await this.store?.flush?.()
             const outcome = await this.executeTool(callId, call.tool, call.args, runId)
             this.store?.saveToolResult(runId, callId, outcome)
             return outcome

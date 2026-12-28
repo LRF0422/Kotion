@@ -304,6 +304,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const agent = useEditorAgent({
         conversationId,
         tools: toolSpecs,
+        nativeToolPolicy: agentCapabilities ? 'state' : undefined,
         skills,
         deferredTools,
         resolveTools,

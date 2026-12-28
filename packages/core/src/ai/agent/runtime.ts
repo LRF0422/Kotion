@@ -18,11 +18,12 @@ import {
     configureAgentStreamBudget,
     configureAgentTransport,
     createConfiguredAgentClient,
+    createInMemoryPersistence,
     createMemoryStorage,
     resolveStorage,
     type AgentPersistence,
 } from '@kn/common'
-import { RunLock, RunStore } from './browser-persistence'
+import { RunLock } from './browser-persistence'
 import { SqliteAgentRunStore } from './sqlite-persistence'
 import { createLocalFirstAgentLlmClient } from '../host/local-llm-transport'
 import { installLocalModelCatalog } from '../local-ai-config'
@@ -44,12 +45,14 @@ export function registerAgentRuntime(): void {
         apiBase: AGENT_API_BASE,
     })
     // The run/tool-result cache is write-behind SQLite when the host has
-    // durable storage; the in-memory store is shared by every surface so a
-    // hydrate or legacy import cannot overwrite another surface's newer write.
-    // The tab lock stays a Web Locks/localStorage coordination primitive (not
-    // user data). The return annotation is the compile-time assertion that the
+    // durable storage; when it does not, fall back to a renderer-wide in-memory
+    // store (never localStorage). It stays shared by every surface so a hydrate
+    // or legacy import cannot overwrite another surface's newer write. The tab
+    // lock stays a Web Locks/localStorage coordination primitive (not user
+    // data). The return annotation is the compile-time assertion that the
     // implementation still satisfies the @kn/common AgentPersistence contract.
     let sqliteRunStore: SqliteAgentRunStore | null = null
+    let memoryRunStore: AgentPersistence['store'] | null = null
     configureAgentPersistence((): AgentPersistence => {
         const storage = resolveStorage()
         if (storage?.durable) {
@@ -58,7 +61,8 @@ export function registerAgentRuntime(): void {
             })
             return { store: sqliteRunStore, lock: new RunLock() }
         }
-        return { store: new RunStore(), lock: new RunLock() }
+        memoryRunStore ??= createInMemoryPersistence().store
+        return { store: memoryRunStore, lock: new RunLock() }
     })
     // Cap concurrent live run streams per client. Every open run costs a
     // permanently-open HTTP connection, so an unbounded fan-out of delegated

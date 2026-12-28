@@ -44,6 +44,7 @@ export interface API {
 
 /** Only the members the download flow consumes. */
 export interface FileService {
+    readonly local?: boolean;
     getDownloadUrl: (fileName: string) => string;
     getFileBlob?: (fileId: string) => Promise<Blob>;
     getFileAccessUrls?: (fileId: string) => Promise<FileAccessUrls>;

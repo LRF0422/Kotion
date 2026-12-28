@@ -50,22 +50,37 @@ export async function getLargeValue<T>(
     namespace: string,
     key: string,
 ): Promise<T | null> {
-    const entry = await storage.get<unknown>(namespace, key);
-    if (!entry) return null;
-    if (!isManifest(entry.value)) return entry.value as T;
-    const manifest = entry.value;
-    const decoder = new TextDecoder();
-    let json = "";
-    for (let index = 0; index < manifest.chunks; index += 1) {
-        const chunk = await storage.get<string>(namespace, chunkKey(key, manifest.generation, index));
-        if (!chunk || typeof chunk.value !== "string") return null;
-        json += chunk.value;
+    // A writer flips the manifest and then deletes the previous generation's
+    // chunks. A reader that picked up the old manifest can see a missing chunk
+    // in that window; re-reading the manifest once sees the new generation
+    // instead of reporting a live value as absent (a blank transcript or a
+    // missing run during orphan recovery).
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const entry = await storage.get<unknown>(namespace, key);
+        if (!entry) return null;
+        if (!isManifest(entry.value)) return entry.value as T;
+        const manifest = entry.value;
+        const decoder = new TextDecoder();
+        let json = "";
+        let complete = true;
+        for (let index = 0; index < manifest.chunks; index += 1) {
+            const chunk = await storage.get<string>(namespace, chunkKey(key, manifest.generation, index));
+            if (!chunk || typeof chunk.value !== "string") {
+                complete = false;
+                break;
+            }
+            json += chunk.value;
+        }
+        if (!complete) continue;
+        try {
+            return JSON.parse(json) as T;
+        } catch {
+            // The manifest is written only after every chunk, so a complete
+            // read that cannot parse means the stored value is corrupt.
+            return null;
+        }
     }
-    try {
-        return JSON.parse(json) as T;
-    } catch {
-        return null;
-    }
+    return null;
 }
 
 export async function setLargeValue<T>(

@@ -1,7 +1,8 @@
 import React, { useState } from 'react'
 import { NodeViewWrapper, type NodeViewProps } from '@kn/editor'
-import { useDesktop } from '@kn/common'
-import { HTTP_METHODS, formatBytes, parseHeaderLines } from '../types'
+import { useOptionalService } from '@kn/common'
+import { HTTP_METHODS, formatBytes } from '../types'
+import { sendApiRequestTask } from '../services/request-tasks'
 
 const statusClass = (status: number): string => {
     if (status >= 200 && status < 300) return 'text-emerald-600 dark:text-emerald-400'
@@ -14,7 +15,7 @@ const statusClass = (status: number): string => {
  * to node attributes on every edit, so it persists with the document.
  */
 export const ApiRequestBlock: React.FC<NodeViewProps> = (props) => {
-    const desktop = useDesktop()
+    const sandbox = useOptionalService('pluginSandbox')
     const attrs = props.node.attrs as Record<string, any>
     const [sending, setSending] = useState(false)
     const [expanded, setExpanded] = useState(false)
@@ -22,7 +23,7 @@ export const ApiRequestBlock: React.FC<NodeViewProps> = (props) => {
     const update = (patch: Record<string, unknown>) => props.updateAttributes(patch)
 
     const send = async () => {
-        if (!desktop) return
+        if (!sandbox) return
         if (!attrs.url) {
             update({ error: '请先填写请求 URL' })
             return
@@ -30,12 +31,14 @@ export const ApiRequestBlock: React.FC<NodeViewProps> = (props) => {
         setSending(true)
         update({ error: '' })
         try {
-            const result = await desktop.invoke('http.request', {
-                method: attrs.method,
+            const result = await sandbox.run(sendApiRequestTask, {
                 url: attrs.url,
-                headers: parseHeaderLines(attrs.headersText || ''),
-                body: attrs.method === 'GET' || attrs.method === 'HEAD' ? undefined : attrs.bodyText,
-            })
+                method: attrs.method,
+                headersText: attrs.headersText || '',
+                bodyText: attrs.bodyText || '',
+            }) as Awaited<ReturnType<typeof sendApiRequestTask>>
+            // Keep the same response projection the node used when it called the
+            // desktop bridge directly. Header parsing now happens inside the Worker.
             const headerLines = Object.keys(result.headers)
                 .map((key) => key + ': ' + result.headers[key])
                 .join(String.fromCharCode(10))
@@ -83,7 +86,7 @@ export const ApiRequestBlock: React.FC<NodeViewProps> = (props) => {
                     />
                     <button
                         type="button"
-                        disabled={sending || !desktop}
+                        disabled={sending || !sandbox}
                         onClick={send}
                         className="h-7 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50"
                     >
@@ -119,9 +122,9 @@ export const ApiRequestBlock: React.FC<NodeViewProps> = (props) => {
                     </div>
                 )}
 
-                {!desktop && (
+                {!sandbox && (
                     <div className="border-b bg-amber-50 px-3 py-1.5 text-[11px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                        该块依赖桌面端能力（主进程 HTTP），Web 端不可用。
+                        该块依赖插件沙盒能力（桌面端主进程 HTTP），当前宿主不可用。
                     </div>
                 )}
 

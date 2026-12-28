@@ -33,6 +33,25 @@ export const NATIVE_TOOL_NAMES = [
 ] as const
 export type NativeToolName = (typeof NATIVE_TOOL_NAMES)[number]
 
+/**
+ * Run-state tools are part of the loop's own bookkeeping and stay available in
+ * `state` policy. Capability tools (web/memory/delegate/team) are withheld.
+ * Team tools are never added by {@link withNativeTools}; a team-bound run adds
+ * them through {@link withTeamTools}.
+ */
+export const STATE_NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
+    'update_todos',
+    'get_scratchpad',
+    'update_scratchpad',
+    'get_run_state',
+    'present_plan',
+])
+const TEAM_NATIVE_TOOL_NAMES: ReadonlySet<string> = new Set([
+    'team_spawn',
+    'team_publish',
+    'team_inbox',
+])
+
 export const NATIVE_TOOL_SPECS: AgentToolSpec[] = [
     {
         name: 'update_todos',
@@ -268,11 +287,23 @@ export function isNativeTool(name: string): boolean {
     return NATIVE_SET.has(name)
 }
 
-/** Append the native specs a client run should advertise (dedup by name). */
-export function withNativeTools(tools: AgentToolSpec[] | undefined): AgentToolSpec[] {
-    const result = (tools ?? []).slice()
+/**
+ * Append the native specs a client run should advertise (dedup by name).
+ * Team tools are only ever added by {@link withTeamTools} for a team-bound run.
+ */
+export function withNativeTools(
+    tools: AgentToolSpec[] | undefined,
+    policy: 'all' | 'state' | 'none' = 'all',
+): AgentToolSpec[] {
+    // A delegated child inherits its parent's catalog, which may contain team
+    // tools. Team tools are only valid for a team-bound run, so strip them
+    // first; `withTeamTools` re-adds them for that case.
+    const result = (tools ?? []).filter(tool => !TEAM_NATIVE_TOOL_NAMES.has(tool.name))
+    if (policy === 'none') return result
     const names = new Set(result.map(tool => tool.name))
     for (const spec of NATIVE_TOOL_SPECS) {
+        if (TEAM_NATIVE_TOOL_NAMES.has(spec.name)) continue
+        if (policy === 'state' && !STATE_NATIVE_TOOL_NAMES.has(spec.name)) continue
         if (!names.has(spec.name)) result.push(spec)
     }
     return result

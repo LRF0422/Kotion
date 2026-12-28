@@ -105,6 +105,13 @@ async function main(): Promise<void> {
     } as any);
     checkEqual("events get sequential numbers", appended.firstSeq, 1);
     checkEqual("and the last seq is reported", appended.lastSeq, 2);
+    const runningSnapshot = await state.getRunState(created.runId);
+    checkEqual("a progress event marks a claimed run RUNNING", runningSnapshot.status, "RUNNING");
+    check(
+        "a fenced write renews the lease",
+        (runningSnapshot.lease?.expiresAt ?? 0) > claimed.lease.expiresAt,
+        { before: claimed.lease.expiresAt, after: runningSnapshot.lease?.expiresAt },
+    );
     const replayBatch = await state.appendEvents(created.runId, {
         ...fence,
         batchId: "batch-1",
@@ -170,6 +177,46 @@ async function main(): Promise<void> {
     const restored = await second.readEvents(created.runId, 0);
     checkEqual("events survive a reload", restored.map((event) => event.seq), [1, 2, 3]);
     checkEqual("terminal status survives a reload", (await second.getRunState(created.runId)).status, "COMPLETED");
+
+    console.log("\nFailure details and terminal claims");
+    const failing = await second.createRun({
+        clientRequestId: "req-fail",
+        conversationId: "conv-fail",
+        host: "client",
+        mode: "execute",
+        messages: [],
+    } as any);
+    const failingClaim = await second.claimRun(failing.runId, { hostId } as any);
+    const failingFence = {
+        runId: failing.runId,
+        hostId,
+        fencingToken: failingClaim.lease.fencingToken,
+    };
+    await second.appendEvents(failing.runId, {
+        ...failingFence,
+        batchId: "fail-batch",
+        baseSeq: 0,
+        events: [{ type: "run.failed", code: "BOOM", error: "provider exploded" }],
+    } as any);
+    const failedView = (await second.getRunState(failing.runId)).run;
+    check(
+        "a failed run keeps its code and message after reload",
+        failedView.status === "FAILED"
+            && failedView.errorCode === "BOOM"
+            && failedView.errorMessage === "provider exploded",
+        failedView,
+    );
+    let terminalClaim: any;
+    try {
+        await second.claimRun(failing.runId, { hostId } as any);
+    } catch (error) {
+        terminalClaim = error;
+    }
+    check(
+        "a terminal run cannot be claimed again",
+        terminalClaim?.code === "AGENT_RUN_TERMINAL",
+        terminalClaim?.code,
+    );
 
     console.log("\nChunked run discovery");
     const big = await second.createRun({

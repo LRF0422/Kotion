@@ -8,7 +8,7 @@
 import type { AgentEvent } from '../../agent/types'
 import type { AgentRunEnvelope } from '../protocol'
 import type { LlmStreamEvent, LlmStreamRequest } from '../llm'
-import { AgentRunManager } from './run-manager'
+import { AgentRunManager, toRunInput } from './run-manager'
 import { InMemoryAgentState } from './in-memory-state'
 import { ScriptedLlm } from './scripted-llm'
 
@@ -496,6 +496,35 @@ async function main(): Promise<void> {
     }
 
     // ========================================================================
+    console.log('\nclosed non-terminal run is picked up by orphan recovery')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const never = new Promise<void>(() => undefined)
+        const llm = new GatedLlm([textScript('one'), textScript('two')], never)
+        const manager = managerFor(state, llm)
+        const view = await manager.createRun({
+            conversationId: envelope().conversationId,
+            messages: envelope().messages,
+            tools: [],
+        })
+        await llm.entered
+        const managed = (manager as any).runs.get(view.runId)
+        ;(manager as any).close(managed, new Error('closed for test'))
+        check(
+            'a closed non-terminal run is not exposed as a live view',
+            manager.getView(view.runId) === null,
+        )
+        const opened = await manager.recoverOrphanedRuns(20, [{ runId: view.runId }])
+        check(
+            'orphan recovery re-claims a closed non-terminal run',
+            opened.includes(view.runId),
+            opened,
+        )
+        await manager.shutdown()
+    }
+
+    // ========================================================================
     console.log('\nshutdown → an attached stream ends with a reason')
     // ========================================================================
     {
@@ -577,6 +606,11 @@ async function main(): Promise<void> {
             captured?.parentRunId === view.runId
             && captured?.tools?.some((tool: any) => tool.name === 'readPage'),
             captured)
+        check('a delegated child gets its own conversation, not the parent chat',
+            typeof captured?.conversationId === 'string'
+            && captured.conversationId.length > 0
+            && captured.conversationId !== view.conversationId,
+            { parent: view.conversationId, child: captured?.conversationId })
         await manager.shutdown()
     }
 
@@ -603,6 +637,44 @@ async function main(): Promise<void> {
     }
 
     // ========================================================================
+    console.log('\nnative tool policy')
+    // ========================================================================
+    {
+        const namesFor = async (extra: Record<string, unknown>): Promise<string[]> => {
+            const state = new InMemoryAgentState()
+            const manager = managerFor(state, new ScriptedLlm([textScript('done')]))
+            const view = await manager.createRun({
+                conversationId: envelope().conversationId,
+                messages: envelope().messages,
+                tools: [],
+                ...extra,
+            } as any)
+            const names = state.runs.get(view.runId)!.envelope.toolCatalog.map(tool => tool.name)
+            await manager.shutdown()
+            return names
+        }
+        const stateNames = await namesFor({ nativeToolPolicy: 'state' })
+        check(
+            'state policy keeps run-state tools but drops capability natives',
+            stateNames.includes('update_todos')
+                && !stateNames.includes('web_search')
+                && !stateNames.includes('remember')
+                && !stateNames.includes('delegate')
+                && !stateNames.includes('team_spawn'),
+            stateNames,
+        )
+        const noneNames = await namesFor({ nativeToolPolicy: 'none' })
+        check('none policy adds no native tools',
+            !noneNames.includes('update_todos') && !noneNames.includes('web_search'), noneNames)
+        const ordinaryNames = await namesFor({})
+        check('an ordinary run does not advertise team tools',
+            ordinaryNames.includes('web_search') && !ordinaryNames.includes('team_spawn'), ordinaryNames)
+        const teamNames = await namesFor({ teamRun: true })
+        check('a team-bound run gets team tools',
+            teamNames.includes('team_spawn') && teamNames.includes('web_search'), teamNames)
+    }
+
+    // ========================================================================
     console.log('\ncancel')
     // ========================================================================
     {
@@ -618,6 +690,27 @@ async function main(): Promise<void> {
         await waitFor(() => manager.getView(view.runId)?.status === 'CANCELLED')
         check('cancel ends the local run', manager.getView(view.runId)?.status === 'CANCELLED')
         check('the cancellation is durable', state.runs.get(view.runId)!.lastSeq > 0)
+    }
+
+    // ========================================================================
+    console.log('\nplan decision idempotency')
+    // ========================================================================
+    {
+        const first = toRunInput(
+            'run-plan',
+            { action: 'approve_plan', planDecision: { approved: false } },
+            { pendingPlanCallId: 'plan-a' },
+        )
+        const second = toRunInput(
+            'run-plan',
+            { action: 'approve_plan', planDecision: { approved: false } },
+            { pendingPlanCallId: 'plan-b' },
+        )
+        check(
+            'decisions for two different parked plans do not share an idempotency key',
+            first.key !== second.key,
+            { first: first.key, second: second.key },
+        )
     }
 }
 

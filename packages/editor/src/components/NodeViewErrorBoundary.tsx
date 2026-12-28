@@ -1,5 +1,11 @@
 import React from "react"
-import { NodeViewWrapper } from "@tiptap/react"
+import {
+    NodeViewWrapper,
+    ReactNodeViewRenderer as TiptapReactNodeViewRenderer,
+    type ReactNodeViewProps,
+    type NodeViewRenderer,
+    type ReactNodeViewRendererOptions,
+} from "@tiptap/react"
 
 interface NodeViewErrorBoundaryProps {
     children: React.ReactNode
@@ -91,4 +97,26 @@ export function withNodeViewErrorBoundary<P extends object>(
     )
     WrappedComponent.displayName = `WithNodeViewErrorBoundary(${Component.displayName || Component.name || 'Component'})`
     return WrappedComponent
+}
+
+/**
+ * Host-shared node-view renderer with a built-in error boundary.
+ *
+ * Plugins import `ReactNodeViewRenderer` from `@kn/editor`, so wrapping it here
+ * covers every plugin node view even when the author did not remember
+ * `withNodeViewErrorBoundary`. A throw inside a node view used to escape to the
+ * app's root boundary and replace the whole window with the error page.
+ *
+ * The explicit helper remains part of the public API (and is idempotent in
+ * spirit: nested boundaries are harmless) for plugins that also want a name in
+ * the fallback.
+ */
+export function ReactNodeViewRenderer<T = HTMLElement>(
+    component: React.ComponentType<ReactNodeViewProps<T>>,
+    options?: Partial<ReactNodeViewRendererOptions>,
+): NodeViewRenderer {
+    return TiptapReactNodeViewRenderer<T>(
+        withNodeViewErrorBoundary(component) as React.ComponentType<ReactNodeViewProps<T>>,
+        options,
+    )
 }

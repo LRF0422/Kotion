@@ -50,6 +50,7 @@ import type {
     AgentSkillInput,
     AgentToolSpec,
     CreateRunInput,
+    NativeToolPolicy,
     ResumeToolResult,
     RunStatus,
 } from '../agent/types'
@@ -69,7 +70,12 @@ export const AGENT_HOST_MAX_EVENTS_PER_BATCH = 500
  * MySQL's `max_allowed_packet`; the count limit alone does not protect the
  * append. Kept below the server's limit so the client chunks first.
  */
-export const AGENT_HOST_MAX_BATCH_BYTES = 2_500_000
+/**
+ * Keep an append batch below the local StorageService per-value ceiling
+ * (2 MiB). The old 2.5 MB host limit let a single event pass the journal guard
+ * and then get rejected when the local store wrote it as one value.
+ */
+export const AGENT_HOST_MAX_BATCH_BYTES = 1_900_000
 
 /** Who is allowed to execute a run. Stored on the run record. */
 export type AgentHostKind = 'client' | 'server'
@@ -137,6 +143,8 @@ export interface AgentRunEnvelope {
     instruction?: string
     /** This run is bound to a resident team (coordinator/member). */
     teamRun?: boolean
+    /** Native-tool scope frozen at creation (see CreateRunInput). */
+    nativeToolPolicy?: NativeToolPolicy
     temperature?: number
     maxTokens?: number
     /** Legacy step budget; accepted for compatibility but no longer enforced by the client engine. */

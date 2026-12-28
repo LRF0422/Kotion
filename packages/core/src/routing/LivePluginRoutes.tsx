@@ -55,7 +55,7 @@ export const LivePluginRoutes: React.FC<{ ready: boolean }> = ({ ready }) => {
  * with it). Returns null for a config with nothing to render, so a path-only
  * marker cannot shadow the not-found fallback with a blank page.
  */
-const toRouteObject = (route: RouteConfig): RouteObject | null => {
+const toRouteObject = (route: RouteConfig & { pluginKey?: string }): RouteObject | null => {
     const children = (route.children ?? [])
         .map(toRouteObject)
         .filter((child): child is RouteObject => child !== null)
@@ -66,7 +66,7 @@ const toRouteObject = (route: RouteConfig): RouteObject | null => {
         ...(route.element
             ? {
                 element: (
-                    <PluginErrorBoundary pluginName={route.name} variant="page">
+                    <PluginErrorBoundary pluginName={route.name} pluginKey={route.pluginKey} variant="page">
                         {route.element}
                     </PluginErrorBoundary>
                 ),

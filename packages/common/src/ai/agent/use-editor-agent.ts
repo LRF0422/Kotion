@@ -30,6 +30,7 @@ import type {
     AgentEvent,
     AgentSkillInput,
     AgentToolSpec,
+    NativeToolPolicy,
     ResumePayload,
     RunUsage,
     RunView,
@@ -86,6 +87,12 @@ export interface UseEditorAgentOptions {
     conversationId: string
     /** Client-declared editor tool specs (host builds them from its registry). */
     tools: AgentToolSpec[]
+    /**
+     * Engine-native tools the run may use. Defaults to `all`; Ask mode passes
+     * `none`, and a surface with a custom-agent tool restriction passes
+     * `state` so web/memory/delegate/team tools cannot bypass that restriction.
+     */
+    nativeToolPolicy?: NativeToolPolicy
     /**
      * Live editor-bound tool executables keyed by name. The optional owner is a
      * delegated sub-run id; hosts that bind children to their own editor return
@@ -360,6 +367,11 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
      */
     const runInputsRef = useRef({ tools, skills, deferredTools })
     runInputsRef.current = { tools, skills, deferredTools }
+    // Same reasoning as runInputsRef: the surface can switch Ask/custom-agent
+    // policy without recreating the executor, and the start callback must read
+    // the current policy at send time.
+    const nativeToolPolicyRef = useRef(options.nativeToolPolicy)
+    nativeToolPolicyRef.current = options.nativeToolPolicy
 
     const executor = useMemo(
         () => new EditorToolExecutor({
@@ -406,7 +418,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                 // (and a replayed callId that was already decided) resolves
                 // immediately in the registry and must never flash a pending
                 // card in the state machine.
-                if (toolApprovals.get(callId)) {
+                if (toolApprovals.get(callId, conversationId)) {
                     dispatch({ type: 'tool-approval-requested', callId, request })
                     if (approvalRunId && request.level !== 'block') {
                         void client.requestToolApproval(approvalRunId, callId, {
@@ -602,6 +614,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                     clientRequestId: createRequest.id,
                     messages,
                     tools: runTools,
+                    ...(nativeToolPolicyRef.current ? { nativeToolPolicy: nativeToolPolicyRef.current } : {}),
                     skills: runSkills,
                     deferredTools: runDeferred.length > 0 ? runDeferred : undefined,
                     // A stop is not a failed turn: the next run must be told the
@@ -680,6 +693,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const { retryPendingTools, resetPending, clearRetryTimer } = usePendingToolExecution({
         client,
         store,
+        conversationId,
         executor,
         resumeWith,
         dispatch,
@@ -910,7 +924,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                         const rows = await client.listToolCalls(view.runId, 'awaiting_approval')
                         if (!mountedRef.current || requestGeneration !== generationRef.current) return
                         for (const row of rows) {
-                            if (!row?.callId || toolApprovals.has(row.callId)) continue
+                            if (!row?.callId || toolApprovals.has(row.callId, conversationId)) continue
                             const request = asApprovalRequest(row.approval)
                             if (!request) continue
                             const settled = toolApprovals.request(row.callId, request, {
@@ -928,7 +942,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                                     })
                                 },
                             })
-                            if (toolApprovals.get(row.callId)) {
+                            if (toolApprovals.get(row.callId, conversationId)) {
                                 dispatch({ type: 'tool-approval-requested', callId: row.callId, request })
                                 continue
                             }

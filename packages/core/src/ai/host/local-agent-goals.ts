@@ -319,6 +319,10 @@ function isTerminalGoalStatus(status: string | undefined): boolean {
     return status === GOAL_DONE || status === GOAL_CANCELLED || status === "failed";
 }
 
+function deadlinePassed(goal: StoredGoal, now: number): boolean {
+    return goal.deadlineAt != null && now >= goal.deadlineAt;
+}
+
 export class LocalAgentGoals {
     private readonly now: () => number;
     private readonly initialDelayMs: number;
@@ -498,13 +502,6 @@ export class LocalAgentGoals {
         if (input.deadlineAt != null && input.deadlineAt <= now) {
             throw fail("GOAL_INVALID", "deadline 已过期");
         }
-        const goals = await this.listAllGoals();
-        if (this.maxActive > 0) {
-            const active = goals.filter((goal) => goal.status === GOAL_ACTIVE || goal.status === GOAL_RUNNING).length;
-            if (active >= this.maxActive) {
-                throw fail("GOAL_LIMIT", `进行中的目标已达上限（${this.maxActive}）`);
-            }
-        }
         const maxAttempts = clamp(input.maxAttempts, 1, 10, DEFAULT_MAX_ATTEMPTS);
         const maxSteps = clamp(input.maxSteps, 1, 500, DEFAULT_MAX_STEPS);
         const intervalMs = scheduleKind === "interval" ? parseIntervalMs(scheduleExpr) : 0;
@@ -547,7 +544,17 @@ export class LocalAgentGoals {
             createTime: now,
             updateTime: now,
         };
-        await this.serialize(() => this.writeGoal(goal));
+        await this.serialize(async () => {
+            if (this.maxActive > 0) {
+                const goals = await this.listAllGoals();
+                const active = goals.filter((candidate) =>
+                    candidate.status === GOAL_ACTIVE || candidate.status === GOAL_RUNNING).length;
+                if (active >= this.maxActive) {
+                    throw fail("GOAL_LIMIT", `进行中的目标已达上限（${this.maxActive}）`);
+                }
+            }
+            await this.writeGoal(goal);
+        });
         this.notifyChanged();
         return this.toView(goal);
     }
@@ -586,21 +593,13 @@ export class LocalAgentGoals {
             const goal = await this.requireGoal(goalId);
             if (isTerminalGoalStatus(goal.status)) throw fail("GOAL_TERMINAL", "目标已结束，不能恢复");
             const now = this.now();
-            const requeue = goal.nextRunAt != null && goal.nextRunAt < now
-                && (goal.status === GOAL_ACTIVE || goal.status === GOAL_BLOCKED || goal.status === "failed");
             const next: StoredGoal = {
                 ...goal,
                 paused: false,
-                ...(requeue
-                    ? {
-                          status: GOAL_ACTIVE,
-                          attempt: 0,
-                          nextRunAt: now,
-                          lastError: undefined,
-                      }
-                    : goal.nextRunAt != null && goal.nextRunAt < now
-                      ? { nextRunAt: now }
-                      : {}),
+                // Resume only requeues a due goal. Keep the attempt counter and
+                // last failure: a manual pause/resume must not grant a fresh
+                // retry budget or hide why the previous attempt failed.
+                ...(goal.nextRunAt != null && goal.nextRunAt < now ? { nextRunAt: now } : {}),
                 updateTime: now,
             };
             await this.writeGoal(next);
@@ -723,16 +722,27 @@ export class LocalAgentGoals {
                 if (await this.settleGoal(goal, view, now)) settled += 1;
             }
             let dispatched = 0;
+            let changed = false;
             const startedRuns: string[] = [];
             const fresh = await this.listAllGoals();
             for (const goal of fresh) {
-                if (goal.status !== GOAL_ACTIVE || goal.paused) continue;
+                if (goal.status !== GOAL_ACTIVE) continue;
+                // Event subscriptions expire as a whole. Tick must close them
+                // even when no event is due (and even if the goal is paused),
+                // otherwise an expired subscription keeps accepting events.
+                if (goal.scheduleKind === "event" && deadlinePassed(goal, now)) {
+                    await this.blockExpiredEventGoal(goal, now);
+                    changed = true;
+                    continue;
+                }
+                if (goal.paused) continue;
                 if (goal.scheduleKind === "event") {
                     const result = await this.dispatchEventGoal(goal, now);
                     if (result.dispatched) {
                         dispatched += 1;
                         if (result.runId) startedRuns.push(result.runId);
                     }
+                    if (result.changed) changed = true;
                     continue;
                 }
                 if (goal.nextRunAt == null || goal.nextRunAt > now) continue;
@@ -741,8 +751,9 @@ export class LocalAgentGoals {
                     dispatched += 1;
                     if (result.runId) startedRuns.push(result.runId);
                 }
+                if (result.changed) changed = true;
             }
-            if (dispatched > 0 || settled > 0) this.notifyChanged();
+            if (dispatched > 0 || settled > 0 || changed) this.notifyChanged();
             return { dispatched, settled, startedRuns };
         });
     }
@@ -794,6 +805,7 @@ export class LocalAgentGoals {
             && goal.status !== GOAL_DONE
             && goal.status !== GOAL_CANCELLED
             && goal.status !== "failed"
+            && !deadlinePassed(goal, now)
             && (!requestedGoalId || goal.goalId === requestedGoalId));
         const matchedGoalIds: string[] = [];
         let queued = 0;
@@ -850,12 +862,42 @@ export class LocalAgentGoals {
         return { matchedGoalIds, queued, coalesced, ignored, backlog };
     }
 
+    /** Close an expired event subscription and its still-pending deliveries. */
+    private async blockExpiredEventGoal(goal: StoredGoal, now: number): Promise<void> {
+        await this.writeGoal({
+            ...goal,
+            status: GOAL_BLOCKED,
+            nextRunAt: undefined,
+            lastError: "已过截止时间",
+            updateTime: now,
+        });
+        for (const event of await this.listEvents(goal.goalId)) {
+            if (
+                event.status === EVENT_PENDING
+                || event.status === EVENT_RETRY
+                || event.status === EVENT_RUNNING
+            ) {
+                await this.writeEvent({
+                    ...event,
+                    status: EVENT_FAILED,
+                    error: "目标已过截止时间",
+                    nextAttemptAt: undefined,
+                    updateTime: now,
+                });
+            }
+        }
+    }
+
     private async dispatchEventGoal(
         goal: StoredGoal,
         now: number,
-    ): Promise<{ dispatched: boolean; runId?: string }> {
+    ): Promise<{ dispatched: boolean; runId?: string; changed: boolean }> {
         if (goal.scheduleKind !== "event" || goal.status !== GOAL_ACTIVE || goal.paused) {
-            return { dispatched: false };
+            return { dispatched: false, changed: false };
+        }
+        if (deadlinePassed(goal, now)) {
+            await this.blockExpiredEventGoal(goal, now);
+            return { dispatched: false, changed: true };
         }
         const events = await this.listEvents(goal.goalId);
         const due = events
@@ -863,7 +905,7 @@ export class LocalAgentGoals {
                 (event.status === EVENT_PENDING || event.status === EVENT_RETRY)
                 && (event.nextAttemptAt ?? 0) <= now)
             .sort((left, right) => left.createTime - right.createTime || left.eventId.localeCompare(right.eventId))[0];
-        if (!due) return { dispatched: false };
+        if (!due) return { dispatched: false, changed: false };
         const conversationId = goal.conversationId ?? newId("sv");
         if (this.runner.isBusy && goal.conversationId) {
             try {
@@ -873,7 +915,7 @@ export class LocalAgentGoals {
                         nextAttemptAt: now + this.busyRetryMs,
                         updateTime: now,
                     });
-                    return { dispatched: false };
+                    return { dispatched: false, changed: true };
                 }
             } catch (error) {
                 console.warn("[goals] event busy check failed", error);
@@ -922,12 +964,12 @@ export class LocalAgentGoals {
                 startedAt: now,
                 verdictJson: "[]",
             });
-            return { dispatched: true, runId };
+            return { dispatched: true, runId, changed: true };
         } catch (error) {
             const reason = "创建 run 失败："
                 + (error instanceof Error ? error.message : String(error));
             await this.failEventAttempt({ ...goal, conversationId }, due, reason, now);
-            return { dispatched: false };
+            return { dispatched: false, changed: true };
         }
     }
 
@@ -1232,10 +1274,10 @@ export class LocalAgentGoals {
     private async dispatchGoal(
         goal: StoredGoal,
         now: number,
-    ): Promise<{ dispatched: boolean; runId?: string }> {
-        if (goal.status !== GOAL_ACTIVE || goal.paused) return { dispatched: false };
-        if (goal.nextRunAt == null || goal.nextRunAt > now) return { dispatched: false };
-        if (goal.deadlineAt != null && now >= goal.deadlineAt) {
+    ): Promise<{ dispatched: boolean; runId?: string; changed: boolean }> {
+        if (goal.status !== GOAL_ACTIVE || goal.paused) return { dispatched: false, changed: false };
+        if (goal.nextRunAt == null || goal.nextRunAt > now) return { dispatched: false, changed: false };
+        if (deadlinePassed(goal, now)) {
             await this.writeGoal({
                 ...goal,
                 status: GOAL_BLOCKED,
@@ -1243,7 +1285,7 @@ export class LocalAgentGoals {
                 lastError: "已过截止时间",
                 updateTime: now,
             });
-            return { dispatched: false };
+            return { dispatched: false, changed: true };
         }
         const attempt = (goal.attempt ?? 0) + 1;
         if (attempt > (goal.maxAttempts ?? DEFAULT_MAX_ATTEMPTS)) {
@@ -1254,7 +1296,7 @@ export class LocalAgentGoals {
                 lastError: "尝试次数已用尽",
                 updateTime: now,
             });
-            return { dispatched: false };
+            return { dispatched: false, changed: true };
         }
         const conversationId = goal.conversationId ?? newId("sv");
         if (this.runner.isBusy && goal.conversationId) {
@@ -1265,7 +1307,7 @@ export class LocalAgentGoals {
                         nextRunAt: now + this.busyRetryMs,
                         updateTime: now,
                     });
-                    return { dispatched: false };
+                    return { dispatched: false, changed: true };
                 }
             } catch (error) {
                 console.warn("[goals] busy check failed", error);
@@ -1304,7 +1346,7 @@ export class LocalAgentGoals {
                 startedAt: now,
                 verdictJson: "[]",
             });
-            return { dispatched: true, runId };
+            return { dispatched: true, runId, changed: true };
         } catch (error) {
             const reason = "创建 run 失败：" + (error instanceof Error ? error.message : String(error));
             const next: StoredGoal = attempt >= (goal.maxAttempts ?? DEFAULT_MAX_ATTEMPTS)
@@ -1327,7 +1369,7 @@ export class LocalAgentGoals {
                       updateTime: now,
                   };
             await this.writeGoal(next);
-            return { dispatched: false };
+            return { dispatched: false, changed: true };
         }
     }
 

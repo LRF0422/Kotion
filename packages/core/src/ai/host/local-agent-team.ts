@@ -68,6 +68,17 @@ const MEMBER_MAX_STEPS = 50;
 const newId = (prefix: string): string =>
     `${prefix}_${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
 
+function isTerminalRunStatus(status: string): boolean {
+    return status === RUN_COMPLETED || status === RUN_FAILED || status === RUN_CANCELLED;
+}
+
+function storedRunStatusForView(status: RunView["status"] | string | null | undefined): string | undefined {
+    if (status === "COMPLETED") return RUN_COMPLETED;
+    if (status === "FAILED") return RUN_FAILED;
+    if (status === "CANCELLED") return RUN_CANCELLED;
+    return undefined;
+}
+
 interface StoredTeam {
     teamId: string;
     name: string;
@@ -150,6 +161,13 @@ export type LocalTeamSpawner = (input: LocalTeamSpawnInput) => Promise<LocalTeam
 export interface LocalAgentTeamOptions {
     now?: () => number;
     onSessionsChanged?: () => void;
+    /**
+     * Read the current durable/live status of a run so `tick` can settle team
+     * runs whose terminal event was missed (crash, restart, failed settle).
+     * Optional so tests and no-resolver hosts still work; without it tick only
+     * retries announcements for runs already known to be terminal.
+     */
+    resolveRun?: (runId: string) => Promise<RunView | null>;
 }
 
 export interface PreparedRootRun {
@@ -166,6 +184,7 @@ export interface LocalTeamTickResult {
 
 export class LocalAgentTeams {
     private readonly now: () => number;
+    private readonly resolveRun?: (runId: string) => Promise<RunView | null>;
     private chain: Promise<void> = Promise.resolve();
 
     constructor(
@@ -175,6 +194,7 @@ export class LocalAgentTeams {
         private readonly options: LocalAgentTeamOptions = {},
     ) {
         this.now = options.now ?? (() => Date.now());
+        this.resolveRun = options.resolveRun;
     }
 
     private serialize<T>(task: () => Promise<T>): Promise<T> {
@@ -459,7 +479,13 @@ export class LocalAgentTeams {
         });
     }
 
-    async bindRootRun(runId: string, conversationId: string): Promise<void> {
+    /**
+     * Bind a root run to the team. Pass `status` when the run already reached
+     * a terminal state before the binding was persisted (the run can finish
+     * between create and bind); the stored row is created terminal so tick can
+     * still announce a member run, but this method never announces itself.
+     */
+    async bindRootRun(runId: string, conversationId: string, status?: RunView["status"] | null): Promise<void> {
         await this.serialize(async () => {
             const team = await this.readTeam();
             if (!team) return;
@@ -469,11 +495,12 @@ export class LocalAgentTeams {
                 ?? members.find((candidate) => candidate.memberId === team.coordinatorMemberId);
             if (!member) return;
             const now = this.now();
+            const terminal = storedRunStatusForView(status);
             await this.writeRun({
                 runId,
                 teamId: team.teamId,
                 memberId: member.memberId,
-                status: RUN_RUNNING,
+                status: terminal ?? RUN_RUNNING,
                 announced: false,
                 conversationId,
                 triggerEventIds: [],
@@ -765,10 +792,14 @@ export class LocalAgentTeams {
     async tick(): Promise<LocalTeamTickResult> {
         return this.serialize(async () => {
             const team = await this.readTeam();
-            if (!team || team.paused) return { settled: 0, woken: 0, startedRuns: [] };
+            if (!team) return { settled: 0, woken: 0, startedRuns: [] };
             const members = await this.listMembers(team.teamId);
+            // Settlement is not dispatch: a paused team still reconciles runs
+            // whose terminal event was missed while the app was away.
+            const settled = await this.reconcileRuns(team, members);
+            if (team.paused) return { settled, woken: 0, startedRuns: [] };
             const coordinator = members.find((member) => member.memberId === team.coordinatorMemberId);
-            if (!coordinator) return { settled: 0, woken: 0, startedRuns: [] };
+            if (!coordinator) return { settled, woken: 0, startedRuns: [] };
             const startedRuns: string[] = [];
             let woken = 0;
             const ordered = [coordinator, ...members.filter((member) => member.memberId !== coordinator.memberId)];
@@ -812,62 +843,122 @@ export class LocalAgentTeams {
                     }
                 }
             }
-            return { settled: 0, woken, startedRuns };
+            return { settled, woken, startedRuns };
         });
     }
 
     async onRunTerminal(runId: string, view: RunView): Promise<void> {
         await this.serialize(async () => {
+            if (!storedRunStatusForView(view.status)) return;
             const run = await this.readRun(runId);
             if (!run) return;
             const team = await this.readTeam();
             if (!team || team.teamId !== run.teamId) return;
             const members = await this.listMembers(team.teamId);
-            const member = members.find((candidate) => candidate.memberId === run.memberId);
-            const status = view.status === "COMPLETED"
-                ? RUN_COMPLETED
-                : view.status === "CANCELLED" ? RUN_CANCELLED : RUN_FAILED;
-            const completed = status === RUN_COMPLETED;
-            const summary = await this.summarizeRun(view);
             const now = this.now();
-            const alreadySettled = run.status !== RUN_RUNNING;
-            if (!alreadySettled) {
-                await this.writeRun({ ...run, status, summary, updatedAt: now });
-                const events = await this.listEvents(team.teamId);
-                for (const event of events) {
-                    if (event.runId !== runId) continue;
-                    await this.writeEvent({
-                        ...event,
-                        status: completed ? EVENT_DONE : EVENT_FAILED,
-                        ...(completed ? {} : { error: summary }),
-                        updatedAt: now,
-                    });
-                }
-            }
-            if (!member || isCoordinator(member) || run.announced) return;
-            if (alreadySettled && run.announced) return;
-            const payload = {
-                runId,
-                memberId: member.memberId,
-                member: member.name,
-                role: member.role,
-                status,
-                summary,
-                ...(view.errorMessage ? { error: view.errorMessage } : {}),
-            };
-            await this.addEvent(
-                team,
-                members,
-                member.memberId,
-                member.name,
-                "coordinator",
-                completed ? "agent.run.completed" : "agent.run.failed",
-                payload,
-                undefined,
-                `run:${runId}:terminal`,
-            );
-            await this.writeRun({ ...run, status, summary, announced: true, updatedAt: now });
+            await this.settleRun(team, members, run, view, now);
         });
+    }
+
+    /**
+     * Reconcile persisted runs that no live terminal event reached: settle
+     * RUNNING runs whose durable status is terminal, and retry announcements
+     * for member runs that are terminal but not yet announced.
+     */
+    private async reconcileRuns(team: StoredTeam, members: StoredMember[]): Promise<number> {
+        const now = this.now();
+        let settled = 0;
+        for (const run of await this.listRuns(team.teamId)) {
+            const member = members.find((candidate) => candidate.memberId === run.memberId);
+            const needsStatus = run.status === RUN_RUNNING && Boolean(this.resolveRun);
+            const needsAnnounce = isTerminalRunStatus(run.status)
+                && !run.announced
+                && Boolean(member)
+                && !isCoordinator(member);
+            if (!needsStatus && !needsAnnounce) continue;
+            let view: RunView | null = null;
+            if (needsStatus) {
+                try {
+                    view = await this.resolveRun!(run.runId);
+                } catch (error) {
+                    console.warn("[team] run resolution failed", error);
+                    continue;
+                }
+                if (!view || !storedRunStatusForView(view.status)) continue;
+            }
+            try {
+                if (await this.settleRun(team, members, run, view, now)) settled += 1;
+            } catch (error) {
+                // A full event queue is the common failure here; the run stays
+                // unannounced and the next tick retries.
+                console.warn("[team] run settlement failed", error);
+            }
+        }
+        return settled;
+    }
+
+    /**
+     * Idempotent settlement shared by the live terminal callback and tick.
+     * Persists the terminal row, closes the run's trigger events and, for
+     * member runs, announces the completion to the coordinator once.
+     */
+    private async settleRun(
+        team: StoredTeam,
+        members: StoredMember[],
+        run: StoredRun,
+        view: RunView | null,
+        now: number,
+    ): Promise<boolean> {
+        const terminalStatus = view
+            ? storedRunStatusForView(view.status)
+            : isTerminalRunStatus(run.status) ? run.status : undefined;
+        if (!terminalStatus) return false;
+        const finalStatus = run.status === RUN_RUNNING ? terminalStatus : run.status;
+        const completed = finalStatus === RUN_COMPLETED;
+        let nextRun = run;
+        let changed = false;
+        if (run.status === RUN_RUNNING) {
+            const summary = view ? await this.summarizeRun(view) : (run.summary ?? finalStatus);
+            nextRun = { ...run, status: finalStatus, summary, updatedAt: now };
+            await this.writeRun(nextRun);
+            changed = true;
+        }
+        const events = await this.listEvents(team.teamId);
+        for (const event of events) {
+            if (event.runId !== run.runId) continue;
+            if (event.status === EVENT_DONE || event.status === EVENT_FAILED) continue;
+            await this.writeEvent({
+                ...event,
+                status: completed ? EVENT_DONE : EVENT_FAILED,
+                ...(completed ? {} : { error: nextRun.summary ?? finalStatus }),
+                updatedAt: now,
+            });
+            changed = true;
+        }
+        const member = members.find((candidate) => candidate.memberId === run.memberId);
+        if (!member || isCoordinator(member) || nextRun.announced) return changed;
+        const payload = {
+            runId: run.runId,
+            memberId: member.memberId,
+            member: member.name,
+            role: member.role,
+            status: finalStatus,
+            summary: nextRun.summary ?? "",
+            ...(view?.errorMessage ? { error: view.errorMessage } : {}),
+        };
+        await this.addEvent(
+            team,
+            members,
+            member.memberId,
+            member.name,
+            "coordinator",
+            completed ? "agent.run.completed" : "agent.run.failed",
+            payload,
+            undefined,
+            `run:${run.runId}:terminal`,
+        );
+        await this.writeRun({ ...nextRun, announced: true, updatedAt: now });
+        return true;
     }
 
     private async summarizeRun(view: RunView): Promise<string> {

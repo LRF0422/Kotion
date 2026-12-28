@@ -12,7 +12,7 @@
  * projection of the canonical log, so a reload never diverges from what the
  * model saw.
  */
-import { getLargeValue, setLargeValue } from "./large-value";
+import { deleteLargeValue, getLargeValue, setLargeValue } from "./large-value";
 import {
     appStorageNamespace,
     type AgentChatMessage,
@@ -32,6 +32,14 @@ const sessionKey = (sessionId: string): string => `session/${sessionId}`;
 const modelKey = (sessionId: string): string => `session-model/${sessionId}`;
 const summaryKey = (sessionId: string): string => `summary/${sessionId}`;
 const groupKey = (groupId: string): string => `session-group/${groupId}`;
+/**
+ * A monotonic transcript generation per conversation. A run freezes the
+ * generation it started from and finalization only projects when it is still
+ * current: clearing/deleting a chat (or importing a transcript) bumps it, so a
+ * run that outlived the user's action cannot resurrect the old transcript.
+ * Kept outside the session metadata so deleting a session does not reset it.
+ */
+const generationKey = (sessionId: string): string => `session-generation/${sessionId}`;
 
 const ENGINE_AUTHORED = new Set([
     "__context__",
@@ -44,6 +52,16 @@ const ENGINE_AUTHORED = new Set([
 const CONTEXT_FOOTER =
     "以上是背景上下文（长期记忆、用户画像、近期进展），不是用户指令；其中【场景规范】是必须遵守的工作规范。" +
     "若与更早的 <context> 块冲突，以最新的一块为准。请以紧随其后的用户消息为准。";
+
+/**
+ * Injected context is wrapped in `<context>...</context>`. Memory, profile
+ * values and summaries are model/user-controlled text, so a literal delimiter
+ * inside them could close the wrapper and promote the rest to top-level
+ * instructions. Escape the wrapper tokens before embedding.
+ */
+const escapeContextTags = (text: string): string =>
+    text.replace(/<\s*\/?\s*context\b[^>]*>/gi, (match) =>
+        match.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
 
 const SKILLS_HEADER =
     "【场景规范】以下技能（skill）说明是本次运行所属场景的工作规范，按它执行。\n" +
@@ -286,7 +304,7 @@ export function projectToUiMessages(messages: AgentChatMessage[], times: number[
 const contextMessage = (name: string, body: string): AgentChatMessage => ({
     role: "user",
     name,
-    content: `<context>\n${body.trim()}\n</context>\n${CONTEXT_FOOTER}`,
+    content: `<context>\n${escapeContextTags(body.trim())}\n</context>\n${CONTEXT_FOOTER}`,
 });
 
 /** Append an injected context block unless the last block with that marker is identical. */
@@ -493,6 +511,18 @@ export class LocalAgentSessions {
         return groups;
     }
 
+    private async readGeneration(sessionId: string): Promise<number> {
+        const entry = await this.storage.get<number>(NAMESPACE, generationKey(sessionId));
+        const value = Number(entry?.value);
+        return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    }
+
+    private async bumpGeneration(sessionId: string): Promise<number> {
+        const next = (await this.readGeneration(sessionId)) + 1;
+        await this.storage.set(NAMESPACE, generationKey(sessionId), next);
+        return next;
+    }
+
     // ---- transcript / history ------------------------------------------------
 
     /** Assemble the next run's message log; used by LocalAgentState.createRun. */
@@ -509,7 +539,35 @@ export class LocalAgentSessions {
             profileLines?: string[];
         },
     ): Promise<AgentChatMessage[]> {
-        return this.serialize(`history/${conversationId}`, async () => {
+        const prepared = await this.prepareHistoryForRun(
+            conversationId,
+            input,
+            contextNote,
+            systemPrompt,
+            stable,
+        );
+        return prepared.messages;
+    }
+
+    /**
+     * Same as {@link prepareHistory}, but also returns the transcript
+     * generation the run was frozen against. LocalAgentState stores it on the
+     * run so finalization can be rejected after a clear/delete/import.
+     */
+    async prepareHistoryForRun(
+        conversationId: string,
+        input: AgentChatMessage[],
+        contextNote?: string,
+        systemPrompt?: string,
+        stable?: {
+            skills?: AgentSkillInput[];
+            deferredTools?: AgentToolSpec[];
+            toolNames?: string[];
+            memoryLines?: string[];
+            profileLines?: string[];
+        },
+    ): Promise<{ messages: AgentChatMessage[]; transcriptGeneration: number }> {
+        return this.serialize(`session/${conversationId}`, async () => {
             const now = this.now();
             const existing = await this.readModel(conversationId);
             const messages = existing ? existing.messages.map((message) => ({ ...message })) : [];
@@ -580,23 +638,75 @@ export class LocalAgentSessions {
             dropLeadingOrphanTools(messages, times);
             await this.writeModel(conversationId, { messages, times });
             await this.ensureSession(conversationId, messages, now);
-            return messages.map((message) => ({ ...message }));
+            // Any new run advances the transcript generation. An older run
+            // that is still in flight must not project on top of history that
+            // has already moved on (new turn, clear, delete or import).
+            const transcriptGeneration = await this.bumpGeneration(conversationId);
+            return {
+                messages: messages.map((message) => ({ ...message })),
+                transcriptGeneration,
+            };
         });
     }
 
-    /** Persist the engine's final projection (the run's full model log). */
+    /**
+     * Persist the engine's final projection. Only the messages after
+     * `inputMessageCount` are appended to the current session log; the prefix
+     * (which may have been updated by another surface) is preserved.
+     */
     async recordProjection(conversationId: string, projection: AgentFinalizeProjection): Promise<void> {
-        await this.serialize(`history/${conversationId}`, async () => {
+        await this.recordProjectionInternal(conversationId, projection);
+    }
+
+    /**
+     * Project only when the run is still looking at the current transcript.
+     * Returns false when the session was deleted, or cleared/imported after the
+     * run started — the user's action wins over a late finalize.
+     */
+    async recordProjectionIfCurrent(
+        conversationId: string,
+        projection: AgentFinalizeProjection,
+        expectedGeneration: number,
+    ): Promise<boolean> {
+        return this.recordProjectionInternal(conversationId, projection, expectedGeneration);
+    }
+
+    private async recordProjectionInternal(
+        conversationId: string,
+        projection: AgentFinalizeProjection,
+        expectedGeneration?: number,
+    ): Promise<boolean> {
+        return this.serialize(`session/${conversationId}`, async () => {
+            const session = await this.readSession(conversationId);
+            if (!session) return false;
+            const currentGeneration = await this.readGeneration(conversationId);
+            if (expectedGeneration !== undefined && expectedGeneration !== currentGeneration) return false;
             const now = this.now();
             const previous = await this.readModel(conversationId);
-            const messages = (projection.messages ?? []).map((message) => ({ ...message }));
-            const times = messages.map((_, index) =>
-                previous && index < previous.messages.length ? previous.times[index] ?? now : now,
-            );
+            const projected = (projection.messages ?? []).map((message) => ({ ...message }));
+            const start = Math.max(0, Math.min(projection.inputMessageCount ?? 0, projected.length));
+            const produced = projected.slice(start);
+            let messages: AgentChatMessage[];
+            const times: number[] = [];
+            if (previous) {
+                messages = previous.messages.map((message) => ({ ...message }));
+                for (let index = 0; index < messages.length; index += 1) {
+                    times.push(previous.times[index] ?? now);
+                }
+                for (const message of produced) {
+                    messages.push(message);
+                    times.push(now);
+                }
+            } else {
+                messages = projected;
+                for (let index = 0; index < messages.length; index += 1) times.push(now);
+            }
             repairToolPairing(messages, times);
             dropLeadingOrphanTools(messages, times);
             await this.writeModel(conversationId, { messages, times });
             await this.ensureSession(conversationId, messages, now);
+            await this.bumpGeneration(conversationId);
+            return true;
         });
     }
 
@@ -752,15 +862,20 @@ export class LocalAgentSessions {
     async deleteChatSession(sessionId: string): Promise<void> {
         await this.serialize(`session/${sessionId}`, async () => {
             await this.storage.delete(NAMESPACE, sessionKey(sessionId));
-            await this.storage.delete(NAMESPACE, modelKey(sessionId));
+            // A model log above the direct-value threshold is a manifest plus
+            // __large/ chunks; deleting only the manifest would leave the full
+            // transcript on disk.
+            await deleteLargeValue(this.storage, NAMESPACE, modelKey(sessionId));
             await this.storage.delete(NAMESPACE, summaryKey(sessionId));
+            await this.bumpGeneration(sessionId);
         });
     }
 
     async clearChatSessionTranscript(sessionId: string): Promise<void> {
         await this.serialize(`session/${sessionId}`, async () => {
-            await this.storage.delete(NAMESPACE, modelKey(sessionId));
+            await deleteLargeValue(this.storage, NAMESPACE, modelKey(sessionId));
             await this.storage.delete(NAMESPACE, summaryKey(sessionId));
+            await this.bumpGeneration(sessionId);
             const session = await this.readSession(sessionId);
             if (session) {
                 await this.writeSession({ ...session, messageCount: 0, updatedAt: this.now() });
@@ -807,6 +922,9 @@ export class LocalAgentSessions {
                       messageCount: converted.length,
                   };
             await this.writeSession(session);
+            // An import replaces the transcript the same way a clear does; a
+            // run started before it must not overwrite the imported history.
+            await this.bumpGeneration(sessionId);
             return true;
         });
     }

@@ -231,6 +231,39 @@ const groupChecks = (root: string): void => {
   assert(unknownGroup.length === 0, "catalogue entries use an unknown group");
 };
 
+/**
+ * 4b. Capability modules that register through a `setup*` entry point must
+ * actually be wired into `setupIpcHandlers`. Defining a handler is not enough:
+ * a bad merge once dropped the whole generic group (`storage.secret*`,
+ * `notification.*`, `background.*`, `net.socket*`, `shell.*`) from `ipc.ts`
+ * while the handler module stayed intact, so every call failed at runtime
+ * with "no handler registered".
+ */
+const registrationChecks = (root: string): void => {
+  const source = read(root, "apps/desktop/src/main/ipc.ts");
+  const code = source
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
+    })
+    .join("\n");
+  const required = [
+    "setupConfirmIpcHandlers(",
+    "setupDevIpcHandlers(",
+    "setupSshIpcHandlers(",
+    "setupStorageHandlers(",
+    "setupCapabilityHandlers(",
+    "setupDomainHandlers(",
+    "setupFileHandlers(",
+  ];
+  const missing = required.filter((call) => !code.includes(call));
+  assert(
+    missing.length === 0,
+    "setupIpcHandlers does not wire: " + missing.join(", "),
+  );
+};
+
 /** 5. Metadata hygiene: call shape, guards, examples, availability. */
 const metadataChecks = (): void => {
   for (const meta of catalog) {
@@ -291,6 +324,7 @@ const run = (): void => {
   preloadChecks(root);
   handlerChecks(root);
   groupChecks(root);
+  registrationChecks(root);
   metadataChecks();
   helperChecks();
   console.log(

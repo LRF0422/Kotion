@@ -40,6 +40,8 @@ const PENDING_ACK_MAX_RESUBMITS = 3
 export interface UsePendingToolExecutionOptions {
     client: AgentClient
     store: AgentRunStore
+    /** Scope the approval cards of this conversation are filed under. */
+    conversationId?: string
     executor: EditorToolExecutor
     resumeWith: (runId: string, payload: ResumePayload, generation?: number) => Promise<void>
     dispatch: Dispatch<Action>
@@ -82,7 +84,7 @@ export function usePendingToolExecution(
     options: UsePendingToolExecutionOptions,
 ): UsePendingToolExecutionApi {
     const {
-        client, store, executor, resumeWith, dispatch, state, stateRef,
+        client, store, conversationId, executor, resumeWith, dispatch, state, stateRef,
         generationRef, mountedRef, attachReplayThroughRef, autoExecuteTools, needsEditor,
         isToolSafeToRetry, enabled = true,
     } = options
@@ -235,6 +237,9 @@ export function usePendingToolExecution(
                 if (!record) {
                     throw new Error('前端工具调用记录已丢失: ' + callId)
                 }
+                // SQLite-backed stores hydrate asynchronously and write behind;
+                // make sure a previous outcome/marker is visible before deciding.
+                await store.flush?.()
                 const savedOutcome = store.loadToolResult(current.runId, callId)
                 let ledger: AgentToolCallView | null = null
                 if (current.runId) {
@@ -252,7 +257,7 @@ export function usePendingToolExecution(
                     safeToRetry: isToolSafeToRetry?.(record.tool) ?? false,
                     // An approval restored from the ledger (attach) is a real
                     // pending card: the tool blocks on the same decision.
-                    approvalPending: toolApprovals.has(callId),
+                    approvalPending: toolApprovals.has(callId, conversationId),
                 })
                 if (decision.action === 'uncertain') {
                     if (current.runId) {
@@ -284,6 +289,9 @@ export function usePendingToolExecution(
                             '无法持久化工具执行状态，已在修改文档前停止'
                         )
                     }
+                    // The SQLite agent-run store is write-behind; wait for the
+                    // marker to hit disk before the tool can mutate anything.
+                    await store.flush?.()
                     if (current.runId) {
                         try {
                             await client.startToolCall(current.runId, callId, {

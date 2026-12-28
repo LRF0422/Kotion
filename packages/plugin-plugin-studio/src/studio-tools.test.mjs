@@ -616,6 +616,64 @@ check(
     JSON.stringify(read.lines),
 )
 
+// Large reads must stay below the engine's per-result cap in serialized
+// characters, not just in line count; otherwise it keeps only the head and
+// tail and the model re-reads the same file forever.
+const bigPath = `${ROOT}/src/Big.ts`
+const bigLines = Array.from(
+    { length: 120 },
+    (_, index) => `export const line${index + 1} = '${'x'.repeat(180)}'`,
+)
+files.set(bigPath, bigLines.join('\n'))
+const firstPage = await tools.readPluginProjectFile.execute({ path: bigPath, limit: 120 })
+check(
+    'read: a large page stays under the engine tool-result cap',
+    JSON.stringify(firstPage).length < 12_000
+        && firstPage.truncated === true
+        && firstPage.hasMore === true
+        && firstPage.nextOffset === firstPage.endLine + 1,
+    `chars=${JSON.stringify(firstPage).length} next=${firstPage.nextOffset}`,
+)
+check(
+    'read: a paged result keeps contiguous lines and reports where to continue',
+    firstPage.lines.length > 0
+        && firstPage.startLine === 1
+        && firstPage.endLine === firstPage.lines[firstPage.lines.length - 1].number
+        && firstPage.nextOffset === firstPage.endLine + 1
+        && firstPage.lines.every((line, index) => line.number === index + 1),
+    JSON.stringify({ start: firstPage.startLine, end: firstPage.endLine, lines: firstPage.lines.length }),
+)
+let cursor = firstPage.nextOffset
+const seenLines = new Set(firstPage.lines.map((line) => line.number))
+while (cursor !== undefined) {
+    const page = await tools.readPluginProjectFile.execute({ path: bigPath, offset: cursor, limit: 120 })
+    for (const line of page.lines) seenLines.add(line.number)
+    cursor = page.nextOffset
+}
+check(
+    'read: following nextOffset covers the file exactly once',
+    seenLines.size === bigLines.length
+        && [...seenLines].every((lineNumber, index) => lineNumber === index + 1),
+    `${seenLines.size}/${bigLines.length}`,
+)
+
+const longLinePath = `${ROOT}/src/LongLine.ts`
+files.set(longLinePath, 'a'.repeat(10_000) + '\nsecond')
+const longLine = await tools.readPluginProjectFile.execute({ path: longLinePath })
+check(
+    'read: a very long line is clipped with an explicit marker',
+    longLine.lineTruncated === true
+        && longLine.lines[0].text.length <= 4_100
+        && /line truncated to 4000 chars/.test(longLine.lines[0].text)
+        && JSON.stringify(longLine).length < 12_000,
+    `chars=${JSON.stringify(longLine).length}`,
+)
+check(
+    'read: long-line clipping still returns the following line',
+    longLine.lines[1]?.text === 'second',
+    JSON.stringify(longLine.lines[1]),
+)
+
 /* DSH-style targeted edit, with the read-before-edit observation policy. */
 const edited = await tools.editPluginProjectFile.execute({
     path: `${ROOT}/src/index.tsx`,

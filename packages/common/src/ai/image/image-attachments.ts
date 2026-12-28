@@ -8,8 +8,9 @@
  * composer.
  */
 
-import { authorizedFetch } from '../../utils/session'
+import { API_BASE_URL, authorizedFetch } from '../../utils/session'
 import { AGENT_IMAGES_KEY, type AgentContentPart } from './agent-image-contract'
+import { classifyImageUrl, type ImageUrlPolicyOptions } from './image-url-policy'
 
 // Re-exported so image-attachments stays the public home of both names.
 export { AGENT_IMAGES_KEY } from './agent-image-contract'
@@ -119,31 +120,58 @@ export async function fileToAgentImage(file: File): Promise<AgentImageData> {
     }
 }
 
-/** Load an image URL (page asset, blob:, data:) into an attachment. */
-export async function urlToAgentImage(src: string, alt?: string, name?: string): Promise<AgentImageData> {
-    if (src.startsWith('data:')) {
-        const fromData = dataUrlToAgentImage(src, name)
+/**
+ * Load an image URL (page asset, blob:, data:) into an attachment.
+ *
+ * `options` exists so hosts/tests can pass the explicit document and API
+ * origins; normal callers rely on `location.href` and the configured API base.
+ * Only a trusted origin may use the bearer-aware wrapper. Remote images are
+ * fetched without credentials, and unsupported/private targets are rejected
+ * before any request is made.
+ */
+export async function urlToAgentImage(
+    src: string,
+    alt?: string,
+    name?: string,
+    options: ImageUrlPolicyOptions = {},
+): Promise<AgentImageData> {
+    const policy = classifyImageUrl(src, {
+        baseUrl: options.baseUrl,
+        apiBaseUrl: options.apiBaseUrl ?? API_BASE_URL,
+    })
+    if (!policy.ok) throw new Error(policy.error)
+    if (policy.kind === 'data') {
+        const fromData = dataUrlToAgentImage(policy.href, name)
         if (!fromData) throw new Error('不支持的图片数据')
         return { ...fromData, alt }
     }
-    // Plain fetch matches how the editor loads the image (same cookies / public
-    // URL). A cross-origin asset without CORS headers throws here, and an
-    // authenticated same-origin/gateway asset answers 401/403 — both fall back
-    // to the platform's Bearer-aware wrapper.
+    const trusted = policy.kind === 'trusted'
+    const target = policy.href
     let response: Response
-    try {
-        response = await fetch(src, { credentials: 'include' })
-    } catch {
-        response = await authorizedFetch(src)
-    }
-    if (!response.ok && (response.status === 401 || response.status === 403 || response.status === 0)) {
-        response = await authorizedFetch(src)
+    if (trusted) {
+        // Same-origin / configured API origin: cookies and the bearer wrapper
+        // are appropriate (and the wrapper refreshes an expired token).
+        try {
+            response = await fetch(target, { credentials: 'include' })
+        } catch {
+            response = await authorizedFetch(target)
+        }
+        if (!response.ok && (response.status === 401 || response.status === 403 || response.status === 0)) {
+            response = await authorizedFetch(target)
+        }
+    } else {
+        // Remote / app-local images never receive cookies or an Authorization
+        // header, even when the first fetch fails (CORS, 401, …).
+        response = await fetch(target, {
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+        })
     }
     if (!response.ok) {
         throw new Error('图片下载失败 (' + response.status + ')')
     }
     const blob = await response.blob()
-    const mimeType = blob.type || guessMimeType(src)
+    const mimeType = blob.type || guessMimeType(target)
     if (!mimeType.startsWith('image/')) {
         throw new Error('目标不是图片: ' + (mimeType || 'unknown'))
     }

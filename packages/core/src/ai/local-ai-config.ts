@@ -36,7 +36,12 @@ export interface LocalAiProvider {
     models: LocalAiProviderModel[];
     /** Wire protocol. Omitted (old configs) means OpenAI-compatible. */
     protocol?: LocalAiProtocol;
-    /** Extra provider headers (e.g. a vendor-specific API key header). */
+    /**
+     * Extra non-credential provider headers. Credential headers
+     * (authorization, x-api-key, api-key, x-goog-api-key,
+     * proxy-authorization, cookie) are dropped on normalisation: the API key
+     * secret path already maps to Authorization: Bearer or x-api-key.
+     */
     headers?: Record<string, string>;
 }
 
@@ -59,9 +64,41 @@ const CONFIG_KEY = "providers";
 const SECRET_NAMESPACE = "app.ai";
 const FALLBACK_PREFIX = "api-key/";
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SENSITIVE_HEADER_NAMES = new Set([
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-goog-api-key",
+    "cookie",
+]);
 
 const storage = (): StorageService | undefined => resolveStorage();
 const secrets = () => resolveDesktop()?.secrets;
+
+type SecretStore = NonNullable<ReturnType<typeof secrets>>;
+
+const secretErrorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * `available()` answers whether this machine can encrypt at rest. A rejection
+ * means the secret bridge itself is broken (IPC/keychain failure), which must
+ * not be mistaken for "no keychain" — otherwise a write silently downgrades to
+ * plaintext.
+ */
+async function secretAvailable(secret: SecretStore): Promise<boolean> {
+    try {
+        return await secret.available();
+    } catch (error) {
+        throw new Error(`无法读取系统钥匙串状态：${secretErrorMessage(error)}`);
+    }
+}
+
+/** True only for a readable, non-empty keychain entry (not `decrypted: false`). */
+const isUsableSecret = (
+    entry: { value?: string; decrypted?: boolean } | null | undefined,
+): entry is { value: string; decrypted?: boolean } =>
+    Boolean(entry && entry.decrypted !== false && typeof entry.value === "string" && entry.value.length > 0);
 
 const cleanLimit = (value: unknown): number | undefined =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
@@ -101,7 +138,9 @@ export function normalizeLocalAiConfig(input: unknown): LocalAiConfig {
         const headers: Record<string, string> = {};
         if (provider.headers && typeof provider.headers === "object") {
             for (const [key, value] of Object.entries(provider.headers as Record<string, unknown>)) {
-                if (typeof value === "string" && key.trim()) headers[key.trim()] = value;
+                const name = key.trim();
+                if (!name || SENSITIVE_HEADER_NAMES.has(name.toLowerCase())) continue;
+                if (typeof value === "string") headers[name] = value;
             }
         }
         providers.push({
@@ -142,10 +181,10 @@ export async function hasLocalAiKey(providerId: string): Promise<boolean> {
     if (!ID_PATTERN.test(providerId)) return false;
     const secret = secrets();
     if (secret) {
-        try {
-            if (await secret.available()) return await secret.has({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
-        } catch {
-            // fall through to the plaintext fallback
+        const available = await secretAvailable(secret);
+        if (available) {
+            const entry = await secret.get({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
+            if (isUsableSecret(entry)) return true;
         }
     }
     const store = storage();
@@ -160,13 +199,10 @@ export async function hasLocalAiKey(providerId: string): Promise<boolean> {
 async function readKey(providerId: string): Promise<string | undefined> {
     const secret = secrets();
     if (secret) {
-        try {
-            if (await secret.available()) {
-                const entry = await secret.get({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
-                if (entry) return entry.value;
-            }
-        } catch {
-            // fall through
+        const available = await secretAvailable(secret);
+        if (available) {
+            const entry = await secret.get({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
+            if (isUsableSecret(entry)) return entry.value;
         }
     }
     const store = storage();
@@ -182,17 +218,19 @@ async function readKey(providerId: string): Promise<string | undefined> {
 async function writeKey(providerId: string, value: string): Promise<void> {
     const secret = secrets();
     if (secret) {
-        try {
-            if (await secret.available()) {
-                await secret.set({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}`, value });
-                // A key written to the keychain must not also linger in the
-                // plaintext fallback from an earlier build/policy.
-                const store = storage();
-                if (store) await store.delete(NAMESPACE, `${FALLBACK_PREFIX}${providerId}`).catch(() => undefined);
-                return;
+        const available = await secretAvailable(secret);
+        if (available) {
+            const result = await secret.set({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}`, value });
+            if (result && result.ok === false) {
+                throw new Error(
+                    `无法把 API Key 写入系统钥匙串：${result.error ?? result.code ?? "未知错误"}`,
+                );
             }
-        } catch {
-            // fall through to plaintext
+            // A key written to the keychain must not also linger in the
+            // plaintext fallback from an earlier build/policy.
+            const store = storage();
+            if (store) await store.delete(NAMESPACE, `${FALLBACK_PREFIX}${providerId}`).catch(() => undefined);
+            return;
         }
     }
     const store = storage();
@@ -202,15 +240,22 @@ async function writeKey(providerId: string, value: string): Promise<void> {
 
 async function removeKey(providerId: string): Promise<void> {
     const secret = secrets();
+    let failure: Error | undefined;
     if (secret) {
         try {
-            await secret.remove({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
-        } catch {
-            // ignore
+            const result = await secret.remove({ namespace: SECRET_NAMESPACE, key: `provider.${providerId}` });
+            if (result && result.ok === false) {
+                failure = new Error(
+                    `无法从系统钥匙串移除 API Key：${result.error ?? result.code ?? "未知错误"}`,
+                );
+            }
+        } catch (error) {
+            failure = error instanceof Error ? error : new Error(String(error));
         }
     }
     const store = storage();
     if (store) await store.delete(NAMESPACE, `${FALLBACK_PREFIX}${providerId}`).catch(() => undefined);
+    if (failure) throw failure;
 }
 
 /**
@@ -300,7 +345,11 @@ export function installLocalModelCatalog(): void {
     setModelCatalogProvider(loadLocalModelCatalog);
 }
 
-/** Whether keys can be encrypted at rest on this machine (UI status). */
+/**
+ * Whether keys can be encrypted at rest on this machine (UI status probe).
+ * Key reads/writes use {@link secretAvailable}, which treats a rejected probe
+ * as an error instead of silently downgrading to plaintext.
+ */
 export async function localAiSecretsAvailable(): Promise<boolean> {
     const secret = secrets();
     if (!secret) return false;

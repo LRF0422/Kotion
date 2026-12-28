@@ -5,6 +5,7 @@ import type { PluginHostService } from "./plugin-host";
 import type { PluginDevHostService } from "./plugin-dev-host";
 import type { PluginManagementService } from "./plugin-management";
 import type { PluginMarketplaceService } from "./plugin-marketplace";
+import type { PluginSandboxService } from "./plugin-sandbox";
 import type { RuntimeMenuService } from "./runtime-menu";
 import type { PinnedPagesService } from "./pinned-pages";
 import type { StorageService } from "../storage/types";
@@ -449,6 +450,13 @@ export interface Services {
      * drives 上架/发布/升级 through it.
      */
     pluginMarketplace?: PluginMarketplaceService;
+    /**
+     * Sandboxed headless plugin tasks (Web Worker). Registered by the host on
+     * every platform; capability calls inside a task are brokered by the host.
+     * Plugins call `run(handler, input)` with a handler they declared in
+     * `PluginConfig.sandbox.tasks`.
+     */
+    pluginSandbox?: PluginSandboxService;
     /**
      * Durable key-value storage. Registered by the host application on every
      * platform: SQLite via the desktop capability bridge on Electron (session

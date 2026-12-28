@@ -273,6 +273,75 @@ async function main(): Promise<void> {
         coordInbox2.events,
     );
 
+    // --- tick reconciliation / late terminal binding ---
+    const reconcileStorage = new MemoryStorage() as unknown as StorageService;
+    const reconcileSessions = new LocalAgentSessions(reconcileStorage);
+    const reconcileMock = makeSpawn();
+    const resolvedViews = new Map<string, RunView>();
+    const reconcileTeams = new LocalAgentTeams(reconcileStorage, reconcileSessions, reconcileMock.spawn, {
+        resolveRun: async (runId) => resolvedViews.get(runId) ?? null,
+    });
+    const recBoot = await reconcileTeams.ensureTeam("Reconcile");
+    const recTeamId = recBoot.team.teamId;
+    await reconcileTeams.prepareRootRun({ conversationId: "chat-rec" });
+    await reconcileTeams.bindRootRun("run-rec-running", "chat-rec");
+    resolvedViews.set("run-rec-running", view("run-rec-running", "chat-rec", "COMPLETED", "done"));
+    const recTick = await reconcileTeams.tick();
+    let recTeam = await reconcileTeams.getTeam(recTeamId);
+    check(
+        "tick settles a stored running run whose resolved view is terminal",
+        recTick.settled === 1 && recTeam.runningRuns === 0,
+        { tick: recTick, team: recTeam },
+    );
+
+    const recSpawn = (await reconcileTeams.teamCall("run-rec-running", "team_spawn", {
+        role: "coder",
+        name: "RecCoder",
+        task: "reconcile work",
+    })) as { subRunId: string };
+    const recMemberSession = reconcileMock.calls[0].conversationId as string;
+    resolvedViews.set(recSpawn.subRunId, view(recSpawn.subRunId, recMemberSession, "COMPLETED", "member finished"));
+    await reconcileTeams.pauseTeam(recTeamId);
+    const recMemberTick = await reconcileTeams.tick();
+    recTeam = await reconcileTeams.getTeam(recTeamId);
+    const recTimeline = await reconcileTeams.getTeamTimeline(recTeamId);
+    check(
+        "tick settles a running member run and announces it to the coordinator",
+        recMemberTick.settled === 1 && recTeam.runningRuns === 0 && recTeam.pendingEvents === 1
+            && recTimeline.events.some((event) => event.type === "agent.run.completed"
+                && (event.payloadJson ?? "").includes(recSpawn.subRunId)),
+        { tick: recMemberTick, team: recTeam, events: recTimeline.events },
+    );
+
+    await reconcileTeams.bindRootRun("run-rec-unannounced", recMemberSession, "COMPLETED");
+    const afterBind = await reconcileTeams.getTeam(recTeamId);
+    check(
+        "bindRootRun stores an already-terminal status without announcing",
+        afterBind.runningRuns === 0 && afterBind.pendingEvents === 1,
+        afterBind,
+    );
+    const announceTick = await reconcileTeams.tick();
+    recTeam = await reconcileTeams.getTeam(recTeamId);
+    const announceTimeline = await reconcileTeams.getTeamTimeline(recTeamId);
+    check(
+        "tick retries announcing a terminal member run that was not announced",
+        announceTick.settled === 1 && recTeam.pendingEvents === 2
+            && announceTimeline.events.some((event) => event.type === "agent.run.completed"
+                && (event.payloadJson ?? "").includes("run-rec-unannounced")),
+        { tick: announceTick, team: recTeam, events: announceTimeline.events },
+    );
+    const repeatTick = await reconcileTeams.tick();
+    const repeatTeam = await reconcileTeams.getTeam(recTeamId);
+    const repeatTimeline = await reconcileTeams.getTeamTimeline(recTeamId);
+    check(
+        "repeated tick does not duplicate a member completion announcement",
+        repeatTick.settled === 0 && repeatTeam.pendingEvents === 2
+            && repeatTimeline.events.filter((event) => event.type === "agent.run.completed"
+                && (event.payloadJson ?? "").includes("run-rec-unannounced")).length === 1,
+        { tick: repeatTick, team: repeatTeam, events: repeatTimeline.events },
+    );
+    await reconcileTeams.resumeTeam(recTeamId);
+
     console.log("\n" + pass + " passed, " + fail + " failed");
     if (fail > 0) process.exit(1);
 }

@@ -6,8 +6,10 @@
  *
  * Run with: `pnpm --filter @kn/core check:agent-goals`
  */
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { LocalAgentGoals, type LocalGoalRunner } from "./local-agent-goals";
-import { nextCronOccurrence } from "./cron-schedule";
+import { nextCronOccurrence, parseCronExpression } from "./cron-schedule";
 import type { AgentLlmClient, LlmStreamRequest, RunView, StorageService } from "@kn/common";
 
 let pass = 0;
@@ -116,14 +118,46 @@ function finishRun(runId: string, status: RunView["status"], assistantText = "")
     view.updateTime = now;
 }
 
-function makeGoals(storage: MemoryStorage, options: { llm?: AgentLlmClient } = {}): LocalAgentGoals {
-    return new LocalAgentGoals(storage as unknown as StorageService, runner, {
-        now: () => now,
+function makeGoals(
+    storage: MemoryStorage,
+    options: {
+        llm?: AgentLlmClient;
+        onChanged?: () => void;
+        clock?: () => number;
+        runner?: LocalGoalRunner;
+        maxActive?: number;
+    } = {},
+): LocalAgentGoals {
+    return new LocalAgentGoals(storage as unknown as StorageService, options.runner ?? runner, {
+        now: options.clock ?? (() => now),
         initialDelayMs: 0,
         retryBackoffMs: 1_000,
         busyRetryMs: 1_000,
         ...(options.llm ? { llm: options.llm } : {}),
+        ...(options.onChanged ? { onChanged: options.onChanged } : {}),
+        ...(options.maxActive === undefined ? {} : { maxActive: options.maxActive }),
     });
+}
+
+function nextCronInTimezone(expression: string, after: number, timezone: string): number {
+    const cronModule = join(__dirname, "cron-schedule.js");
+    const script = [
+        "const { nextCronOccurrence } = require(process.argv[1]);",
+        "const after = Number(process.argv[2]);",
+        "const next = nextCronOccurrence(process.argv[3], after);",
+        "process.stdout.write(String(next));",
+    ].join("\n");
+    const output = execFileSync(process.execPath, ["-e", script, cronModule, String(after), expression], {
+        env: { ...process.env, TZ: timezone },
+        encoding: "utf8",
+    });
+    return Number(output);
+}
+
+function eventStatuses(storage: MemoryStorage): string[] {
+    return [...storage.entries.entries()]
+        .filter(([key]) => key.includes("/goal-event/"))
+        .map(([, value]) => (value as { status?: string }).status ?? "");
 }
 
 async function main(): Promise<void> {
@@ -152,6 +186,44 @@ async function main(): Promise<void> {
         invalidCron = true;
     }
     check("an invalid cron expression is rejected", invalidCron);
+
+    // DST fall-back: 2026-11-01 02:00 America/New_York repeats 01:00-01:59.
+    // 06:30Z is the second 01:30 (EST); the next */5 occurrence is 06:35Z,
+    // not the already-elapsed 05:35Z (01:35 EDT).
+    const fallBackAfter = Date.parse("2026-11-01T06:30:00Z");
+    const fallBackNext = nextCronInTimezone("*/5 * * * *", fallBackAfter, "America/New_York");
+    check(
+        "cron advances strictly past DST fall-back instead of returning the earlier repeated time",
+        fallBackNext > fallBackAfter && fallBackNext === Date.parse("2026-11-01T06:35:00Z"),
+        { fallBackAfter, fallBackNext, next: new Date(fallBackNext).toString() },
+    );
+    const dstMinuteAfter = Date.parse("2026-11-01T06:00:00Z"); // second 01:00 (EST)
+    const dstMinuteNext = nextCronInTimezone("30 1 * * *", dstMinuteAfter, "America/New_York");
+    check(
+        "a cron minute jump does not resolve to the earlier repeated local time",
+        dstMinuteNext === Date.parse("2026-11-01T06:30:00Z"),
+        { dstMinuteAfter, dstMinuteNext, next: new Date(dstMinuteNext).toString() },
+    );
+    const allDaysRange = parseCronExpression("0 0 9 ? * 1-7").daysOfWeek;
+    const sundayThroughSunday = parseCronExpression("0 0 9 ? * 0-7").daysOfWeek;
+    const fridayThroughSunday = parseCronExpression("0 0 9 ? * 5-7").daysOfWeek;
+    const namedThroughSunday = parseCronExpression("0 0 9 ? * MON-SUN").daysOfWeek;
+    check(
+        "day-of-week ranges normalize 7 to Sunday without rejecting or narrowing",
+        allDaysRange.join(",") === "0,1,2,3,4,5,6"
+            && sundayThroughSunday.join(",") === "0,1,2,3,4,5,6"
+            && fridayThroughSunday.join(",") === "0,5,6"
+            && namedThroughSunday.join(",") === "0,1,2,3,4,5,6",
+        { allDaysRange, sundayThroughSunday, fridayThroughSunday, namedThroughSunday },
+    );
+    const mondayToSundayNext = new Date(
+        nextCronOccurrence("0 0 9 ? * MON-SUN", new Date(2026, 0, 5, 10, 0, 0).getTime()),
+    );
+    check(
+        "MON-SUN schedules the next day instead of only Sunday",
+        mondayToSundayNext.getDate() === 6 && mondayToSundayNext.getHours() === 9,
+        mondayToSundayNext.toString(),
+    );
 
     const storage = new MemoryStorage();
     const goals = makeGoals(storage, { llm });
@@ -533,6 +605,222 @@ async function main(): Promise<void> {
         "creation validates objective, schedules and criteria",
         invalidObjective && unsupportedSchedule && invalidCriteria,
         { invalidObjective, unsupportedSchedule, invalidCriteria },
+    );
+
+    // Event goals must not queue or run after deadlineAt.
+    let eventDeadlineClock = nowBase + 5_000_000;
+    const eventDeadlineStorage = new MemoryStorage();
+    const eventDeadlineGoals = makeGoals(eventDeadlineStorage, { clock: () => eventDeadlineClock });
+    const expiringEventGoal = await eventDeadlineGoals.createGoal({
+        objective: "到期事件目标",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+        deadlineAt: eventDeadlineClock + 1_000,
+    });
+    eventDeadlineClock += 2_000;
+    const lateIngest = await eventDeadlineGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "late",
+        payload: {},
+    });
+    const lateTick = await eventDeadlineGoals.tick();
+    const expiringEventDetail = await eventDeadlineGoals.getGoal(expiringEventGoal.goalId);
+    check(
+        "an expired event goal queues nothing and is blocked by tick even with no due event",
+        (lateIngest.queued ?? 0) === 0 && (lateIngest.matchedGoalIds ?? []).length === 0
+            && lateTick.dispatched === 0 && expiringEventDetail.goal.status === "blocked"
+            && eventStatuses(eventDeadlineStorage).length === 0,
+        { lateIngest, lateTick, goal: expiringEventDetail.goal },
+    );
+    const expiredRunNow = await eventDeadlineGoals.runGoalNow(expiringEventGoal.goalId);
+    const expiredRunNowDetail = await eventDeadlineGoals.getGoal(expiringEventGoal.goalId);
+    check(
+        "run-now on an expired event goal blocks before creating a run",
+        expiredRunNow.status === "blocked" && expiredRunNowDetail.runs.length === 0,
+        { goal: expiredRunNow, detail: expiredRunNowDetail.goal, runs: expiredRunNowDetail.runs },
+    );
+
+    let queuedEventClock = nowBase + 6_000_000;
+    const queuedEventStorage = new MemoryStorage();
+    const queuedEventGoals = makeGoals(queuedEventStorage, { clock: () => queuedEventClock });
+    const queuedExpiringGoal = await queuedEventGoals.createGoal({
+        objective: "排队事件到期",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+        deadlineAt: queuedEventClock + 5_000,
+    });
+    const queuedBeforeDeadline = await queuedEventGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "before",
+        payload: {},
+    });
+    queuedEventClock += 6_000;
+    const queuedExpiredTick = await queuedEventGoals.tick();
+    const queuedExpiredDetail = await queuedEventGoals.getGoal(queuedExpiringGoal.goalId);
+    const queuedEventStatuses = eventStatuses(queuedEventStorage);
+    check(
+        "an expired event goal blocks before dispatch and closes its queued events",
+        (queuedBeforeDeadline.queued ?? 0) === 1 && queuedExpiredTick.dispatched === 0
+            && queuedExpiredDetail.goal.status === "blocked"
+            && queuedExpiredDetail.runs.length === 0
+            && queuedEventStatuses.length === 1 && queuedEventStatuses[0] === "failed",
+        { queuedBeforeDeadline, queuedExpiredTick, goal: queuedExpiredDetail.goal, queuedEventStatuses },
+    );
+
+    // Pause/resume keeps the existing attempt and failure feedback.
+    let resumeRetryClock = nowBase + 7_000_000;
+    const resumeRetryGoals = makeGoals(new MemoryStorage(), { clock: () => resumeRetryClock });
+    const resumeRetryGoal = await resumeRetryGoals.createGoal({
+        objective: "恢复保留尝试",
+        scheduleKind: "once",
+        maxAttempts: 2,
+    });
+    await resumeRetryGoals.tick();
+    const resumeRetryFirst = await resumeRetryGoals.getGoal(resumeRetryGoal.goalId);
+    finishRun(resumeRetryFirst.goal.lastRunId!, "FAILED");
+    await resumeRetryGoals.tick();
+    const resumeRetryPending = await resumeRetryGoals.getGoal(resumeRetryGoal.goalId);
+    await resumeRetryGoals.pauseGoal(resumeRetryGoal.goalId);
+    resumeRetryClock += 2_000;
+    const resumeRetryResumed = await resumeRetryGoals.resumeGoal(resumeRetryGoal.goalId);
+    check(
+        "resume keeps the attempt counter and lastError when requeuing",
+        resumeRetryPending.goal.attempt === 1 && Boolean(resumeRetryPending.goal.lastError)
+            && resumeRetryResumed.attempt === 1 && Boolean(resumeRetryResumed.lastError)
+            && resumeRetryResumed.status === "active"
+            && Number(resumeRetryResumed.nextRunAt ?? 0) === resumeRetryClock,
+        { pending: resumeRetryPending.goal, resumed: resumeRetryResumed },
+    );
+    await resumeRetryGoals.tick();
+    const resumeRetrySecond = await resumeRetryGoals.getGoal(resumeRetryGoal.goalId);
+    check(
+        "the resumed retry continues at the next attempt",
+        resumeRetrySecond.goal.attempt === 2 && resumeRetrySecond.goal.status === "running",
+        resumeRetrySecond.goal,
+    );
+
+    // maxActive is enforced atomically for concurrent creates.
+    let limitClock = nowBase + 8_000_000;
+    const limitGoals = makeGoals(new MemoryStorage(), {
+        clock: () => limitClock,
+        maxActive: 1,
+    });
+    const concurrentCreates = await Promise.allSettled([
+        limitGoals.createGoal({ objective: "并发目标 A", scheduleKind: "manual" }),
+        limitGoals.createGoal({ objective: "并发目标 B", scheduleKind: "manual" }),
+    ]);
+    const createdCount = concurrentCreates.filter((result) => result.status === "fulfilled").length;
+    const rejectedCreate = concurrentCreates.find((result) => result.status === "rejected");
+    check(
+        "concurrent createGoal calls cannot overshoot maxActive",
+        createdCount === 1 && Boolean(rejectedCreate)
+            && String(rejectedCreate?.reason).includes("GOAL_LIMIT"),
+        {
+            createdCount,
+            outcomes: concurrentCreates.map((result) => result.status === "rejected"
+                ? String(result.reason)
+                : "ok"),
+        },
+    );
+
+    // tick notifies on writes that do not dispatch or settle anything.
+    let deadlineNotifyClock = nowBase + 9_000_000;
+    let deadlineNotifications = 0;
+    const deadlineNotifyGoals = makeGoals(new MemoryStorage(), {
+        clock: () => deadlineNotifyClock,
+        onChanged: () => {
+            deadlineNotifications += 1;
+        },
+    });
+    const deadlineNotifyGoal = await deadlineNotifyGoals.createGoal({
+        objective: "到期通知目标",
+        scheduleKind: "once",
+        deadlineAt: deadlineNotifyClock + 1_000,
+    });
+    deadlineNotifications = 0;
+    deadlineNotifyClock += 2_000;
+    const deadlineNotifyTick = await deadlineNotifyGoals.tick();
+    const deadlineNotifyDetail = await deadlineNotifyGoals.getGoal(deadlineNotifyGoal.goalId);
+    check(
+        "tick notifies when a due goal is blocked by its deadline",
+        deadlineNotifications === 1 && deadlineNotifyTick.dispatched === 0
+            && deadlineNotifyDetail.goal.status === "blocked",
+        { deadlineNotifications, tick: deadlineNotifyTick, goal: deadlineNotifyDetail.goal },
+    );
+
+    const failingRunner: LocalGoalRunner = {
+        async start() {
+            throw new Error("start failed");
+        },
+        async resolve() {
+            return null;
+        },
+        async cancel() {
+            // nothing to cancel
+        },
+    };
+    let failedDispatchClock = nowBase + 10_000_000;
+    let failedDispatchNotifications = 0;
+    const failedDispatchGoals = makeGoals(new MemoryStorage(), {
+        clock: () => failedDispatchClock,
+        runner: failingRunner,
+        onChanged: () => {
+            failedDispatchNotifications += 1;
+        },
+    });
+    const failedDispatchGoal = await failedDispatchGoals.createGoal({
+        objective: "派发失败通知",
+        scheduleKind: "once",
+        maxAttempts: 2,
+    });
+    failedDispatchNotifications = 0;
+    const failedDispatchTick = await failedDispatchGoals.tick();
+    const failedDispatchDetail = await failedDispatchGoals.getGoal(failedDispatchGoal.goalId);
+    check(
+        "tick notifies when a dispatch fails and the goal backs off",
+        failedDispatchNotifications === 1 && failedDispatchTick.dispatched === 0
+            && failedDispatchDetail.goal.status === "active"
+            && failedDispatchDetail.goal.attempt === 1
+            && Boolean(failedDispatchDetail.goal.lastError),
+        { failedDispatchNotifications, tick: failedDispatchTick, goal: failedDispatchDetail.goal },
+    );
+
+    let failedEventClock = nowBase + 11_000_000;
+    let failedEventNotifications = 0;
+    const failedEventGoals = makeGoals(new MemoryStorage(), {
+        clock: () => failedEventClock,
+        runner: failingRunner,
+        onChanged: () => {
+            failedEventNotifications += 1;
+        },
+    });
+    const failedEventGoal = await failedEventGoals.createGoal({
+        objective: "事件失败通知",
+        scheduleKind: "event",
+        eventSource: "wiki",
+        eventType: "page.updated",
+        maxAttempts: 2,
+    });
+    await failedEventGoals.ingestEvent({
+        source: "wiki",
+        type: "page.updated",
+        key: "failed-event",
+        payload: {},
+    });
+    failedEventNotifications = 0;
+    const failedEventTick = await failedEventGoals.tick();
+    const failedEventDetail = await failedEventGoals.getGoal(failedEventGoal.goalId);
+    check(
+        "tick notifies when an event dispatch fails and is scheduled for retry",
+        failedEventNotifications === 1 && failedEventTick.dispatched === 0
+            && failedEventDetail.goal.status === "active"
+            && failedEventDetail.runs.length === 0
+            && Boolean(failedEventDetail.goal.lastError),
+        { failedEventNotifications, tick: failedEventTick, goal: failedEventDetail.goal },
     );
 
     console.log("\n" + pass + " passed, " + fail + " failed");

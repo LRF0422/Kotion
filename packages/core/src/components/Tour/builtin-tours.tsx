@@ -20,9 +20,9 @@ export const WELCOME_TOUR: TourConfig = {
         },
         {
             id: "ai",
-            target: '[data-tour="/ai-assistant"]',
+            target: '[data-tour="/home"]',
             title: "AI 助手",
-            description: "随时唤起 AI 帮你写作、整理和问答。也可以在文档里输入 /ai 调用。",
+            description: "首页就是 AI 助手，随时帮你写作、整理和问答。也可以在文档里输入 /ai 调用。",
             placement: "right",
             allowInteraction: true,
         },

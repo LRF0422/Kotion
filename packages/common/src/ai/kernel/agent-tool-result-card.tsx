@@ -105,9 +105,9 @@ const CardBody: React.FC<AgentToolResultCardProps> = ({
     // One decide path for every card: settle the registry (idempotent; this is
     // what resumes the tool's promise) and then let the caller observe it.
     const decide = useCallback((decision: ToolApprovalDecision) => {
-        if (callId) toolApprovals.decide(callId, decision)
+        if (callId) toolApprovals.decide(callId, decision, registryEntry?.scope ?? undefined)
         onDecide?.(decision)
-    }, [callId, onDecide])
+    }, [callId, onDecide, registryEntry?.scope])
 
     // A recorded decision means the approval is over; only a registry entry is
     // transient (it is removed the moment the call is settled).

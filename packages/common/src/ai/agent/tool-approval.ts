@@ -9,10 +9,11 @@
  * windows); {@link toolApprovals} is the default one the SDK wiring uses.
  *
  * Guarantees the rest of the system relies on:
- *  - **Idempotent by callId.** A concurrent/replayed request returns the SAME
- *    promise, so one call can never produce two approval cards, and a late
- *    replay after the decision returns the recorded decision instead of asking
- *    again.
+ *  - **Idempotent by (scope, callId).** A concurrent/replayed request in the
+ *    same owner scope returns the SAME promise, so one call can never produce
+ *    two approval cards, and a late replay after the decision returns the
+ *    recorded decision instead of asking again. A different scope (another
+ *    conversation/run) must not inherit that decision.
  *  - **Never hangs.** A pending request auto-denies after `timeoutMs`
  *    (default 5 minutes), and `cancelAll` / `cancelScope` deny everything a
  *    cancelled run still owes.
@@ -63,10 +64,27 @@ export type ToolApprovalListener = () => void
 
 interface PendingEntry {
     public: PendingToolApproval
+    /** Scope-aware map key; the public callId alone is not globally unique. */
+    key: string
     promise: Promise<ToolApprovalDecision>
     resolve: (decision: ToolApprovalDecision) => void
     timer: ReturnType<typeof setTimeout> | null
     onDecision?: (decision: ToolApprovalDecision) => void
+}
+
+interface DecidedEntry {
+    callId: string
+    scope: string | null
+    decision: ToolApprovalDecision
+}
+
+/**
+ * A provider's tool-call id is only unique inside its own response/run. Keep
+ * the owner scope in the key so an approval from one session can never be
+ * replayed into another even if an id collides.
+ */
+function storageKey(scope: string | null, callId: string): string {
+    return JSON.stringify([scope, callId])
 }
 
 function normalizeTimeout(timeoutMs: number | undefined): number {
@@ -79,7 +97,7 @@ function normalizeTimeout(timeoutMs: number | undefined): number {
 export class ToolApprovalRegistry {
     private readonly pending = new Map<string, PendingEntry>()
     /** Decisions already made, kept for a bounded window (late replays). */
-    private readonly decided = new Map<string, ToolApprovalDecision>()
+    private readonly decided = new Map<string, DecidedEntry>()
     private readonly listeners = new Set<ToolApprovalListener>()
     private snapshotCache: PendingToolApproval[] | null = null
 
@@ -87,18 +105,21 @@ export class ToolApprovalRegistry {
      * File an approval request for one call. The returned promise ALWAYS
      * settles (decision, timeout, or cancellation) and never rejects.
      *
-     * Calling it twice with the same callId is safe: the second caller gets the
-     * same promise (or the already-recorded decision), never a second prompt.
+     * Calling it twice with the same (scope, callId) is safe: the second caller
+     * gets the same promise (or the already-recorded decision), never a second
+     * prompt. A different scope starts a separate request.
      */
     request(
         callId: string,
         request: ToolApprovalRequest,
         options: ToolApprovalRequestOptions = {},
     ): Promise<ToolApprovalDecision> {
-        const existing = this.pending.get(callId)
+        const scope = options.scope ?? null
+        const key = storageKey(scope, callId)
+        const existing = this.pending.get(key)
         if (existing) return existing.promise
-        const decided = this.decided.get(callId)
-        if (decided) return Promise.resolve(decided)
+        const decided = this.decided.get(key)
+        if (decided) return Promise.resolve(decided.decision)
 
         // `block` is a declaration that the operation is NOT approvable: the
         // tool must reject on its own (see ToolApprovalRequest#level). Denying
@@ -108,7 +129,7 @@ export class ToolApprovalRegistry {
                 allowed: false,
                 reason: '该操作被标记为不可审批（block），已拒绝执行',
             }
-            this.remember(callId, decision)
+            this.remember(key, { callId, scope, decision })
             return Promise.resolve(decision)
         }
 
@@ -120,22 +141,23 @@ export class ToolApprovalRegistry {
             public: {
                 callId,
                 request,
-                scope: options.scope ?? null,
+                scope,
                 createdAt: now,
                 expiresAt: now + timeoutMs,
             },
+            key,
             promise,
             resolve,
             timer: null,
             onDecision: options.onDecision,
         }
         entry.timer = setTimeout(() => {
-            this.settle(callId, {
+            this.settle(key, {
                 allowed: false,
                 reason: `审批超时（${Math.round(timeoutMs / 1000)} 秒），已自动拒绝`,
             })
         }, timeoutMs)
-        this.pending.set(callId, entry)
+        this.pending.set(key, entry)
         this.invalidate()
         this.notify()
         return promise
@@ -145,26 +167,37 @@ export class ToolApprovalRegistry {
      * Resolve a pending approval. Returns false when the call has no pending
      * entry (already decided, timed out, cancelled, or never asked) — a late or
      * duplicated click is a no-op, never an error.
+     *
+     * Passing `scope` resolves only that scope's entry. Without it, an
+     * ambiguous callId (the same id pending in two scopes) is refused rather
+     * than guessing which human decision the card belongs to.
      */
-    decide(callId: string, decision: ToolApprovalDecision): boolean {
-        const entry = this.pending.get(callId)
+    decide(callId: string, decision: ToolApprovalDecision, scope?: string | null): boolean {
+        const entry = this.findPending(callId, scope)
         if (!entry) return false
         // Normalise the decision so a malformed object can only ever deny.
         const normalised: ToolApprovalDecision = decision?.allowed === true
             ? { allowed: true, ...(decision.note ? { note: decision.note } : {}) }
             : { allowed: false, ...(decision?.reason ? { reason: decision.reason } : {}) }
-        this.settle(callId, normalised)
+        this.settle(entry.key, normalised)
         return true
     }
 
     /** True when a card is pending OR a decision is remembered for this call. */
-    has(callId: string): boolean {
-        return this.pending.has(callId) || this.decided.has(callId)
+    has(callId: string, scope?: string | null): boolean {
+        if (scope !== undefined) {
+            const key = storageKey(scope, callId)
+            return this.pending.has(key) || this.decided.has(key)
+        }
+        return this.pendingForCall(callId).length > 0
+            || Array.from(this.decided.values()).some(entry => entry.callId === callId)
     }
 
     /** The pending approval for a call, or undefined. Stable while pending. */
-    get(callId: string): PendingToolApproval | undefined {
-        return this.pending.get(callId)?.public
+    get(callId: string, scope?: string | null): PendingToolApproval | undefined {
+        if (scope !== undefined) return this.pending.get(storageKey(scope, callId))?.public
+        const matches = this.pendingForCall(callId)
+        return matches.length === 1 ? matches[0].public : undefined
     }
 
     /** Every pending approval, oldest first. Stable between changes. */
@@ -196,10 +229,9 @@ export class ToolApprovalRegistry {
      */
     cancelScope(scope: string | null, reason?: string): number {
         let cancelled = 0
-        for (const callId of [...this.pending.keys()]) {
-            const entry = this.pending.get(callId)
-            if (!entry || entry.public.scope !== scope) continue
-            this.settle(callId, { allowed: false, reason: reason ?? TOOL_APPROVAL_CANCELLED_REASON })
+        for (const [key, entry] of [...this.pending.entries()]) {
+            if (entry.public.scope !== scope) continue
+            this.settle(key, { allowed: false, reason: reason ?? TOOL_APPROVAL_CANCELLED_REASON })
             cancelled += 1
         }
         return cancelled
@@ -207,11 +239,11 @@ export class ToolApprovalRegistry {
 
     /** Deny every pending approval (tests / whole-window teardown). */
     cancelAll(reason?: string): number {
-        const callIds = [...this.pending.keys()]
-        for (const callId of callIds) {
-            this.settle(callId, { allowed: false, reason: reason ?? TOOL_APPROVAL_CANCELLED_REASON })
+        const keys = [...this.pending.keys()]
+        for (const key of keys) {
+            this.settle(key, { allowed: false, reason: reason ?? TOOL_APPROVAL_CANCELLED_REASON })
         }
-        return callIds.length
+        return keys.length
     }
 
     /** Deny everything, drop listeners and remembered decisions (unmount). */
@@ -222,15 +254,29 @@ export class ToolApprovalRegistry {
         this.invalidate()
     }
 
-    private settle(callId: string, decision: ToolApprovalDecision): void {
-        const entry = this.pending.get(callId)
+    private pendingForCall(callId: string): PendingEntry[] {
+        return [...this.pending.values()].filter(entry => entry.public.callId === callId)
+    }
+
+    private findPending(callId: string, scope?: string | null): PendingEntry | undefined {
+        if (scope !== undefined) return this.pending.get(storageKey(scope, callId))
+        const matches = this.pendingForCall(callId)
+        return matches.length === 1 ? matches[0] : undefined
+    }
+
+    private settle(key: string, decision: ToolApprovalDecision): void {
+        const entry = this.pending.get(key)
         if (!entry) return
-        this.pending.delete(callId)
+        this.pending.delete(key)
         if (entry.timer) {
             clearTimeout(entry.timer)
             entry.timer = null
         }
-        this.remember(callId, decision)
+        this.remember(key, {
+            callId: entry.public.callId,
+            scope: entry.public.scope,
+            decision,
+        })
         this.invalidate()
         // Resolve BEFORE notifying: the awaiting tool can resume while the UI
         // re-renders the resolved state in the same tick.
@@ -243,8 +289,8 @@ export class ToolApprovalRegistry {
         this.notify()
     }
 
-    private remember(callId: string, decision: ToolApprovalDecision): void {
-        this.decided.set(callId, decision)
+    private remember(key: string, entry: DecidedEntry): void {
+        this.decided.set(key, entry)
         while (this.decided.size > DECIDED_CACHE_LIMIT) {
             const oldest = this.decided.keys().next().value
             if (oldest === undefined) break

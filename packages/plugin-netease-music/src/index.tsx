@@ -3,6 +3,7 @@ import { NeteaseMusicExt, NeteaseMusicExtension } from "./extension";
 import { neteaseMusicTools } from "./extension/tools";
 import { neteaseMusicSkill } from "./extension/skills/netease-music-skill";
 import { NeteaseMusicSettings } from "./components/NeteaseMusicSettings";
+import { neteaseSandbox } from "./services/netease-tasks";
 import { Music } from "@kn/icon";
 import React from "react";
 
@@ -42,4 +43,7 @@ export const neteaseMusic = new NeteaseMusicPlugin({
         icon: React.createElement(Music, { className: 'h-4 w-4' }),
         component: NeteaseMusicSettings,
     },
+    // Headless search/detail/connectivity logic runs in a terminable Web
+    // Worker; only declared `http.request` calls are brokered by the host.
+    sandbox: neteaseSandbox,
 });

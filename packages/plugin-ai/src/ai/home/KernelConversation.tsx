@@ -78,7 +78,7 @@ export interface KernelConversationProps {
 }
 
 /**
- * One mounted conversation of the kernel home (/ai).
+ * One mounted conversation of the kernel home (/home, alias /ai).
  *
  * Same contract as the dock's panel — its own agent, transcript and run — but
  * workspace-scoped: no editor is bound, the capability set GROWS with the
@@ -87,7 +87,7 @@ export interface KernelConversationProps {
  * conversation's own artifact rather than a document.
  */
 interface KernelConversationActiveProps extends KernelConversationProps {
-    /** Whether the /ai route is actually on screen (route cache keeps it mounted). */
+    /** Whether the home route is actually on screen (route cache keeps it mounted). */
     visible: boolean
 }
 

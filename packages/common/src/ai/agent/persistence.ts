@@ -38,6 +38,12 @@ export interface AgentRunStore {
     loadToolResult(runId: string, callId: string): SavedToolResult | null
     clearToolResult(runId: string, callId: string): void
     clearToolResults(runId: string): void
+    /**
+     * Optional durability barrier for write-behind stores. A caller that is
+     * about to rely on an intent marker before a side effect must await this so
+     * `saveToolStarted` is actually on disk, not just queued.
+     */
+    flush?(): Promise<void>
 }
 
 /** Exactly-one-tab-drives-a-conversation lock. */

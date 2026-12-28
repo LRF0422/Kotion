@@ -101,7 +101,27 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
  * plugins (AI, bitable, …) are loaded at runtime by PluginManager from
  * the user's installed plugins. Development still bundles them for convenience.
  */
+const safeMode = (() => {
+    try {
+        return new URLSearchParams(window.location.search).get('knSafeMode') === '1'
+    } catch {
+        return false
+    }
+})()
+
 const loadInitialPlugins = async () => {
+    // Recovery path chosen from the native crash/unresponsive dialog: boot with
+    // only the host-owned system set, even in development where optional plugins
+    // are otherwise bundled for convenience.
+    if (safeMode) {
+        try {
+            const { systemPlugins } = await import('./system-plugins')
+            return systemPlugins
+        } catch (error) {
+            console.error('Failed to load system plugins in safe mode:', error)
+            return [DefaultPluginInstance]
+        }
+    }
     if (import.meta.env.DEV) {
         try {
             const { bundledPlugins } = await import('./bundled-plugins')

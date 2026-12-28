@@ -43,6 +43,25 @@ type JsonRecord = Record<string, unknown>;
 const isRecord = (value: unknown): value is JsonRecord =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
+const SECRET_PATTERNS: RegExp[] = [
+    /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b/g,
+    /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
+    /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
+    /(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|secret|password|passwd|pwd|authorization)\s*[:=]\s*[^\s,;]{4,}/gi,
+];
+
+/** Never persist or send credential-looking fragments from a transcript. */
+export function redactProfileSecrets(text: string): string {
+    let redacted = text;
+    for (const pattern of SECRET_PATTERNS) {
+        pattern.lastIndex = 0;
+        redacted = redacted.replace(pattern, "[已脱敏]");
+    }
+    return redacted;
+}
+
 /** Visible conversation turns (no tool rows, injected context or nudges). */
 export function visibleProfileMessages(messages: AgentChatMessage[]): string[] {
     const out: string[] = [];
@@ -52,7 +71,7 @@ export function visibleProfileMessages(messages: AgentChatMessage[]): string[] {
         if (message.name?.startsWith("__")) continue;
         const content = (message.content ?? "").trim();
         if (!content) continue;
-        out.push(`[${message.role}] ${content}`);
+        out.push(`[${message.role}] ${redactProfileSecrets(content)}`);
     }
     return out;
 }
@@ -116,10 +135,13 @@ export function parseProfileDrafts(raw: string | null | undefined): LocalProfile
     for (const row of rows) {
         if (!isRecord(row)) continue;
         const dimension = typeof row.dimension === "string" ? row.dimension.trim().toLowerCase() : "";
-        const value = normalizeProfileValue(row.value);
-        const evidence = typeof row.evidence === "string" ? row.evidence.trim() : "";
+        const rawValue = typeof row.value === "string" ? redactProfileSecrets(row.value) : row.value;
+        const value = normalizeProfileValue(rawValue);
+        const rawEvidence = typeof row.evidence === "string" ? row.evidence.trim() : "";
+        const evidence = rawEvidence
+            ? redactProfileSecrets(rawEvidence).slice(0, 50)
+            : "";
         if (!dimension || !value || !evidence) continue;
-        if (evidence.length > 500) continue;
         if (!isStorableProfileDraft(dimension, value, evidence)) continue;
         const confidence = clampProfileConfidence(
             typeof row.confidence === "number" ? row.confidence : Number(row.confidence),
@@ -219,7 +241,7 @@ export class LocalProfileExtractor {
 
         const drafts = parseProfileDrafts(text);
         const saved = await this.memory.mergeExtractedProfileTraits(sessionId, drafts);
-        await this.memory.setProfileExtractionCount(sessionId, visibleMessages);
+        await this.memory.advanceProfileExtractionCount(sessionId, visibleMessages);
         return { ok: true, drafts: saved.length, visibleMessages };
     }
 }

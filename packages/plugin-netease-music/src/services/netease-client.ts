@@ -1,80 +1,49 @@
 /**
- * NetEase Cloud Music API client
+ * NetEase Cloud Music client (renderer side).
  *
- * Supports two modes:
- * 1. Direct API - uses public NetEase endpoints (limited, may have CORS issues)
- * 2. Proxy API - uses NeteaseCloudMusicApi service (full features, needs self-hosted)
- *
- * Reference: https://binaryify.github.io/NeteaseCloudMusicApi/
+ * The actual HTTP calls live in `netease-tasks.ts` and run inside the plugin's
+ * sandbox Worker. This module is a thin facade that keeps the component API
+ * unchanged: callers still ask for `searchSongs` / `getSongDetail` /
+ * `testApiConnection`. The worker's `ctx.fetch` is host-mediated, so on desktop
+ * these requests go through the network policy instead of renderer CORS.
  */
+import { resolveOptionalService, type PluginSandboxHandler } from "@kn/common"
+import {
+    getSongDetailTask,
+    searchSongsTask,
+    testApiConnectionTask,
+    type NeteaseConnectionResult,
+    type SongDetail,
+    type SearchResult,
+} from "./netease-tasks"
 
-export interface SearchResult {
-    id: number
-    name: string
-    artists: Array<{ id: number; name: string }>
-    album: { id: number; name: string; picUrl?: string }
-    duration: number
-}
+export type { SearchResult, SongDetail, NeteaseConnectionResult } from "./netease-tasks"
 
-export interface SongDetail {
-    id: number
-    name: string
-    artists: string
-    album: string
-    coverUrl: string
-    duration: number
-}
-
-/**
- * Test connection to a NeteaseCloudMusicApi service
- */
-export async function testApiConnection(apiBaseUrl: string): Promise<{ success: boolean; error?: string }> {
-    try {
-        const url = apiBaseUrl.replace(/\/+$/, '')
-        const resp = await fetch(`${url}/search?keywords=test&limit=1`, {
-            method: 'GET',
-            signal: AbortSignal.timeout(5000),
-        })
-        if (!resp.ok) {
-            return { success: false, error: `HTTP ${resp.status}` }
-        }
-        const data = await resp.json()
-        if (data.code === 200 || data.result) {
-            return { success: true }
-        }
-        return { success: false, error: 'Unexpected response format' }
-    } catch (e) {
-        return { success: false, error: e instanceof Error ? e.message : 'Connection failed' }
+async function runInSandbox<T>(handler: PluginSandboxHandler, input: unknown): Promise<T> {
+    const sandbox = resolveOptionalService("pluginSandbox")
+    if (!sandbox) {
+        throw new Error("This host does not provide the plugin sandbox runtime")
     }
+    return await sandbox.run(handler, input) as T
 }
 
 /**
- * Search songs via NeteaseCloudMusicApi proxy
+ * Search songs via NeteaseCloudMusicApi proxy.
  */
-export async function searchSongs(apiBaseUrl: string, keywords: string, limit = 20): Promise<SearchResult[]> {
-    const url = apiBaseUrl.replace(/\/+$/, '')
-    const resp = await fetch(`${url}/search?keywords=${encodeURIComponent(keywords)}&limit=${limit}`)
-    if (!resp.ok) throw new Error(`Search failed: HTTP ${resp.status}`)
-    const data = await resp.json()
-    return data?.result?.songs || []
+export function searchSongs(apiBaseUrl: string, keywords: string, limit = 20): Promise<SearchResult[]> {
+    return runInSandbox<SearchResult[]>(searchSongsTask, { apiBaseUrl, keywords, limit })
 }
 
 /**
- * Get song detail via NeteaseCloudMusicApi proxy
+ * Get song detail via NeteaseCloudMusicApi proxy.
  */
-export async function getSongDetail(apiBaseUrl: string, id: string): Promise<SongDetail | null> {
-    const url = apiBaseUrl.replace(/\/+$/, '')
-    const resp = await fetch(`${url}/song/detail?ids=${id}`)
-    if (!resp.ok) return null
-    const data = await resp.json()
-    const song = data?.songs?.[0]
-    if (!song) return null
-    return {
-        id: song.id,
-        name: song.name,
-        artists: song.ar?.map((a: any) => a.name).join(', ') || '',
-        album: song.al?.name || '',
-        coverUrl: song.al?.picUrl || '',
-        duration: song.dt || 0,
-    }
+export function getSongDetail(apiBaseUrl: string, id: string): Promise<SongDetail | null> {
+    return runInSandbox<SongDetail | null>(getSongDetailTask, { apiBaseUrl, id })
+}
+
+/**
+ * Test connection to a NeteaseCloudMusicApi service.
+ */
+export function testApiConnection(apiBaseUrl: string): Promise<NeteaseConnectionResult> {
+    return runInSandbox<NeteaseConnectionResult>(testApiConnectionTask, { apiBaseUrl })
 }

@@ -266,7 +266,7 @@ pending 工具（`use-pending-tools.ts`）：`PENDING_ACK_MAX_RESUBMITS = 3`，b
 
 `packages/common/src/ai/host/protocol.ts` 是前后端唯一契约：
 
-- 协议版本 `1`；单批最多 **500** 事件、**2.5MB**（`AGENT_HOST_MAX_BATCH_BYTES = 2_500_000`，:72）。
+- 协议版本 `1`；单批最多 **500** 事件、**1.9MB**（`AGENT_HOST_MAX_BATCH_BYTES = 1_900_000`，低于本地存储 2MiB 的单值上限）。
 - 错误码：`LEASE_LOST`、`LEASE_HELD`、`SEQ_CONFLICT`、`RUN_TERMINAL`、`INPUT_DUPLICATE`、`PROTOCOL_UNSUPPORTED`、`HOST_DISABLED`。
 - 挂起原因：`waiting_tools`、`plan_approval`、`budget`、`children`。
 - 端点（:396-437）：
@@ -670,7 +670,7 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 | **P2** | `POST /runs/{id}/todos` 无 fence | ✅ | `SyncTodosRequest` 接受 `hostId/fencingToken`，有 token 时 `renewOrThrow` 校验租约（写即心跳）；失配返回 `LEASE_LOST` |
 | **P2** | gate 等待硬上限 15s | ✅ | 删除 `MAX_GATE_WAIT_MILLIS` 夹取，直接用 `agent.llm.acquire-timeout-seconds` |
 | **P2** | 配额 fail-open | ✅ | `agent.quota.fail-open` 默认 `false`；Redis/entitlement 异常时抛「配额校验暂不可用」，仅显式开启才放行 |
-| **P2** | checkpoint/事件体积硬上限 | ✅ | 客户端 `saveCheckpoint` 超限时压缩 `contentParts/scratchpad/长 content/tool arguments` 后重试；`journal.nextBatch` 对单条超 2.5MB 的事件压缩 `result` 或替换为 `{truncated:true}`，避免整批 400 卡死 run |
+| **P2** | checkpoint/事件体积硬上限 | ✅ | 客户端 `saveCheckpoint` 超限时压缩 `contentParts/scratchpad/长 content/tool arguments` 后重试；`journal.nextBatch` 对单条超 1.9MB 的事件压缩 `result` 或替换为 `{truncated:true}`，避免整批 400 卡死 run |
 | **P2** | `agent_run.host` 默认 `server` | ✅ | `AgentHostController` 缺省改 `HOST_CLIENT`；V55 `ALTER TABLE agent_run ALTER COLUMN host SET DEFAULT 'client'` |
 | **P2** | 网关路由不在仓库 | ⚠ | 代码侧无法修：`spring.cloud.gateway.discovery.locator` 按 Nacos 服务名路由，公开前缀映射在 Nacos 配置；部署时必须核对 `/api/knowledge-agent/**` → `knowledge-agent-skills`，并确保 `/api/agent/v1/llm/stream` 的 SSE 超时/缓冲关闭 |
 | **P3** | 孤儿 Bean / 死代码 | ✅ | 删除 `agentLoopExecutor`/`agentChildLoopExecutor`/`agentToolExecutor` 与 `daemonThreadFactory`；后续已删除 `ThreadSummarizer`、`ProfileExtractionService`、`ProfileExtractor` 以及服务端画像 API/注入/存储与实体/mapper |
@@ -683,7 +683,7 @@ recoverStale → settleRunning → dispatchDue → dispatchEvents
 3. **网关配置**：见上表，属部署配置，代码仓库无法验证。
 4. **服务端画像能力**：API、注入、抽取与存储代码均已删除；桌面端画像由 `LocalProfileExtractor` 独立完成。
 5. **`pendingCallIdCandidates` 启发式**：需要 `agent_tool_call.executor` 契约。
-6. **事件体积**：超过 2.5MB 的单条工具结果会被持久化副本截断（模型上下文仍是完整结果）；如需完整审计，应把大结果放对象存储、事件只存引用。
+6. **事件体积**：超过 1.9MB 的单条工具结果会被持久化副本截断（模型上下文仍是完整结果）；如需完整审计，应把大结果放对象存储、事件只存引用。
 
 ---
 

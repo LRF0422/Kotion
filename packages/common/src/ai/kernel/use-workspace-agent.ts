@@ -228,10 +228,16 @@ export function useWorkspaceAgent(options: WorkspaceAgentOptions = {}): Workspac
         () => (isAskMode ? [] : deferredTools),
         [isAskMode, deferredTools],
     )
+    const nativeToolPolicy = isAskMode
+        ? 'none' as const
+        : agentCapabilities
+            ? 'state' as const
+            : undefined
 
     const agent = useEditorAgent({
         conversationId,
         tools: runTools,
+        ...(nativeToolPolicy ? { nativeToolPolicy } : {}),
         skills: runSkills,
         deferredTools: runDeferredTools,
         resolveTools: providers.resolveTools,

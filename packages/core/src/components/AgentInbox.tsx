@@ -199,14 +199,14 @@ export function AgentInbox() {
                                     onClick={() => toolApprovals.decide(entry.callId, {
                                         allowed: false,
                                         reason: '用户在插件审批收件箱中拒绝',
-                                    })}
+                                    }, entry.scope)}
                                 >
                                     拒绝
                                 </Button>
                                 <Button
                                     type="button"
                                     size="sm"
-                                    onClick={() => toolApprovals.decide(entry.callId, { allowed: true })}
+                                    onClick={() => toolApprovals.decide(entry.callId, { allowed: true }, entry.scope)}
                                 >
                                     批准
                                 </Button>

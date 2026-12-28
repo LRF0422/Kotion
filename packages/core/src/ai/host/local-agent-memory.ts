@@ -55,6 +55,9 @@ const MEMORY_INJECT_TOP_K = 5;
 const PROFILE_MIN_CONFIDENCE = 55;
 const PROFILE_INJECT_TOP_K = 6;
 const PROFILE_INJECT_MAX_CHARS = 600;
+const MEMORY_CONTENT_MAX_CHARS = 4_000;
+const MEMORY_INJECT_LINE_MAX_CHARS = 800;
+const MEMORY_INJECT_MAX_CHARS = 4_000;
 
 const DEFAULT_PROFILE_DIMENSIONS = [
     "occupation",
@@ -295,6 +298,9 @@ export class LocalAgentMemory {
         return this.serialize("memory", async () => {
             const content = (input.content ?? "").trim();
             if (!content) throw new Error("记忆内容不能为空");
+            if (content.length > MEMORY_CONTENT_MAX_CHARS) {
+                throw new Error(`记忆内容不能超过 ${MEMORY_CONTENT_MAX_CHARS} 字符`);
+            }
             const now = this.now();
             const type: MemoryType = input.type ?? "note";
             const tags = normalizeTags(input.tags);
@@ -417,6 +423,28 @@ export class LocalAgentMemory {
                 watermarkKey(sessionId),
                 Math.max(0, Math.floor(Number.isFinite(count) ? count : 0)),
             );
+        });
+    }
+
+    /**
+     * Advance the watermark monotonically. Two extractions of the same long
+     * conversation can finish out of order; a slower/older one must not move
+     * the counter back and make the next run re-scan (or skip) a turn.
+     */
+    async advanceProfileExtractionCount(sessionId: string, count: number): Promise<void> {
+        await this.serialize("profile", async () => {
+            const entry = await this.storage.get<number>(PROFILE_NAMESPACE, watermarkKey(sessionId));
+            const current = typeof entry?.value === "number" && Number.isFinite(entry.value) ? entry.value : 0;
+            const next = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+            if (next <= current) return;
+            await this.storage.set(PROFILE_NAMESPACE, watermarkKey(sessionId), next);
+        });
+    }
+
+    /** A cleared/deleted transcript starts its extraction count over. */
+    async clearProfileExtractionCount(sessionId: string): Promise<void> {
+        await this.serialize("profile", async () => {
+            await this.storage.delete(PROFILE_NAMESPACE, watermarkKey(sessionId));
         });
     }
 
@@ -603,9 +631,19 @@ export class LocalAgentMemory {
                 .filter((item) => (item.content ?? "").trim().length > 0)
                 .sort((a, b) => scoreMemory(b, "", now) - scoreMemory(a, "", now))
                 .slice(0, MEMORY_INJECT_TOP_K);
-            return items.map(
-                (item) => `[${item.type}] ${item.content.trim()} (重要性 ${item.importance})`,
-            );
+            const lines: string[] = [];
+            let used = 0;
+            for (const item of items) {
+                const content = item.content.trim();
+                const clipped = content.length > MEMORY_INJECT_LINE_MAX_CHARS
+                    ? content.slice(0, MEMORY_INJECT_LINE_MAX_CHARS) + "…"
+                    : content;
+                const line = `[${item.type}] ${clipped} (重要性 ${item.importance})`;
+                if (used + line.length > MEMORY_INJECT_MAX_CHARS) break;
+                lines.push(line);
+                used += line.length;
+            }
+            return lines;
         });
         const profileLines = await this.serialize("profile", async () => {
             if (!(await this.readConsent())) return [];

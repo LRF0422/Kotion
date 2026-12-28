@@ -132,6 +132,7 @@ export class InMemoryAgentState implements AgentHostStateApi {
             temperature: request.temperature,
             maxTokens: request.maxTokens,
             ...(request.teamRun ? { teamRun: true } : {}),
+            ...(request.nativeToolPolicy === undefined ? {} : { nativeToolPolicy: request.nativeToolPolicy }),
             createdAt: this.clock(),
         }
         this.seed({ envelope })

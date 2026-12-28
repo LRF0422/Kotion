@@ -14,6 +14,17 @@ export const resources = {
         moreFailed: "（另有 {{count}} 个未显示）",
         retry: "重试",
       },
+      // 插件运行时连续出错后的自动停用提示（见 plugin-runtime-health.ts）。
+      pluginHealth: {
+        quarantinedTitle: "插件已停用：{{name}}",
+        quarantinedDescription: "该插件连续出错，为避免影响工作区已自动停用，你的配置已保留。",
+        reenable: "重新启用",
+        reenabled: "已重新启用 {{name}}",
+        reenableFailed: "无法重新启用 {{name}}，请尝试重新安装",
+        safeModeTitle: "已进入安全模式",
+        safeModeDescription: "本轮会话已停用第三方插件，核心功能仍可使用。",
+        exitSafeMode: "退出安全模式",
+      },
       // 请求层兜底文案（见 packages/common/src/utils/request.tsx）。
       // 后端返回的 msg 优先展示；只有后端没给消息（网络错误/5xx 无 body）时才用这里。
       apiError: {
@@ -1929,6 +1940,17 @@ export const resources = {
         failedDescription: "Skipped {{count}} plugin(s): {{details}}. The workspace started without them.",
         moreFailed: "(+{{count}} more)",
         retry: "Retry",
+      },
+      // Notice after a plugin is auto-disabled for repeated runtime failures.
+      pluginHealth: {
+        quarantinedTitle: "Plugin disabled: {{name}}",
+        quarantinedDescription: "It failed repeatedly and was disabled to keep the workspace usable. Your settings are kept.",
+        reenable: "Re-enable",
+        reenabled: "{{name}} was re-enabled",
+        reenableFailed: "{{name}} could not be re-enabled; try reinstalling it",
+        safeModeTitle: "Safe mode",
+        safeModeDescription: "Third-party plugins are disabled for this session. Core features still work.",
+        exitSafeMode: "Exit safe mode",
       },
       // Fallbacks for the request layer (see packages/common/src/utils/request.tsx).
       // The backend's own `msg` wins; these are only used when it sent none

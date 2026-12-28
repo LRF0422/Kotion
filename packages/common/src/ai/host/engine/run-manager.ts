@@ -62,6 +62,8 @@ export interface AgentRunManagerOptions {
     onEvent?: (runId: string, event: AgentEvent) => void
     onWarning?: (message: string, meta?: unknown) => void
     newId?: () => string
+    /** Forward prompt-compaction switch; see AgentRunEngineOptions. */
+    compactContext?: boolean
 }
 
 /** Small per-run snapshots for terminal runs evicted from the live map. */
@@ -81,6 +83,8 @@ interface ManagedRun {
     committedSeq: number
     /** Tool catalog this run was created with, inherited by delegated children. */
     toolCatalog: AgentRunEnvelope['toolCatalog']
+    /** Native-tool scope frozen on the envelope (defaults to `all`). */
+    nativeToolPolicy: 'all' | 'state' | 'none'
     createdAt: number
     queue: Promise<void>
     timer: ReturnType<typeof setInterval> | null
@@ -150,10 +154,20 @@ export class AgentRunManager {
     // ------------------------------------------------------------------
 
     async createRun(input: CreateRunInput): Promise<RunView> {
+        const nativeToolPolicy = input.nativeToolPolicy ?? 'all'
+        const nativeTools = input.noTools
+            ? input.tools
+            : withNativeTools(input.tools, nativeToolPolicy)
+        const tools = input.noTools
+            ? nativeTools
+            : (input.teamRun && nativeToolPolicy === 'all'
+                ? withTeamTools(nativeTools)
+                : nativeTools)
         const created = await this.options.state.createRun({
             ...input,
-            tools: input.noTools ? input.tools : withNativeTools(input.tools),
+            tools,
             host: 'client',
+            nativeToolPolicy,
             clientRequestId: input.clientRequestId ?? (this.options.newId ?? defaultId)(),
         })
         if (created.host !== 'client') {
@@ -211,7 +225,9 @@ export class AgentRunManager {
                 'run ' + runId + ' is terminal and no longer driven by this host')
         }
         const run = await this.ensure(runId)
-        const { input, key } = toRunInput(runId, payload)
+        const { input, key } = toRunInput(runId, payload, {
+            pendingPlanCallId: run.engine.state?.pendingPlanCallId,
+        })
         const record = await this.options.state.appendInput(runId, input, key)
         this.enqueue(run, () => run.engine.resume([record]))
         return this.drainEvents(run, afterSeq, signal)
@@ -374,7 +390,12 @@ export class AgentRunManager {
         const opened: string[] = []
         for (const item of runs.slice(0, limit)) {
             const runId = item?.runId
-            if (!runId || this.runs.has(runId)) continue
+            if (!runId) continue
+            const existing = this.runs.get(runId)
+            // A controller that parked or lost its lease keeps a closed
+            // non-terminal entry in the map. It is exactly the run recovery is
+            // for; only a still-live entry (or a terminal one) may be skipped.
+            if (existing && (!existing.closed || isTerminalStatus(existing.status))) continue
             try {
                 await this.ensure(runId)
                 opened.push(runId)
@@ -461,9 +482,11 @@ export class AgentRunManager {
 
     private async attachClaim(claim: AgentRunClaimResult): Promise<ManagedRun> {
         if (!claim.envelope.noTools) {
-            claim.envelope.toolCatalog = claim.envelope.teamRun
-                ? withTeamTools(withNativeTools(claim.envelope.toolCatalog))
-                : withNativeTools(claim.envelope.toolCatalog)
+            const nativeToolPolicy = claim.envelope.nativeToolPolicy ?? 'all'
+            const nativeCatalog = withNativeTools(claim.envelope.toolCatalog, nativeToolPolicy)
+            claim.envelope.toolCatalog = claim.envelope.teamRun && nativeToolPolicy === 'all'
+                ? withTeamTools(nativeCatalog)
+                : nativeCatalog
         }
         const channel = new AgentEventChannel()
         // A newly attached run has no local buffer: hydrate the durable log
@@ -485,6 +508,7 @@ export class AgentRunManager {
             lastSeq: claim.lastSeq,
             committedSeq: claim.lastSeq,
             toolCatalog: claim.envelope.toolCatalog,
+            nativeToolPolicy: claim.envelope.nativeToolPolicy ?? 'all',
             createdAt: claim.envelope.createdAt || Date.now(),
             queue: Promise.resolve(),
             timer: null,
@@ -514,6 +538,7 @@ export class AgentRunManager {
             subAgents: this.subAgents,
             team: claim.envelope.teamRun ? this.team : undefined,
             onEvent: event => this.onEvent(run, event),
+            compactContext: this.options.compactContext,
             onCommit: seq => {
                 if (seq > run.committedSeq) run.committedSeq = seq
             },
@@ -731,14 +756,22 @@ export class AgentRunManager {
         // A page stop is a protocol/read failure, not a reason to refuse the
         // attach; the caller still gets the live tail.
         try {
-            for (let page = 0; page < 40 && cursor < lastSeq; page++) {
+            // Do not cap this at a fixed number of pages: silently stopping
+            // before `lastSeq` leaves a hole that the no-gap drain cannot see
+            // (it thinks the channel is already hydrated). A long run must be
+            // replayed in full, just like the terminal replay below.
+            while (cursor < lastSeq) {
                 const batch = await this.options.state.readEvents(runId, cursor, 500)
                 if (!batch.length) break
+                let progressed = false
                 for (const event of batch) {
                     if (event.seq <= lastSeq) events.push(event)
-                    if (event.seq > cursor) cursor = event.seq
+                    if (event.seq > cursor) {
+                        cursor = event.seq
+                        progressed = true
+                    }
                 }
-                if (batch.length < 500) break
+                if (!progressed) break
             }
         } catch (error) {
             this.options.onWarning?.('could not replay run ' + runId, error)
@@ -751,8 +784,16 @@ export class AgentRunManager {
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }> {
         const parentRun = this.runs.get(parent.runId)
+        // A delegated child is its own conversation/session. Sharing the
+        // parent's conversation makes the state layer mark the parent session
+        // as a subagent of itself and lets both projections overwrite the same
+        // transcript. The old server used the child run id here; the state
+        // layer only learns the id after creating the run, so the manager mints
+        // a fresh conversation id and the local session tree links it to the
+        // parent through `parentSessionId`.
+        const conversationId = (this.options.newId ?? defaultId)()
         const created = await this.options.state.createRun({
-            conversationId: parent.conversationId,
+            conversationId,
             parentRunId: parent.runId,
             host: 'client',
             clientRequestId: (this.options.newId ?? defaultId)(),
@@ -761,6 +802,7 @@ export class AgentRunManager {
             // A delegated child is still a full agent: it needs the same
             // non-native tools as its parent (document/page/plugin tools).
             tools: parentRun?.toolCatalog ?? [],
+            nativeToolPolicy: parentRun?.nativeToolPolicy ?? 'all',
             systemPrompt: input.systemPrompt,
             maxSteps: input.maxSteps,
             spaceId: parent.spaceId,
@@ -900,7 +942,11 @@ function asError(error: unknown, fallback: string): Error {
     return error instanceof Error ? error : new Error(fallback)
 }
 
-export function toRunInput(runId: string, payload: ResumePayload): { input: AgentRunInput; key: string } {
+export function toRunInput(
+    runId: string,
+    payload: ResumePayload,
+    context: { pendingPlanCallId?: string } = {}
+): { input: AgentRunInput; key: string } {
     if (payload.action === 'tool_results') {
         const results = payload.toolResults ?? []
         return {
@@ -912,7 +958,12 @@ export function toRunInput(runId: string, payload: ResumePayload): { input: Agen
         const decision = payload.planDecision
         return {
             input: { kind: 'plan_decision', approved: !!decision?.approved, feedback: decision?.feedback },
-            key: 'pd:' + runId + ':' + (decision?.approved ? 'y' : 'n'),
+            // Two different plans in one run (reject A, then reject B) must not
+            // share an idempotency key, or the second decision is dropped as a
+            // replay and the run stays parked forever.
+            key: 'pd:' + runId + ':'
+                + (context.pendingPlanCallId ? context.pendingPlanCallId + ':' : '')
+                + (decision?.approved ? 'y' : 'n'),
         }
     }
     if (payload.action === 'continue') {

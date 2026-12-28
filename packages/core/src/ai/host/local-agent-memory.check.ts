@@ -188,6 +188,33 @@ async function main(): Promise<void> {
             !parsed.some((d) => d.value.includes("女性")),
         parsed,
     );
+    const redacted = parseProfileDrafts(
+        JSON.stringify({
+            traits: [
+                {
+                    dimension: "expertise",
+                    value: "TypeScript",
+                    confidence: 80,
+                    evidence: "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz123456 请记住",
+                },
+            ],
+        }),
+    );
+    check(
+        "credential-looking evidence is redacted and capped before storage",
+        redacted.length === 1 &&
+            !redacted[0].evidence.includes("sk-") &&
+            redacted[0].evidence.includes("[已脱敏]") &&
+            redacted[0].evidence.length <= 50,
+        redacted,
+    );
+    await memory.setProfileExtractionCount("watermark-test", 10);
+    await memory.advanceProfileExtractionCount("watermark-test", 4);
+    check("the extraction watermark never moves backwards",
+        (await memory.getProfileExtractionCount("watermark-test")) === 10);
+    await memory.clearProfileExtractionCount("watermark-test");
+    check("clearing a transcript resets its extraction watermark",
+        (await memory.getProfileExtractionCount("watermark-test")) === 0);
 
     let extractionCalls = 0;
     const extractionLlm = {

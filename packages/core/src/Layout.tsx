@@ -5,7 +5,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { TourHost } from "./components/Tour/TourHost"
 import { ChevronLeft } from "@kn/icon"
 import { MobileTabBar } from "./components/mobile/MobileTabBar"
-import { useApi, APIS, useAsyncEffect, useLocation, useMatches, useNavigator, usePluginRoutes, useUploadFile, matchPath, getAccessToken, getRefreshToken, getTokenContextState, clearContextSensitiveClientState, clearTokens, normalizeTokenResponse, notifyContextChanged, saveTokens, useDispatch, AppContext, event, PLUGIN_CHANGED, PLUGIN_INIT_SUCCESS, REMOTE_PLUGIN_CHANGE_SOURCES, type PluginChangeSource, TOGGLE_AI_ASSISTANT, TOGGLE_DOCK_PANEL, dockRuntime, logger, useDesktop, i18n } from "@kn/common"
+import { useApi, APIS, useAsyncEffect, useLocation, useMatches, useNavigator, usePluginRoutes, useUploadFile, matchPath, getAccessToken, getRefreshToken, getTokenContextState, clearContextSensitiveClientState, clearTokens, normalizeTokenResponse, notifyContextChanged, saveTokens, useDispatch, AppContext, event, PLUGIN_CHANGED, PLUGIN_INIT_SUCCESS, REMOTE_PLUGIN_CHANGE_SOURCES, type PluginChangeSource, TOGGLE_AI_ASSISTANT, TOGGLE_DOCK_PANEL, dockRuntime, logger, useDesktop, i18n, pluginRuntimeHealth, type PluginQuarantineRecord } from "@kn/common"
 import { toast } from "@kn/ui"
 import React from "react"
 import { MobilePageHeaderProvider, useMobilePageHeader } from "@kn/common"
@@ -150,11 +150,21 @@ export function Layout({ onPluginsReady }: LayoutProps) {
             && Boolean(matchPath(route.path as string, location.pathname))
         ))
     const { pluginManager } = useContext(AppContext)
+    /** Host-triggered recovery mode: only the system plugin set is active. */
+    const safeMode = React.useMemo(() => {
+        try {
+            return new URLSearchParams(window.location.search).get('knSafeMode') === '1'
+        } catch {
+            return false
+        }
+    }, [])
     const [pluginsLoaded, setPluginsLoaded] = useState(false)
     const [pluginLoadError, setPluginLoadError] = useState<unknown>(null)
     const [refreshFlag, setRefreshFlag] = useState(0)
     /** Id of the current degraded-boot toast, so a retry/report can dismiss it. */
     const bootFailureToastRef = React.useRef<string | number | null>(null)
+    /** Per-plugin quarantine notices, so a repeated report replaces its own toast. */
+    const healthToastRefs = React.useRef(new Map<string, string | number>())
 
     /**
      * Report plugins that failed to load without stopping the boot.
@@ -223,6 +233,131 @@ export function Layout({ onPluginsReady }: LayoutProps) {
         },
         [],
     )
+
+    /**
+     * Tell the user a plugin was disabled for repeated runtime failures, with a
+     * one-click re-enable. Best-effort like the boot notice above: a broken
+     * toast/i18n must never turn fault isolation into a new failure path.
+     *
+     * Host-owned plugins are never removed from the active registry, so they are
+     * skipped here (their failure belongs to the app, not to an installable
+     * plugin the user can disable).
+     */
+    const showQuarantineNotice = React.useCallback(
+        (record: PluginQuarantineRecord) => {
+            if (!pluginManager) return
+            try {
+                if (
+                    pluginManager.hasPlugin(record.pluginKey)
+                    || (record.pluginName ? pluginManager.hasPlugin(record.pluginName) : false)
+                ) return
+
+                const name = record.pluginName || record.pluginKey
+                const previous = healthToastRefs.current.get(record.pluginKey)
+                if (previous !== undefined) toast.dismiss(previous)
+                const id = toast.warning(
+                    i18n.t('pluginHealth.quarantinedTitle', {
+                        name,
+                        defaultValue: 'Plugin disabled: {{name}}',
+                    }),
+                    {
+                        description: i18n.t('pluginHealth.quarantinedDescription', {
+                            defaultValue: 'It failed repeatedly and was disabled to keep the workspace usable. Your settings are kept.',
+                        }),
+                        duration: 20000,
+                        action: {
+                            label: i18n.t('pluginHealth.reenable', { defaultValue: 'Re-enable' }),
+                            onClick: () => {
+                                void (async () => {
+                                    try {
+                                        const active = await pluginManager.retryPlugin(record.pluginKey)
+                                        if (active) {
+                                            toast.success(i18n.t('pluginHealth.reenabled', {
+                                                name,
+                                                defaultValue: '{{name}} was re-enabled',
+                                            }))
+                                        } else {
+                                            toast.error(i18n.t('pluginHealth.reenableFailed', {
+                                                name,
+                                                defaultValue: '{{name}} could not be re-enabled; try reinstalling it',
+                                            }))
+                                        }
+                                    } catch (error) {
+                                        logger.warn('Failed to re-enable a quarantined plugin', error)
+                                        toast.error(i18n.t('pluginHealth.reenableFailed', {
+                                            name,
+                                            defaultValue: '{{name}} could not be re-enabled; try reinstalling it',
+                                        }))
+                                    }
+                                })()
+                            },
+                        },
+                    },
+                )
+                healthToastRefs.current.set(record.pluginKey, id)
+            } catch (error) {
+                logger.warn('Failed to show the plugin quarantine notice; continuing without it', error)
+            }
+        },
+        [pluginManager],
+    )
+
+    // A quarantine can happen any time a plugin renders, runs a command or
+    // executes an Agent tool. The PluginManager has already dropped it from the
+    // active set by the time this listener runs; this only surfaces the notice.
+    useEffect(() => {
+        if (!pluginManager) return
+        const unsubscribe = pluginRuntimeHealth.subscribe((healthEvent) => {
+            if (healthEvent.type === 'quarantined') {
+                showQuarantineNotice(healthEvent.record)
+            }
+        })
+        return unsubscribe
+    }, [pluginManager, showQuarantineNotice])
+
+    // Quarantine decisions restored from a previous session were skipped during
+    // boot, so there is no live event for them — surface them once the workspace
+    // is up.
+    useEffect(() => {
+        if (!pluginManager || !pluginsLoaded) return
+        for (const record of pluginRuntimeHealth.listQuarantined()) {
+            showQuarantineNotice(record)
+        }
+    }, [pluginManager, pluginsLoaded, showQuarantineNotice])
+
+    // The native recovery dialog can boot the renderer in safe mode. Make the
+    // state visible and give the user a deliberate way back without editing the URL.
+    useEffect(() => {
+        if (!safeMode || !pluginsLoaded) return
+        try {
+            toast.warning(i18n.t('pluginHealth.safeModeTitle', {
+                defaultValue: 'Safe mode',
+            }), {
+                description: i18n.t('pluginHealth.safeModeDescription', {
+                    defaultValue: 'Third-party plugins are disabled for this session. Core features still work.',
+                }),
+                duration: 30000,
+                action: {
+                    label: i18n.t('pluginHealth.exitSafeMode', { defaultValue: 'Exit safe mode' }),
+                    onClick: () => {
+                        try {
+                            const url = new URL(window.location.href)
+                            url.searchParams.delete('knSafeMode')
+                            window.history.replaceState(
+                                null,
+                                '',
+                                `${url.pathname}${url.search}${url.hash}`,
+                            )
+                        } finally {
+                            window.location.reload()
+                        }
+                    },
+                },
+            })
+        } catch (error) {
+            logger.warn('Failed to show the safe-mode notice; continuing in safe mode', error)
+        }
+    }, [safeMode, pluginsLoaded])
 
     // The pre-mount boot splash (static HTML injected into index.html) is the
     // only loading screen the user should see: this keeps its copy in sync with
@@ -329,6 +464,16 @@ export function Layout({ onPluginsReady }: LayoutProps) {
         setPluginLoadError(null)
         console.log('enter layout');
 
+        if (safeMode) {
+            // Initial plugins were filtered to the host-owned system set when the
+            // window booted with `knSafeMode=1`. Do not restore persisted bundles
+            // or load the remote installed list while safe mode is active.
+            setPluginsLoaded(true)
+            onPluginsReady(true)
+            event.emit(PLUGIN_INIT_SUCCESS)
+            return
+        }
+
         try {
             const token = getAccessToken()
 
@@ -404,7 +549,7 @@ export function Layout({ onPluginsReady }: LayoutProps) {
             setPluginsLoaded(true)
             onPluginsReady(true)
         }
-    }, [pluginManager, refreshFlag, reportPluginBootFailures])
+    }, [pluginManager, refreshFlag, reportPluginBootFailures, safeMode])
 
     useEffect(() => {
         if (requestPluginId) {

@@ -72,12 +72,14 @@ export const createImageTools = (editor: Editor): ToolsRecord => ({
             src?: string
             question?: string
         }) => {
-            if (!blockId && !src) {
+            const wantedBlock = typeof blockId === 'string' ? blockId.trim() : ''
+            const explicitSrc = typeof src === 'string' ? src.trim() : ''
+            if (!wantedBlock && !explicitSrc) {
                 return { error: '请提供 blockId 或 src 以定位图片' }
             }
-            const located = locateImage(editor, blockId, src)
+            const located = locateImage(editor, wantedBlock || undefined, explicitSrc || undefined)
             if (!located) {
-                return { error: blockId ? `未找到 blockId 为 ${blockId} 的图片块` : '未找到图片' }
+                return { error: wantedBlock ? `未找到 blockId 为 ${wantedBlock} 的图片块` : '未找到图片' }
             }
             const image: AgentImageData = await urlToAgentImage(
                 located.src,

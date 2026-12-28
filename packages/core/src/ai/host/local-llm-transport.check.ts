@@ -4,6 +4,7 @@
  * Run with: pnpm --filter @kn/core check:local-llm
  */
 import {
+    hasLocalAiKey,
     loadLocalAiConfig,
     loadLocalAiRuntimeConfig,
     loadLocalModelCatalog,
@@ -48,6 +49,33 @@ function sseResponse(chunks: string[]): Response {
         },
     });
     return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+/** A response whose body stays open until the consumer cancels it. */
+function openSseResponse(chunks: string[], onCancel?: () => void): Response {
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+            const encoder = new TextEncoder();
+            for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        },
+        cancel() {
+            onCancel?.();
+        },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+const sseData = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`;
+
+async function collect(
+    chunks: string[],
+    request: Record<string, unknown>,
+    client = createLocalFirstAgentLlmClient(),
+): Promise<any[]> {
+    globalThis.fetch = (async () => sseResponse(chunks)) as typeof fetch;
+    const events: any[] = [];
+    for await (const event of client.stream(request as any)) events.push(event);
+    return events;
 }
 
 async function main(): Promise<void> {
@@ -152,6 +180,284 @@ async function main(): Promise<void> {
     check("arguments are streamed", toolDeltas[1].argumentsDelta?.includes("p1"));
     check("usage is normalised", events.some((event) => event.type === "usage" && event.usage.promptTokens === 10 && event.usage.cachedPromptTokens === 3));
     check("finish reason is forwarded", events.some((event) => event.type === "finish" && event.reason === "tool_calls"));
+    check("provider requests refuse redirects", captured?.init.redirect === "error", captured?.init.redirect);
+
+    console.log("\nOpenAI-compatible fragmented tool calls");
+    const concurrent = await collect(
+        [
+            sseData({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_a", function: { name: "a", arguments: '{"a":' } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ index: 1, id: "call_b", function: { name: "b", arguments: '{"b":' } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ function: { arguments: "1}" } }] } }] }),
+            sseData({ choices: [{ finish_reason: "tool_calls" }] }),
+            "data: [DONE]\n\n",
+        ],
+        { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    );
+    const concurrentDeltas = concurrent.filter((event) => event.type === "tool_call.delta");
+    check(
+        "concurrent calls keep their own indexes",
+        concurrentDeltas.length === 3 &&
+            concurrentDeltas[0].index === 0 &&
+            concurrentDeltas[1].index === 1 &&
+            concurrentDeltas[2].index === 1,
+        concurrentDeltas,
+    );
+    check(
+        "tool call ids and names stay on their own call",
+        concurrentDeltas[0].id === "call_a" &&
+            concurrentDeltas[1].id === "call_b" &&
+            concurrentDeltas[1].name === "b" &&
+            concurrentDeltas[2].id === undefined,
+        concurrentDeltas,
+    );
+
+    const mixed = await collect(
+        [
+            sseData({ choices: [{ delta: { tool_calls: [{ index: 2, id: "call_x", function: { name: "x", arguments: "{" } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ id: "call_x", function: { arguments: "}" } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ id: "call_y", function: { name: "y", arguments: "{" } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ function: { arguments: "1}" } }] } }] }),
+            sseData({ choices: [{ finish_reason: "tool_calls" }] }),
+            "data: [DONE]\n\n",
+        ],
+        { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    );
+    const mixedDeltas = mixed.filter((event) => event.type === "tool_call.delta");
+    check(
+        "explicit indexes are reused for id-only continuations",
+        mixedDeltas.length === 4 && mixedDeltas[0].index === 2 && mixedDeltas[1].index === 2,
+        mixedDeltas,
+    );
+    check(
+        "synthetic indexes start above explicit ones",
+        mixedDeltas[2]?.index === 3 && mixedDeltas[2]?.id === "call_y",
+        mixedDeltas,
+    );
+    check(
+        "index/id-less fragments attach to the most recently opened call",
+        mixedDeltas[3]?.index === 3 && mixedDeltas[3]?.argumentsDelta === "1}",
+        mixedDeltas,
+    );
+
+    const idOnly = await collect(
+        [
+            sseData({ choices: [{ delta: { tool_calls: [{ id: "call_m", function: { name: "m", arguments: "{" } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ id: "call_n", function: { name: "n", arguments: "{" } }] } }] }),
+            sseData({ choices: [{ delta: { tool_calls: [{ function: { arguments: "1}" } }] } }] }),
+            sseData({ choices: [{ finish_reason: "tool_calls" }] }),
+            "data: [DONE]\n\n",
+        ],
+        { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    );
+    const idOnlyDeltas = idOnly.filter((event) => event.type === "tool_call.delta");
+    check(
+        "id-only concurrent calls get distinct synthetic indexes",
+        idOnlyDeltas.length === 3 &&
+            idOnlyDeltas[0].index === 0 &&
+            idOnlyDeltas[1].index === 1 &&
+            idOnlyDeltas[2].index === 1,
+        idOnlyDeltas,
+    );
+
+    console.log("\nOpenAI-compatible stream termination");
+    const truncated = await collect(
+        [sseData({ choices: [{ delta: { content: "partial" } }] })],
+        { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    );
+    check(
+        "an EOF before finish_reason/[DONE] yields a retryable error frame",
+        truncated.some(
+            (event) =>
+                event.type === "error" &&
+                event.retryable === true &&
+                event.stage === "after_first_delta" &&
+                event.code === "LOCAL_AI_STREAM_TRUNCATED",
+        ) && !truncated.some((event) => event.type === "finish"),
+        truncated,
+    );
+
+    globalThis.fetch = (async () => new Response('{"error":"not sse"}', { status: 200 })) as typeof fetch;
+    const nonSse: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient().stream({
+        model: "deepseek-chat",
+        messages: [{ role: "user", content: "hi" }],
+    } as any)) {
+        nonSse.push(event);
+    }
+    check(
+        "a 200 non-SSE body is treated as a broken stream",
+        nonSse.some((event) => event.type === "error" && event.code === "LOCAL_AI_STREAM_TRUNCATED"),
+        nonSse,
+    );
+
+    globalThis.fetch = (async () =>
+        new Response(
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(new TextEncoder().encode(sseData({ choices: [{ delta: { content: "partial" } }] })));
+                    controller.error(new Error("socket reset"));
+                },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+        )) as typeof fetch;
+    const upstreamAbortEvents: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient().stream({
+        model: "deepseek-chat",
+        messages: [{ role: "user", content: "hi" }],
+    } as any)) {
+        upstreamAbortEvents.push(event);
+    }
+    check(
+        "an upstream stream error yields a retryable error frame",
+        upstreamAbortEvents.some(
+            (event) =>
+                event.type === "error" &&
+                event.code === "LOCAL_AI_STREAM_ERROR" &&
+                event.retryable === true &&
+                event.stage === "after_first_delta",
+        ),
+        upstreamAbortEvents,
+    );
+
+    const doneOnly = await collect(
+        [
+            sseData({ choices: [{ delta: { content: "ok" } }] }),
+            "data: [DONE]\n\n",
+        ],
+        { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    );
+    check(
+        "[DONE] without finish_reason still finishes normally",
+        doneOnly.some((event) => event.type === "finish" && event.reason === "stop") &&
+            !doneOnly.some((event) => event.type === "error"),
+        doneOnly,
+    );
+
+    console.log("\nOpenAI-compatible stream lifecycle");
+    let cancelled = false;
+    globalThis.fetch = (async () =>
+        openSseResponse([sseData({ error: { message: "boom" } })], () => {
+            cancelled = true;
+        })) as typeof fetch;
+    const errorFrameEvents: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient().stream({
+        model: "deepseek-chat",
+        messages: [{ role: "user", content: "hi" }],
+    } as any)) {
+        errorFrameEvents.push(event);
+    }
+    check(
+        "the response body is cancelled when the stream ends on an error frame",
+        cancelled && errorFrameEvents.some((event) => event.type === "error"),
+        { cancelled, errorFrameEvents },
+    );
+
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal) {
+                signal.addEventListener(
+                    "abort",
+                    () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+                    { once: true },
+                );
+            }
+        })) as typeof fetch;
+    let connectTimeout: any;
+    try {
+        for await (const _event of createLocalFirstAgentLlmClient({ connectTimeoutMs: 30, idleTimeoutMs: 1000 }).stream({
+            model: "deepseek-chat",
+            messages: [{ role: "user", content: "hi" }],
+        } as any)) {
+            // no events expected
+        }
+    } catch (error) {
+        connectTimeout = error;
+    }
+    check(
+        "a stalled connect fails with a retryable timeout",
+        connectTimeout?.code === "LOCAL_AI_TIMEOUT" && connectTimeout?.retryable === true,
+        connectTimeout,
+    );
+
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode(sseData({ choices: [{ delta: { content: "before idle" } }] })));
+                signal?.addEventListener(
+                    "abort",
+                    () => {
+                        try {
+                            controller.error(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                        } catch {
+                            // already closed
+                        }
+                    },
+                    { once: true },
+                );
+            },
+        });
+        return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    }) as typeof fetch;
+    const idleEvents: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient({ connectTimeoutMs: 1000, idleTimeoutMs: 25 }).stream({
+        model: "deepseek-chat",
+        messages: [{ role: "user", content: "hi" }],
+    } as any)) {
+        idleEvents.push(event);
+    }
+    check(
+        "an idle stream fails with a retryable error frame",
+        idleEvents.some(
+            (event) =>
+                event.type === "error" &&
+                event.code === "LOCAL_AI_IDLE_TIMEOUT" &&
+                event.retryable === true &&
+                event.stage === "after_first_delta",
+        ),
+        idleEvents,
+    );
+
+    const abortController = new AbortController();
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                signal?.addEventListener(
+                    "abort",
+                    () => {
+                        try {
+                            controller.error(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                        } catch {
+                            // already closed
+                        }
+                    },
+                    { once: true },
+                );
+            },
+        });
+        return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    }) as typeof fetch;
+    const cancellationEvents: any[] = [];
+    const cancellation = (async () => {
+        for await (const event of createLocalFirstAgentLlmClient({ connectTimeoutMs: 1000, idleTimeoutMs: 60_000 }).stream(
+            {
+                model: "deepseek-chat",
+                messages: [{ role: "user", content: "hi" }],
+            } as any,
+            abortController.signal,
+        )) {
+            cancellationEvents.push(event);
+            if (event.type === "start") abortController.abort();
+        }
+    })();
+    await cancellation;
+    check(
+        "caller cancellation remains silent",
+        cancellationEvents.length === 1 && cancellationEvents[0].type === "start",
+        cancellationEvents,
+    );
 
     console.log("\nAnthropic Messages");
     await saveLocalAiConfig(
@@ -184,7 +490,7 @@ async function main(): Promise<void> {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         captured = { url: String(input), init: init ?? {} };
         return sseResponse([
-            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":12,"cache_read_input_tokens":4,"output_tokens":1}}}\n\n',
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":12,"cache_read_input_tokens":4,"cache_creation_input_tokens":8,"output_tokens":1}}}\n\n',
             'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
             'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"analyze"}}\n\n',
             'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"getPage","input":{}}}\n\n',
@@ -240,6 +546,7 @@ async function main(): Promise<void> {
     check("Anthropic receives x-api-key", anthropicHeaders["x-api-key"] === "sk-ant", anthropicHeaders);
     check("Anthropic receives its version header", anthropicHeaders["anthropic-version"] === "2023-06-01", anthropicHeaders);
     check("Anthropic does not receive a Bearer header", anthropicHeaders.Authorization === undefined, anthropicHeaders);
+    check("Anthropic requests refuse redirects", anthropicCaptured?.init.redirect === "error", anthropicCaptured?.init.redirect);
     const anthropicBody = JSON.parse(String(anthropicCaptured?.init.body ?? "{}"));
     check("the system prompt is a top-level field", anthropicBody.system === "sys one\n\nsys two", anthropicBody.system);
     check("Anthropic max_tokens falls back to the model/default", anthropicBody.max_tokens === 1024, anthropicBody.max_tokens);
@@ -264,10 +571,88 @@ async function main(): Promise<void> {
     check("Anthropic argument fragments are forwarded", anthropicToolDeltas.some((event) => event.index === 1 && event.argumentsDelta?.includes("p1")));
     check(
         "Anthropic usage includes cached prompt tokens",
-        anthropicEvents.some((event) => event.type === "usage" && event.usage.promptTokens === 12 && event.usage.completionTokens === 8 && event.usage.cachedPromptTokens === 4),
+        anthropicEvents.some((event) => event.type === "usage" && event.usage.promptTokens === 24 && event.usage.completionTokens === 8 && event.usage.cachedPromptTokens === 4),
         anthropicEvents.filter((event) => event.type === "usage"),
     );
     check("stop_reason tool_use maps to tool_calls", anthropicEvents.some((event) => event.type === "finish" && event.reason === "tool_calls"));
+
+    console.log("\nAnthropic termination");
+    const anthropicTruncated = await collect(
+        [
+            'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":3}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n',
+        ],
+        { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }] },
+    );
+    check(
+        "an Anthropic EOF before message_stop/stop_reason yields a retryable error frame",
+        anthropicTruncated.some(
+            (event) =>
+                event.type === "error" &&
+                event.code === "LOCAL_AI_STREAM_TRUNCATED" &&
+                event.retryable === true &&
+                event.stage === "after_first_delta",
+        ) && !anthropicTruncated.some((event) => event.type === "finish"),
+        anthropicTruncated,
+    );
+
+    const anthropicDoneOnly = await collect(
+        [
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ],
+        { model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }] },
+    );
+    check(
+        "message_stop without stop_reason still finishes normally",
+        anthropicDoneOnly.some((event) => event.type === "finish" && event.reason === "stop") &&
+            !anthropicDoneOnly.some((event) => event.type === "error"),
+        anthropicDoneOnly,
+    );
+
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(
+                    new TextEncoder().encode(
+                        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+                    ),
+                );
+                signal?.addEventListener(
+                    "abort",
+                    () => {
+                        try {
+                            controller.error(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                        } catch {
+                            // already closed
+                        }
+                    },
+                    { once: true },
+                );
+            },
+        });
+        return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    }) as typeof fetch;
+    const anthropicIdleEvents: any[] = [];
+    for await (const event of createLocalFirstAgentLlmClient({ connectTimeoutMs: 1000, idleTimeoutMs: 25 }).stream({
+        model: "claude-sonnet-4-5",
+        messages: [{ role: "user", content: "hi" }],
+    } as any)) {
+        anthropicIdleEvents.push(event);
+    }
+    check(
+        "an idle Anthropic stream fails with a retryable error frame",
+        anthropicIdleEvents.some(
+            (event) =>
+                event.type === "error" &&
+                event.code === "LOCAL_AI_IDLE_TIMEOUT" &&
+                event.retryable === true &&
+                event.stage === "after_first_delta",
+        ),
+        anthropicIdleEvents,
+    );
 
     // Missing key on a non-loopback provider must be a clear, local error.
     await saveLocalAiConfig(
@@ -305,6 +690,190 @@ async function main(): Promise<void> {
         "no provider fails locally instead of calling the server proxy",
         notConfigured?.code === "LOCAL_AI_NOT_CONFIGURED",
         notConfigured?.code,
+    );
+
+    console.log("\nSecret storage");
+    const setDesktop = (value: any): void => {
+        (globalThis as any).__llmTestDesktop = value;
+    };
+    const brokenProbe = {
+        available: async () => {
+            throw new Error("keychain probe failed");
+        },
+        get: async () => null,
+        has: async () => false,
+        set: async () => ({ ok: true }),
+        remove: async () => ({ ok: true }),
+    };
+
+    setDesktop({ secrets: brokenProbe });
+    await saveLocalAiConfig({
+        providers: [{ id: "secret-read", name: "Read", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }],
+    });
+    let readProbeError: any;
+    try {
+        await loadLocalAiRuntimeConfig();
+    } catch (error) {
+        readProbeError = error;
+    }
+    check(
+        "a broken keychain probe is an error, not a plaintext fallback",
+        readProbeError instanceof Error && /钥匙串/.test(readProbeError.message),
+        readProbeError,
+    );
+
+    setDesktop(undefined);
+    await saveLocalAiConfig(
+        { providers: [{ id: "secret-write", name: "Write", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+        { "secret-write": "old-plaintext-key" },
+    );
+    setDesktop({ secrets: brokenProbe });
+    let writeProbeError: any;
+    try {
+        await saveLocalAiConfig(
+            { providers: [{ id: "secret-write", name: "Write", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+            { "secret-write": "new-key" },
+        );
+    } catch (error) {
+        writeProbeError = error;
+    }
+    check(
+        "a broken probe does not overwrite the plaintext fallback",
+        writeProbeError instanceof Error &&
+            storage.entries.get("app.ai/api-key/secret-write") === "old-plaintext-key",
+        { error: writeProbeError, value: storage.entries.get("app.ai/api-key/secret-write") },
+    );
+
+    setDesktop({
+        secrets: {
+            available: async () => false,
+            get: async () => null,
+            has: async () => false,
+            set: async () => ({ ok: false, code: "SECRET_NO_KEYCHAIN" }),
+            remove: async () => ({ ok: true }),
+        },
+    });
+    await saveLocalAiConfig(
+        { providers: [{ id: "secret-fallback", name: "Fallback", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+        { "secret-fallback": "plain-key" },
+    );
+    const fallbackRuntime = await loadLocalAiRuntimeConfig();
+    check(
+        "no keychain still uses the documented plaintext fallback",
+        fallbackRuntime.providers.find((provider) => provider.id === "secret-fallback")?.apiKey === "plain-key",
+        fallbackRuntime,
+    );
+
+    setDesktop(undefined);
+    await saveLocalAiConfig(
+        { providers: [{ id: "secret-set-fail", name: "SetFail", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+        { "secret-set-fail": "old-set-key" },
+    );
+    setDesktop({
+        secrets: {
+            available: async () => true,
+            get: async () => null,
+            has: async () => false,
+            set: async () => ({ ok: false, code: "SECRET_TOO_LARGE", error: "too large" }),
+            remove: async () => ({ ok: true }),
+        },
+    });
+    let setFailError: any;
+    try {
+        await saveLocalAiConfig(
+            { providers: [{ id: "secret-set-fail", name: "SetFail", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+            { "secret-set-fail": "new-key" },
+        );
+    } catch (error) {
+        setFailError = error;
+    }
+    check(
+        "a failed keychain write is reported and leaves the plaintext fallback intact",
+        setFailError instanceof Error &&
+            storage.entries.get("app.ai/api-key/secret-set-fail") === "old-set-key",
+        { error: setFailError, value: storage.entries.get("app.ai/api-key/secret-set-fail") },
+    );
+
+    setDesktop(undefined);
+    await saveLocalAiConfig(
+        { providers: [{ id: "secret-remove", name: "Remove", baseUrl: "https://example.test/v1", models: [{ id: "m" }] }] },
+        { "secret-remove": "plain-remove" },
+    );
+    setDesktop({
+        secrets: {
+            available: async () => true,
+            get: async () => null,
+            has: async () => false,
+            set: async () => ({ ok: true }),
+            remove: async () => ({ ok: false, code: "SECRET_INVALID_NAMESPACE", error: "remove failed" }),
+        },
+    });
+    let removeFailError: any;
+    try {
+        await saveLocalAiConfig({ providers: [] }, {});
+    } catch (error) {
+        removeFailError = error;
+    }
+    check(
+        "a failed keychain removal is reported",
+        removeFailError instanceof Error &&
+            /钥匙串/.test(removeFailError.message) &&
+            !storage.entries.has("app.ai/api-key/secret-remove"),
+        removeFailError,
+    );
+
+    setDesktop({
+        secrets: {
+            available: async () => true,
+            get: async () => ({ key: "provider.decoy", size: 10, createdAt: 1, updatedAt: 1, value: "", decrypted: false }),
+            has: async () => true,
+            set: async () => ({ ok: true }),
+            remove: async () => ({ ok: true }),
+        },
+    });
+    check(
+        "an undecryptable keychain entry is not reported as a saved key",
+        (await hasLocalAiKey("decoy")) === false,
+    );
+
+    console.log("\nProvider headers");
+    setDesktop(undefined);
+    await saveLocalAiConfig({
+        providers: [
+            {
+                id: "header-test",
+                name: "Header",
+                baseUrl: "https://example.test/v1",
+                models: [{ id: "m" }],
+                headers: {
+                    Authorization: "Bearer leaked",
+                    "X-Api-Key": "leaked-x",
+                    "api-key": "leaked-api",
+                    "x-goog-api-key": "leaked-google",
+                    "Proxy-Authorization": "Basic leaked",
+                    Cookie: "session=leaked",
+                    "X-Custom": "keep-me",
+                },
+            },
+        ],
+    });
+    const headerConfig = await loadLocalAiConfig();
+    const headerProvider = headerConfig.providers.find((provider) => provider.id === "header-test");
+    check(
+        "credential headers are dropped from provider metadata",
+        headerProvider?.headers?.Authorization === undefined &&
+            headerProvider?.headers?.["X-Api-Key"] === undefined &&
+            headerProvider?.headers?.["api-key"] === undefined &&
+            headerProvider?.headers?.["x-goog-api-key"] === undefined &&
+            headerProvider?.headers?.["Proxy-Authorization"] === undefined &&
+            headerProvider?.headers?.Cookie === undefined &&
+            headerProvider?.headers?.["X-Custom"] === "keep-me",
+        headerProvider?.headers,
+    );
+    check(
+        "no credential header value is persisted",
+        !JSON.stringify(storage.entries.get("app.ai/providers") ?? "").includes("leaked"),
+        storage.entries.get("app.ai/providers"),
     );
 
     console.log("\n" + pass + " passed, " + fail + " failed");

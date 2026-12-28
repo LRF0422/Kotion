@@ -97,6 +97,8 @@ export interface HostedAgentClientOptions {
     threadSummaryMinMessages?: number
     /** Durable storage for the local resident team (needs sessions). */
     storage?: StorageService
+    /** Automatic prompt compaction; on by default. Set false to send the full transcript. */
+    compactContext?: boolean
 }
 
 export class HostedAgentClient extends AgentClient {
@@ -134,7 +136,10 @@ export class HostedAgentClient extends AgentClient {
                       options.storage,
                       options.sessions,
                       async (input) => this.spawnTeamRun(input),
-                      { onSessionsChanged: () => notifyAgentSessionsChanged() },
+                      {
+                          onSessionsChanged: () => notifyAgentSessionsChanged(),
+                          resolveRun: (runId) => this.getRun(runId),
+                      },
                   )
                 : undefined
         const hostId = options.hostId ?? resolveHostId()
@@ -147,6 +152,7 @@ export class HostedAgentClient extends AgentClient {
             deviceId,
             availableTools: options.availableTools,
             heartbeatMs: options.heartbeatMs,
+            compactContext: options.compactContext,
             // Surface finalize/lease/input-ack failures instead of letting the
             // engine's bounded retry warn into the void. Without this a lost
             // assistant turn left no trace on the client at all.
@@ -399,16 +405,20 @@ export class HostedAgentClient extends AgentClient {
     async deleteChatSession(sessionId: string): Promise<void> {
         if (!this.sessions) return super.deleteChatSession(sessionId)
         await this.sessions.deleteChatSession(sessionId)
+        await this.memory?.clearProfileExtractionCount(sessionId).catch(() => undefined)
     }
 
     async importChatSession(sessionId: string, input: ImportAgentChatSessionInput): Promise<boolean> {
         if (!this.sessions) return super.importChatSession(sessionId, input)
-        return this.sessions.importChatSession(sessionId, input)
+        const imported = await this.sessions.importChatSession(sessionId, input)
+        if (imported) await this.memory?.clearProfileExtractionCount(sessionId).catch(() => undefined)
+        return imported
     }
 
     async clearChatSessionTranscript(sessionId: string): Promise<void> {
         if (!this.sessions) return super.clearChatSessionTranscript(sessionId)
         await this.sessions.clearChatSessionTranscript(sessionId)
+        await this.memory?.clearProfileExtractionCount(sessionId).catch(() => undefined)
     }
 
     async listSessionGroups(limit = 200): Promise<AgentSessionGroup[]> {
@@ -599,7 +609,13 @@ export class HostedAgentClient extends AgentClient {
             ...(contextNote ? { contextNote } : {}),
         })
         try {
-            await this.teamService.bindRootRun(view.runId, input.conversationId)
+            const latest = this.manager.getView(view.runId) ?? view
+            await this.teamService.bindRootRun(view.runId, input.conversationId, latest.status)
+            if (latest.status === 'COMPLETED' || latest.status === 'FAILED' || latest.status === 'CANCELLED') {
+                await this.teamService.onRunTerminal(view.runId, latest).catch((error) => {
+                    console.warn('[agent] team settlement after bind failed', error)
+                })
+            }
         } catch (error) {
             console.warn('[agent] team binding failed', error)
         }
@@ -732,7 +748,7 @@ export class HostedAgentClient extends AgentClient {
     async tickTeam(): Promise<{ settled: number; woken: number; startedRuns: string[] }> {
         if (!this.teamService) return { settled: 0, woken: 0, startedRuns: [] }
         const result = await this.teamService.tick()
-        if (result.woken > 0 || result.startedRuns.length > 0) {
+        if (result.settled > 0 || result.woken > 0 || result.startedRuns.length > 0) {
             notifyAgentSessionsChanged()
         }
         return result

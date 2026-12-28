@@ -1,9 +1,12 @@
 
 import React from "react"
 import { KPlugin, PluginConfig } from "@kn/common"
-import { Sparkles } from "@kn/icon"
 import { AIExtension } from "./ai"
 import { KernelHomePage } from "./ai/home/KernelHomePage"
+import {
+    KERNEL_HOME_ALIAS_PATH,
+    KERNEL_HOME_PATH,
+} from "./ai/home/home-paths"
 import { SourcesSheetView, WebSearchSourcesCard, webSearchArtifact } from "./ai/artifacts/WebSearchSources"
 import { chatDockPanel } from "./dock/ChatDockPanel"
 import { SESSION_AUDIT_TOOLS, sessionAuditSkill } from "./ai/session-audit-skill"
@@ -51,25 +54,17 @@ export const ai = new AiPlugin({
         ],
     },
     /**
-     * The workspace-level AI home. It lives with the AI plugin, not in
-     * plugin-main: the kernel agent is independent of any single plugin, and
-     * installing/uninstalling this plugin adds/removes the surface.
+     * The full-page AI assistant is the workspace home. Both the canonical
+     * homepage address and its legacy `/ai` alias render the same surface.
+     * This plugin is a system plugin, so the home is always available; the
+     * rail's Home entry is still contributed by plugin-main.
      */
     routes: [
         // `fullBleed`: the page lays out its own shell panes (conversation column
         // + chat), so the shell must not wrap it in the single route card —
         // see RouteConfig.fullBleed.
-        { name: '/ai', path: '/ai', element: <KernelHomePage />, fullBleed: true },
-    ],
-    menus: [
-        {
-            name: 'AI',
-            key: '/ai',
-            id: '/ai',
-            icon: <Sparkles className="h-5 w-5" />,
-            activePaths: ['/ai'],
-            attachTabs: true,
-        },
+        { name: KERNEL_HOME_PATH, path: KERNEL_HOME_PATH, element: <KernelHomePage />, fullBleed: true },
+        { name: KERNEL_HOME_ALIAS_PATH, path: KERNEL_HOME_ALIAS_PATH, element: <KernelHomePage />, fullBleed: true },
     ],
     // 插件自定义引导:无需改核心,通过 START_TOUR 事件触发(id: 'ai-intro')
     tours: [
@@ -80,9 +75,9 @@ export const ai = new AiPlugin({
             steps: [
                 {
                     id: 'open',
-                    target: '[data-tour="/ai-assistant"]',
-                    title: '试试 AI 助手',
-                    description: '点这里随时唤起 AI,或在文档里输入 /ai 直接调用。',
+                    target: '[data-tour="/home"]',
+                    title: 'AI 助手就在首页',
+                    description: '点这里与 AI 对话、整理资料和创建内容，或在文档里输入 /ai 直接调用。',
                     placement: 'right',
                     allowInteraction: true,
                 },

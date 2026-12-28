@@ -68,7 +68,9 @@ async function checkRequestResolvesOnDecide(): Promise<void> {
     // A late replayed request returns the decision already made — never a
     // second prompt for the same callId.
     assert.deepEqual(
-        await registry.request('call-1', { title: '执行命令', message: 'rm -rf build' }),
+        await registry.request('call-1', { title: '执行命令', message: 'rm -rf build' }, {
+            scope: 'conversation-1',
+        }),
         { allowed: true, note: '确认执行' },
         'a replayed callId must reuse the recorded decision'
     )
@@ -89,6 +91,45 @@ async function checkConcurrentRequestsShareOnePrompt(): Promise<void> {
     registry.decide('call-1', { allowed: false, reason: '不要' })
     assert.deepEqual(await first, { allowed: false, reason: '不要' })
     assert.deepEqual(await second, { allowed: false, reason: '不要' })
+    registry.dispose()
+}
+
+async function checkDecisionsAreScoped(): Promise<void> {
+    const registry = createToolApprovalRegistry()
+    const first = registry.request('same-id', { title: 't', message: 'm' }, {
+        scope: 'conversation-a',
+    })
+    assert.equal(registry.decide('same-id', { allowed: true }, 'conversation-a'), true)
+    assert.deepEqual(await first, { allowed: true })
+
+    // The same provider callId in another scope must ask again instead of
+    // inheriting the first conversation's decision.
+    const other = registry.request('same-id', { title: 't', message: 'm' }, {
+        scope: 'conversation-b',
+    })
+    assert.equal(registry.size, 1, 'a different scope must produce its own pending request')
+    assert.equal(registry.get('same-id', 'conversation-b')?.scope, 'conversation-b')
+    assert.equal(registry.has('same-id', 'conversation-b'), true)
+    assert.equal(registry.decide('same-id', { allowed: false, reason: '不要' }, 'conversation-b'), true)
+    assert.deepEqual(await other, { allowed: false, reason: '不要' })
+
+    // An unscoped decide cannot safely pick between two scopes waiting on the
+    // same id; it must fail closed and leave them to their own scope/timeout.
+    const againA = registry.request('same-id', { title: 't', message: 'm' }, {
+        scope: 'conversation-c',
+    })
+    const againB = registry.request('same-id', { title: 't', message: 'm' }, {
+        scope: 'conversation-d',
+    })
+    assert.equal(
+        registry.decide('same-id', { allowed: true }),
+        false,
+        'an unscoped decision must not guess which scope owns the card'
+    )
+    registry.cancelScope('conversation-c')
+    registry.cancelScope('conversation-d')
+    assert.equal((await againA).allowed, false)
+    assert.equal((await againB).allowed, false)
     registry.dispose()
 }
 
@@ -321,6 +362,7 @@ async function checkExecutorFailsClosedWithoutChannel(): Promise<void> {
 async function main(): Promise<void> {
     await checkRequestResolvesOnDecide()
     await checkConcurrentRequestsShareOnePrompt()
+    await checkDecisionsAreScoped()
     await checkTimeoutAutoDenies()
     await checkCancelScopesAndCancelAll()
     await checkBlockLevelNeverPrompts()

@@ -1787,6 +1787,64 @@ const runToolWork = async (
  * Tools
  * ------------------------------------------------------------------ */
 
+/**
+ * The client context compactor trims a single tool result above ~12,000
+ * characters to its head and tail, so any middle lines it received would be
+ * invisible to the model. Keep one read page below that cap in *serialized*
+ * terms and return `nextOffset` so the model advances instead of asking for a
+ * window the engine would silently cut.
+ */
+const READ_RESULT_BUDGET_CHARS = 9_000
+const READ_MAX_LINE_CHARS = 4_000
+
+function readFileWindow(
+    all: readonly string[],
+    offset: number,
+    limit: number,
+): {
+    lines: { number: number; text: string }[]
+    endLine: number
+    truncated: boolean
+    hasMore: boolean
+    nextOffset?: number
+    lineTruncated?: boolean
+    note?: string
+} {
+    const start = Math.max(0, offset - 1)
+    const stop = Math.min(all.length, start + limit)
+    const lines: { number: number; text: string }[] = []
+    let used = 0
+    let lineTruncated = false
+    for (let index = start; index < stop; index++) {
+        let text = all[index]
+        if (text.length > READ_MAX_LINE_CHARS) {
+            text = text.slice(0, READ_MAX_LINE_CHARS) +
+                `... (line truncated to ${READ_MAX_LINE_CHARS} chars)`
+            lineTruncated = true
+        }
+        const number = index + 1
+        const size = JSON.stringify({ number, text }).length + 1
+        if (lines.length > 0 && used + size > READ_RESULT_BUDGET_CHARS) break
+        lines.push({ number, text })
+        used += size
+    }
+    const endLine = lines.length > 0 ? lines[lines.length - 1].number : offset - 1
+    const hasMore = endLine < all.length
+    return {
+        lines,
+        endLine,
+        truncated: hasMore,
+        hasMore,
+        ...(hasMore
+            ? {
+                nextOffset: endLine + 1,
+                note: '本页已到字符预算；用 nextOffset 继续读取后续行，不要重复读取本页。',
+            }
+            : {}),
+        ...(lineTruncated ? { lineTruncated: true } : {}),
+    }
+}
+
 export const createStudioTools = (deps: StudioToolDeps) => ({
     listPluginProjects: {
         description:
@@ -1901,7 +1959,8 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
     readPluginProjectFile: {
         description:
             '读取插件工程里的一个文件，返回带行号的内容（行号从 1 开始），用于编辑前确认现状。' +
-            '大文件可用 offset/limit 只读片段。编辑任何文件前都必须先读它。',
+            '大文件用 offset/limit 只读片段；单次结果按字符预算分页，返回 truncated:true 时用 nextOffset 继续，' +
+            '不要重复读取同一段。编辑任何文件前都必须先读它。',
         inputSchema: {
             type: 'object',
             properties: {
@@ -1919,15 +1978,14 @@ export const createStudioTools = (deps: StudioToolDeps) => ({
             const all = raw.length > 0 && raw[raw.length - 1] === '' ? raw.slice(0, -1) : raw
             const offset = Math.max(1, Math.floor(args.offset ?? 1))
             const limit = Math.max(1, Math.floor(args.limit ?? 400))
-            const slice = all.slice(offset - 1, offset - 1 + limit)
+            const page = readFileWindow(all, offset, limit)
             return {
                 ok: true,
                 path: args.path,
                 bytes: contents.length,
                 totalLines: all.length,
                 startLine: offset,
-                endLine: offset - 1 + slice.length,
-                lines: slice.map((text, index) => ({ number: offset + index, text })),
+                ...page,
             }
         },
     },

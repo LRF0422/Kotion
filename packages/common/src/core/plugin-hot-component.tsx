@@ -44,6 +44,7 @@
  */
 
 import React from 'react'
+import type { PluginRuntimeHealth } from './plugin-runtime-health'
 
 /** Anything the host may render as a contribution. */
 export type HotRenderable = React.ComponentType<any>
@@ -174,7 +175,11 @@ const HotComponentError: React.FC<ErrorCardProps> = ({ label, error, onRetry }) 
  *
  * `label` is only for error messages and React DevTools.
  */
-const createWrapper = (slot: HotSlot, label: string): HotRenderable => {
+const createWrapper = (
+    slot: HotSlot,
+    label: string,
+    context: { health?: PluginRuntimeHealth; pluginKey: string; slotKey: string },
+): HotRenderable => {
     const SlotHost = (props: Record<string, unknown>): React.ReactNode => {
         const implementation = slot.current
         if (implementation === null || implementation === undefined) return null
@@ -219,6 +224,11 @@ const createWrapper = (slot: HotSlot, label: string): HotRenderable => {
                 return
             }
             console.warn(`[plugin] ${label} failed to render:`, error)
+            // Attribute the failure to the plugin so repeated errors can
+            // quarantine it instead of repeatedly taking the same panel down.
+            context.health?.reportFault(context.pluginKey, 'render', error, {
+                source: context.slotKey,
+            })
         }
 
         render(): React.ReactNode {
@@ -227,10 +237,16 @@ const createWrapper = (slot: HotSlot, label: string): HotRenderable => {
                     <HotComponentError
                         label={label}
                         error={this.state.error}
-                        onRetry={() => this.setState(previous => ({
-                            error: null,
-                            attempt: previous.attempt + 1,
-                        }))}
+                        onRetry={() => {
+                            // Retry is a manual fresh start: clear the window and
+                            // lift a quarantine (host plugins stay mounted even
+                            // when quarantined, so their card needs this).
+                            context.health?.reinstate(context.pluginKey)
+                            this.setState(previous => ({
+                                error: null,
+                                attempt: previous.attempt + 1,
+                            }))
+                        }}
                     />
                 )
             }
@@ -261,6 +277,16 @@ const createWrapper = (slot: HotSlot, label: string): HotRenderable => {
  */
 export class HotComponentRegistry {
     private _slots = new Map<string, Map<string, HotSlot>>()
+    private _health?: PluginRuntimeHealth
+
+    /**
+     * `health` is optional so registry-only tests (and consumers that only need
+     * hot identity) do not couple to runtime fault tracking. PluginManager
+     * always passes its registry so boundary failures are attributed.
+     */
+    constructor(health?: PluginRuntimeHealth) {
+        this._health = health
+    }
 
     /**
      * The stable identity for one contribution slot, now rendering `component`.
@@ -297,7 +323,11 @@ export class HotComponentRegistry {
             host: undefined as unknown as HotSlot['host'],
             generation: 0,
         }
-        slot.wrapper = createWrapper(slot, `${pluginKey} → ${slotKey}`)
+        slot.wrapper = createWrapper(slot, `${pluginKey} → ${slotKey}`, {
+            health: this._health,
+            pluginKey,
+            slotKey,
+        })
         slots.set(slotKey, slot)
         return slot.wrapper
     }

@@ -71,6 +71,18 @@ async function main(): Promise<void> {
     const runtime = readFileSync('src/ai/agent/runtime.ts', 'utf8')
     assert(runtime.includes('SqliteAgentRunStore'), 'runtime must register the SQLite run store')
     assert(runtime.includes('storage?.durable'), 'runtime must choose it only when storage is durable')
+    assert(
+        runtime.includes('createInMemoryPersistence'),
+        'runtime must use the shared in-memory store when storage is not durable',
+    )
+    assert(
+        runtime.includes('memoryRunStore ??='),
+        'runtime must share one in-memory fallback store across surfaces',
+    )
+    assert(
+        !runtime.includes('new RunStore()'),
+        'runtime must not fall back to the localStorage RunStore',
+    )
 
     // 1. Run handle survives a restart.
     {

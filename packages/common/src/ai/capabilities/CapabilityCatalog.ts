@@ -50,6 +50,10 @@ const CORE_TOOL_NAMES = new Set(BUILTIN_TOOL_METADATA.map(meta => meta.name))
  */
 export function isReadOnlyTool(meta: { category: string } | undefined, executable: any): boolean {
     if (executable?.readOnly === true) return true
+    // An explicit `false` is authoritative too. Falling back to the category
+    // here silently demoted mutating interaction tools (e.g. saveCustomAgent)
+    // back to read-only in plan mode and crash-recovery retries.
+    if (executable?.readOnly === false) return false
     return !!meta && READ_ONLY_CATEGORIES.has(meta.category)
 }
 

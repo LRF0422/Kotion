@@ -9,5 +9,4 @@ export * from "./select";
 export * from "./resizable";
 export * from "./upload";
 export * from "./loading";
-export { NodeViewErrorBoundary, withNodeViewErrorBoundary } from "./NodeViewErrorBoundary";
-
+export { NodeViewErrorBoundary, withNodeViewErrorBoundary, ReactNodeViewRenderer } from "./NodeViewErrorBoundary";

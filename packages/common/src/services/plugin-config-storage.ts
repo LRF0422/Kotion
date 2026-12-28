@@ -97,24 +97,19 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
 
     private async readSecrets(pluginKey: string): Promise<Record<string, string> | null> {
         if (!this.secrets) return null
-        try {
-            if (!(await this.secrets.available())) return null
-            const entry = await this.secrets.get({
-                namespace: this.secretNamespace(pluginKey),
-                key: SECRET_KEY,
-            })
-            if (!entry?.value || entry.decrypted === false) return null
-            const parsed: unknown = JSON.parse(entry.value)
-            if (!isObject(parsed)) return null
-            const out: Record<string, string> = {}
-            for (const [field, value] of Object.entries(parsed)) {
-                if (hasSecretValue(value)) out[field] = value
-            }
-            return Object.keys(out).length ? out : null
-        } catch (error) {
-            logger.warn(`Failed to read local plugin secrets for "${pluginKey}":`, error)
-            return null
+        if (!(await this.secrets.available())) return null
+        const entry = await this.secrets.get({
+            namespace: this.secretNamespace(pluginKey),
+            key: SECRET_KEY,
+        })
+        if (!entry?.value || entry.decrypted === false) return null
+        const parsed: unknown = JSON.parse(entry.value)
+        if (!isObject(parsed)) return null
+        const out: Record<string, string> = {}
+        for (const [field, value] of Object.entries(parsed)) {
+            if (hasSecretValue(value)) out[field] = value
         }
+        return Object.keys(out).length ? out : null
     }
 
     private async writeSecrets(
@@ -123,6 +118,9 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
         hadSecrets: boolean,
     ): Promise<void> {
         const hasNext = Object.keys(next).length > 0
+        // Nothing to write and no known credential to clear: a keychain outage
+        // must not block an ordinary config save or a removal.
+        if (!hasNext && !hadSecrets) return
         if (!this.secrets) {
             if (hasNext) {
                 throw new Error(
@@ -136,6 +134,19 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
             available = await this.secrets.available()
         } catch (error) {
             logger.warn(`Failed to check local secret storage for "${pluginKey}":`, error)
+            if (hasNext) {
+                // A failed probe is not the same as "the keychain cannot encrypt".
+                // Keep the underlying reason (for example a missing IPC handler)
+                // so a wiring bug is not reported as an OS keychain problem.
+                throw new Error(
+                    `PLUGIN_CONFIG_SECRET_UNAVAILABLE: failed to reach the OS keychain for "${pluginKey}" credentials`
+                        + ` (${error instanceof Error ? error.message : String(error)})`,
+                )
+            }
+            // There is no new credential to encrypt, but a stale one can still
+            // be cleared without the keychain; do so best-effort.
+            await this.removeSecretsBestEffort(pluginKey)
+            return
         }
         if (!available) {
             if (hasNext) {
@@ -143,21 +154,15 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
                     `PLUGIN_CONFIG_SECRET_UNAVAILABLE: the OS keychain cannot encrypt "${pluginKey}" credentials`,
                 )
             }
+            await this.removeSecretsBestEffort(pluginKey)
             return
         }
-        const namespace = this.secretNamespace(pluginKey)
         if (!hasNext) {
-            if (!hadSecrets) return
-            const removed = await this.secrets.remove({ namespace, key: SECRET_KEY })
-            if (!removed.ok && removed.code !== 'SECRET_INVALID_KEY') {
-                logger.warn(
-                    `Failed to clear local plugin secrets for "${pluginKey}": ${removed.error ?? removed.code ?? 'unknown'}`,
-                )
-            }
+            await this.removeSecretsBestEffort(pluginKey)
             return
         }
         const result = await this.secrets.set({
-            namespace,
+            namespace: this.secretNamespace(pluginKey),
             key: SECRET_KEY,
             value: JSON.stringify(next),
         })
@@ -169,17 +174,52 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
         }
     }
 
+    /** Remove this plugin's encrypted blob without ever failing the caller. */
+    private async removeSecretsBestEffort(pluginKey: string): Promise<void> {
+        if (!this.secrets) return
+        try {
+            const removed = await this.secrets.remove({
+                namespace: this.secretNamespace(pluginKey),
+                key: SECRET_KEY,
+            })
+            if (!removed.ok && removed.code !== 'SECRET_INVALID_KEY') {
+                logger.warn(
+                    `Failed to clear local plugin secrets for "${pluginKey}": ${removed.error ?? removed.code ?? 'unknown'}`,
+                )
+            }
+        } catch (error) {
+            logger.warn(`Failed to clear local plugin secrets for "${pluginKey}":`, error)
+        }
+    }
+
     private async collectSecrets(
         pluginKey: string,
         config: PluginConfigData,
         redacted: PluginConfigData,
     ): Promise<{ next: Record<string, string>; hadSecrets: boolean }> {
-        const existing = await this.readSecrets(pluginKey)
-        const existingValues = existing ?? {}
         const masked = new Set<string>()
         for (const [field, value] of Object.entries(redacted)) {
             if (isSecretMask(value)) masked.add(field)
         }
+        const hasPlaintext = resolveSecretFields(config).some((field) => hasSecretValue(config[field]))
+        const needsSecretState = masked.size > 0 || hasPlaintext
+        let existing: Record<string, string> | null = null
+        try {
+            existing = await this.readSecrets(pluginKey)
+        } catch (error) {
+            if (needsSecretState) {
+                // Without the current credentials we cannot merge a new value or
+                // preserve an echoed mask; writing now would silently drop one.
+                throw error
+            }
+            // No credential is carried by this save, so a broken keychain must
+            // not block it. There is also nothing we could safely clear here.
+            logger.warn(
+                `Failed to read local plugin secrets for "${pluginKey}"; continuing because this save carries no credentials:`,
+                error,
+            )
+        }
+        const existingValues = existing ?? {}
         const fields = new Set<string>([
             ...Object.keys(existingValues),
             ...masked,
@@ -271,8 +311,7 @@ export class StorageServicePluginConfigStorage implements PluginConfigStorageAda
     private async removeNow(pluginKey: string): Promise<void> {
         // Clear the encrypted copy first; if it cannot be reached, still drop
         // the config row so the plugin cannot be reconfigured from stale data.
-        const existing = await this.readSecrets(pluginKey)
-        await this.writeSecrets(pluginKey, {}, Boolean(existing && Object.keys(existing).length))
+        await this.removeSecretsBestEffort(pluginKey)
         await this.storage.delete(NAMESPACE, this.configKey(pluginKey))
     }
 

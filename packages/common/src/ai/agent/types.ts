@@ -184,9 +184,19 @@ export interface CreateRunInput {
      * host's team port. Set by the local team service; normal callers omit it.
      */
     teamRun?: boolean
+    /**
+     * Which engine-native tools this run may use. `all` (default) keeps the
+     * agent's full native capability (web, memory, delegate, todos, …);
+     * `state` keeps only run-state tools (todos/scratchpad/run state/plan);
+     * `none` offers no native tools. Client-catalog filtering cannot express
+     * this because native tools never pass through the surface catalog.
+     */
+    nativeToolPolicy?: NativeToolPolicy
     spaceId?: string
     pageId?: string
 }
+
+export type NativeToolPolicy = 'all' | 'state' | 'none'
 
 export interface ResumeToolResult {
     callId: string
