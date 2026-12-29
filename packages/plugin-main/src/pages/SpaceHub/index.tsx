@@ -7,7 +7,7 @@ import {
 } from "@kn/ui";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Box, Crown, EyeIcon, FolderOpen, Globe, Grid3X3, List, Plus, SearchIcon, Star, Users } from "@kn/icon";
-import { type Space, GlobalState, useDebounce, useNavigator, useSelector, useSpacePageService } from "@kn/common";
+import { type Space, GlobalState, useDebounce, useNavigator, useOnRouteCacheActivated, useSelector, useSpacePageService } from "@kn/common";
 import { CreateSpaceDlg } from "../components/SpaceForm";
 import { isPageIconData, PageItemIcon } from "../SpaceDetail/components/PageItemIcon";
 import { useLocation } from "react-router-dom";
@@ -268,6 +268,14 @@ export const SpaceHub: React.FC = () => {
 
     useEffect(() => { fetchSpaces() }, [fetchSpaces])
     useEffect(() => { fetchFavorites() }, [fetchFavorites])
+
+    // Kept-alive list: subscriptions stay alive while hidden, but re-read when
+    // the route is visible again as a fallback for events that were missed
+    // (external writers, another window).
+    useOnRouteCacheActivated(() => {
+        void fetchSpaces()
+        void fetchFavorites()
+    }, [fetchSpaces, fetchFavorites])
 
     useEffect(() => {
         const refreshSpaces = () => { void fetchSpaces() }

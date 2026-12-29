@@ -2,9 +2,9 @@ import { CardList } from "../../pages/components/CardList";
 import { Button } from "@kn/ui";
 import { Input } from "@kn/ui";
 import { MultiSelect } from "@kn/ui";
-import { type Space, useSafeState, useSpacePageService } from "@kn/common";
+import { type Space, useOnRouteCacheActivated, useSafeState, useSpacePageService } from "@kn/common";
 import { Edit2, Eye, Plus, Star, UserCircle } from "@kn/icon";
-import React, { useEffect } from "react";
+import React, { useCallback, useEffect } from "react";
 import { CreateSpaceDlg } from "../components/SpaceForm";
 import { PageItemIcon } from "../SpaceDetail/components/PageItemIcon";
 import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from "@kn/ui";
@@ -16,12 +16,13 @@ export const Spaces: React.FC = () => {
     const navigator = useNavigator()
     const service = useSpacePageService()
 
+    const loadSpaces = useCallback(() => {
+        service.spaces.querySpaces().then(result => {
+            setRecentPage(result.records)
+        })
+    }, [service, setRecentPage])
+
     useEffect(() => {
-        const loadSpaces = () => {
-            service.spaces.querySpaces().then(result => {
-                setRecentPage(result.records)
-            })
-        }
         loadSpaces()
         const unsubscribers = [
             service.changes.subscribe("space.created", loadSpaces),
@@ -32,7 +33,12 @@ export const Spaces: React.FC = () => {
             service.changes.subscribe("space.favorite.changed", loadSpaces),
         ]
         return () => unsubscribers.forEach(unsubscribe => unsubscribe())
-    }, [service, setRecentPage])
+    }, [loadSpaces, service])
+
+    // Subscriptions stay alive while the route is hidden, but an event can still
+    // be missed (external writer / another window). Re-read on return as a
+    // fallback; the list is small, so the extra request is cheap.
+    useOnRouteCacheActivated(loadSpaces)
 
     return <div className="flex justify-center">
         <div className="w-[800px] flex flex-col gap-2">

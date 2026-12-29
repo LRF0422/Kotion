@@ -10,6 +10,8 @@ import {
 import {
     type SpacePageTemplate,
     useNavigator,
+    useOnRouteCacheActivated,
+    useRouteCacheActive,
     useSafeState,
     useSpacePageService,
     useTranslation,
@@ -41,8 +43,8 @@ export const SpaceTemplateLibrary: React.FC<SpaceTemplateLibraryProps> = ({
     const [templates, setTemplates] = useSafeState<SpacePageTemplate[]>([])
     const [loading, setLoading] = useSafeState(true)
 
-    const fetchTemplates = useCallback(() => {
-        setLoading(true)
+    const fetchTemplates = useCallback((silent = false) => {
+        if (!silent) setLoading(true)
         service.templates.getSpaceTemplates(spaceId)
             .then(setTemplates)
             .catch(() => setTemplates([]))
@@ -52,6 +54,18 @@ export const SpaceTemplateLibrary: React.FC<SpaceTemplateLibraryProps> = ({
     useEffect(() => {
         fetchTemplates()
     }, [fetchTemplates])
+
+    // Templates live in a kept-alive settings page: quiet refresh on return,
+    // plus live template changes while the page is visible.
+    const active = useRouteCacheActive()
+    useOnRouteCacheActivated(() => fetchTemplates(true), [fetchTemplates])
+    useEffect(() => {
+        if (!active) return
+        return service.changes.subscribe("template.changed", ({ payload }) => {
+            if (payload.spaceId && payload.spaceId !== spaceId) return
+            fetchTemplates(true)
+        })
+    }, [active, fetchTemplates, service, spaceId])
 
     const handleUseTemplate = useCallback((templateId: string) => {
         if (onUseTemplate) {

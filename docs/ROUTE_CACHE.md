@@ -70,6 +70,39 @@
 3. 一次性流程（登录后回调、邀请、公开分享等）建议直接
    `keepAlive: false`，不要依赖后台保活。
 
+4. **需要“拉取 + 保活”的页面数据，直接用 `useRouteCacheResource`**。它把
+   「挂载/依赖变化时拉取、回到前台补拉、可见时才订阅变更、事件防抖合并、丢弃过期请求」
+   收在一个 hook 里，页面不用再自己维护 `reloadFlag` / `cancelled` / 定时器：
+
+   ```tsx
+   const { data, loading, error, reload } = useRouteCacheResource(
+       () => service.pages.queryRecentPages({ spaceId }),
+       {
+           deps: [spaceId, service],
+           subscribe: (refresh) =>
+               service.changes.subscribe("page.tree.changed", ({ payload }) => {
+                   if (payload.spaceId === spaceId) refresh()
+               }),
+           debounceMs: 200,
+       },
+   )
+   ```
+
+   行为约定：
+   - 不可见时不加载、不订阅；重新可见时先刷新一次并重新订阅，所以后台期间错过的
+     事件由这次刷新兜底；
+   - `deps` 变化会清空旧值再加载（避免跨 space/page 显示旧数据）；事件/回到前台导致的
+     刷新保留旧值，不会闪骨架；
+   - `subscribe` 收到的 `refresh` 是 trailing debounce（默认 150ms），只受理最后一次请求；
+   - loader / subscribe 通过 ref 读取最新闭包，**它们用到的值都要列进 `deps`**，订阅才会
+     在依赖变化时正确重订；
+   - 不在缓存路由里的组件也能用（`active` 默认 `true`）。需要保留派生状态（例如力导向
+     图不想因数据未变而重建布局）时可传 `isEqual`。
+
+   当前 `SpaceGraph`、`TeamSpaceHome` 已整体改用该 hook；`Spaces`、`SpaceHub`、
+   `SpaceSettings`、`ActivityFeed`、`TemplateLibrary` 额外补了 `useOnRouteCacheActivated`
+   兜底刷新。
+
 ## 手动验证
 
 `apps/vite/route-cache-smoke.html` 是一个独立的小路由页（`pnpm app:dev` 后打开

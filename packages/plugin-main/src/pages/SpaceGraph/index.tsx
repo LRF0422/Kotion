@@ -9,7 +9,7 @@ import {
     forceY,
     type Simulation,
 } from "d3-force";
-import { useSpacePageService, useNavigator, useParams, useSearchParams, useTranslation } from "@kn/common";
+import { useSpacePageService, useNavigator, useParams, useRouteCacheResource, useSearchParams, useTranslation, type SpaceGraphData } from "@kn/common";
 import { useResponsive, Button, Input, cn } from "@kn/ui";
 import { Network, Loader2, RefreshCw, Maximize2, X, ZoomIn, ZoomOut, Layers, LocateFixed } from "@kn/icon";
 import type { GraphEdge, GraphNode, SimLink, SimNode, ViewTransform } from "./types";
@@ -32,6 +32,88 @@ const ZOOM_MAX = 4;
 const clampZoom = (k: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, k));
 const pointerDist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
     Math.hypot(a.x - b.x, a.y - b.y);
+
+interface PreparedSpaceGraph {
+    nodes: SimNode[];
+    links: SimLink[];
+}
+
+const EMPTY_NODES: SimNode[] = [];
+const EMPTY_LINKS: SimLink[] = [];
+
+/** Enrich the raw graph payload with the degree used for node radius. */
+const prepareSpaceGraph = (data: SpaceGraphData): PreparedSpaceGraph => {
+    const rawNodes: GraphNode[] = data.nodes.map((node) => ({
+        id: node.id,
+        title: node.title,
+        spaceId: node.spaceId,
+        spaceName: node.spaceName,
+        icon: node.icon as GraphNode["icon"],
+        status: node.status,
+    }));
+    const rawEdges: GraphEdge[] = data.edges.map((edge) => ({
+        source: edge.source,
+        target: edge.target,
+        linkKind: edge.linkKind,
+    }));
+
+    // Degree (in+out) drives node radius.
+    const degree: Record<string, number> = {};
+    const validIds = new Set(rawNodes.map((n) => n.id));
+    const safeEdges = rawEdges.filter(
+        (e) => validIds.has(e.source) && validIds.has(e.target),
+    );
+    safeEdges.forEach((e) => {
+        degree[e.source] = (degree[e.source] || 0) + 1;
+        degree[e.target] = (degree[e.target] || 0) + 1;
+    });
+
+    return {
+        nodes: rawNodes.map((n) => ({ ...n, degree: degree[n.id] || 0 })),
+        links: safeEdges.map((e) => ({
+            source: e.source,
+            target: e.target,
+            linkKind: e.linkKind,
+        })),
+    };
+};
+
+/**
+ * The simulation mutates the data it is given (positions on nodes, resolved
+ * endpoints on links), so compare only the fields that came back from the
+ * loader. An equal reload keeps the previous object and therefore the layout.
+ */
+const sameSpaceGraph = (left: PreparedSpaceGraph, right: PreparedSpaceGraph): boolean => {
+    if (left.nodes.length !== right.nodes.length || left.links.length !== right.links.length) {
+        return false;
+    }
+    for (let i = 0; i < left.nodes.length; i += 1) {
+        const a = left.nodes[i];
+        const b = right.nodes[i];
+        if (
+            a.id !== b.id ||
+            a.title !== b.title ||
+            a.spaceId !== b.spaceId ||
+            a.spaceName !== b.spaceName ||
+            a.status !== b.status ||
+            JSON.stringify(a.icon ?? null) !== JSON.stringify(b.icon ?? null)
+        ) {
+            return false;
+        }
+    }
+    for (let i = 0; i < left.links.length; i += 1) {
+        const a = left.links[i];
+        const b = right.links[i];
+        if (
+            endId(a.source) !== endId(b.source) ||
+            endId(a.target) !== endId(b.target) ||
+            a.linkKind !== b.linkKind
+        ) {
+            return false;
+        }
+    }
+    return true;
+};
 
 /**
  * Below this *container* width the graph switches to its compact layout. This is
@@ -132,14 +214,9 @@ export const SpaceGraph: React.FC<SpaceGraphProps> = ({
         setFocusId(focusParam);
     }, [focusParam]);
 
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [nodes, setNodes] = useState<SimNode[]>([]);
-    const [links, setLinks] = useState<SimLink[]>([]);
     const [query, setQuery] = useState("");
     const [hovered, setHovered] = useState<string | null>(null);
     const [view, setView] = useState<ViewTransform>({ x: 0, y: 0, k: 1 });
-    const [reloadFlag, setReloadFlag] = useState(0);
     // On mobile the legend is hidden by default and toggled via a floating button.
     const [showLegend, setShowLegend] = useState(false);
     // Set from a ResizeObserver on the canvas, so the layout follows the host
@@ -177,62 +254,48 @@ export const SpaceGraph: React.FC<SpaceGraphProps> = ({
         didCenterRef.current = false;
     }, [focusId]);
 
-    // --- Fetch graph data ---
-    useEffect(() => {
-        let cancelled = false;
-        setLoading(true);
-        setError(null);
-        spacePageService.relations.getSpaceGraph()
-            .then((data) => {
-                if (cancelled) return;
-                const rawNodes: GraphNode[] = data.nodes.map((node) => ({
-                    id: node.id,
-                    title: node.title,
-                    spaceId: node.spaceId,
-                    spaceName: node.spaceName,
-                    icon: node.icon as GraphNode["icon"],
-                    status: node.status,
-                }));
-                const rawEdges: GraphEdge[] = data.edges.map((edge) => ({
-                    source: edge.source,
-                    target: edge.target,
-                    linkKind: edge.linkKind,
-                }));
-
-                // Degree (in+out) drives node radius.
-                const degree: Record<string, number> = {};
-                const validIds = new Set(rawNodes.map((n) => n.id));
-                const safeEdges = rawEdges.filter(
-                    (e) => validIds.has(e.source) && validIds.has(e.target),
-                );
-                safeEdges.forEach((e) => {
-                    degree[e.source] = (degree[e.source] || 0) + 1;
-                    degree[e.target] = (degree[e.target] || 0) + 1;
-                });
-
-                setNodes(
-                    rawNodes.map((n) => ({ ...n, degree: degree[n.id] || 0 })),
-                );
-                setLinks(
-                    safeEdges.map((e) => ({
-                        source: e.source,
-                        target: e.target,
-                        linkKind: e.linkKind,
-                    })),
-                );
-            })
-            .catch((err) => {
-                if (cancelled) return;
+    // --- Graph data: fresh on return, live (debounced) while visible ---
+    const graph = useRouteCacheResource<PreparedSpaceGraph>(
+        async () => {
+            try {
+                return prepareSpaceGraph(await spacePageService.relations.getSpaceGraph());
+            } catch (err) {
                 console.error("Failed to load space graph:", err);
-                setError(t("graph.error"));
-            })
-            .finally(() => {
-                if (!cancelled) setLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [reloadFlag, spacePageService, t]);
+                throw err;
+            }
+        },
+        {
+            deps: [spacePageService],
+            // Graph rebuilds are expensive; let a burst of page events settle.
+            debounceMs: 250,
+            isEqual: sameSpaceGraph,
+            subscribe: (refresh) => {
+                // Content-only document saves do not change nodes/edges; every
+                // structural/metadata change does. Events are dropped while the
+                // route is hidden, and one refresh runs on return.
+                const unsubscribers = [
+                    spacePageService.changes.subscribe("space.created", refresh),
+                    spacePageService.changes.subscribe("space.updated", refresh),
+                    spacePageService.changes.subscribe("space.deleted", refresh),
+                    spacePageService.changes.subscribe("space.archived", refresh),
+                    spacePageService.changes.subscribe("space.unarchived", refresh),
+                    spacePageService.changes.subscribe("page.created", refresh),
+                    spacePageService.changes.subscribe("page.updated", refresh),
+                    spacePageService.changes.subscribe("page.deleted", refresh),
+                    spacePageService.changes.subscribe("page.moved", refresh),
+                    spacePageService.changes.subscribe("page.trashed", refresh),
+                    spacePageService.changes.subscribe("page.restoredFromTrash", refresh),
+                    spacePageService.changes.subscribe("page.tree.changed", refresh),
+                    spacePageService.changes.subscribe("page.relations.changed", refresh),
+                ];
+                return () => unsubscribers.forEach(unsubscribe => unsubscribe());
+            },
+        },
+    );
+    const nodes = graph.data?.nodes ?? EMPTY_NODES;
+    const links = graph.data?.links ?? EMPTY_LINKS;
+    const loading = graph.loading;
+    const error = graph.error ? t("graph.error") : null;
 
     // Stable color per space id.
     const spaceColor = useMemo(() => {
@@ -653,7 +716,7 @@ export const SpaceGraph: React.FC<SpaceGraphProps> = ({
             <div className="h-full w-full flex flex-col items-center justify-center gap-3 text-muted-foreground">
                 <Network className="h-10 w-10 opacity-40" />
                 <p>{error}</p>
-                <Button size="sm" variant="outline" onClick={() => setReloadFlag((f) => f + 1)}>
+                <Button size="sm" variant="outline" onClick={graph.reload}>
                     <RefreshCw className="h-4 w-4 mr-1" />
                     {t("graph.retry")}
                 </Button>
@@ -750,7 +813,7 @@ export const SpaceGraph: React.FC<SpaceGraphProps> = ({
                         size="icon"
                         variant="ghost"
                         className="h-9 w-9 md:h-7 md:w-7 flex-shrink-0"
-                        onClick={() => setReloadFlag((f) => f + 1)}
+                        onClick={graph.reload}
                         title={t("graph.refresh")}
                     >
                         <RefreshCw className="h-4 w-4" />

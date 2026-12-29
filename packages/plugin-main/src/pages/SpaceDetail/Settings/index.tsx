@@ -1,5 +1,5 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger, Skeleton, Card, CardContent, cn } from "@kn/ui";
-import { getAccessToken, type Space, useSafeState, useSpacePageService } from "@kn/common";
+import { getAccessToken, type Space, useOnRouteCacheActivated, useSafeState, useSpacePageService } from "@kn/common";
 import React, { createContext, useEffect } from "react";
 import { useParams } from "@kn/common";
 import { Basic } from "./Basic";
@@ -38,6 +38,13 @@ export const SpaceSettings: React.FC = () => {
         return service.changes.subscribe("space.updated", ({ payload }) => {
             if (payload.space?.id === params.id) setSpace(payload.space)
         })
+    }, [params.id, service, setSpace])
+
+    // Returning to a kept-alive settings route re-reads the space without
+    // flashing the full-page skeleton — stale-but-usable until the answer lands.
+    useOnRouteCacheActivated(() => {
+        if (!params.id) return
+        service.spaces.getSpace(params.id).then(setSpace).catch(() => { })
     }, [params.id, service, setSpace])
 
     if (loading) {

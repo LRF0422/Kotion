@@ -20,7 +20,7 @@ import {
     Move,
 } from "@kn/icon";
 import { SettingContext } from "..";
-import { useSpacePageService, type PageTreeNode } from "@kn/common";
+import { useOnRouteCacheActivated, useSpacePageService, type PageTreeNode } from "@kn/common";
 import { PageItemIcon } from "../../components/PageItemIcon";
 import { toast } from "@kn/ui";
 import { useTranslation } from "@kn/common";
@@ -40,6 +40,7 @@ export const PageManagement: React.FC = () => {
     const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
     const [isMoving, setIsMoving] = useState(false);
     const [targetSearchValue, setTargetSearchValue] = useState("");
+    const [refreshFlag, setRefreshFlag] = useState(0);
 
     // Fetch page tree
     useEffect(() => {
@@ -53,7 +54,11 @@ export const PageManagement: React.FC = () => {
             .finally(() => {
                 setLoading(false);
             });
-    }, [spaceId, searchValue, spacePageService, t]);
+    }, [spaceId, searchValue, spacePageService, t, refreshFlag]);
+
+    // This management panel sits inside a kept-alive settings route; re-read the
+    // tree when the user comes back so pages created elsewhere are visible.
+    useOnRouteCacheActivated(() => setRefreshFlag(value => value + 1))
 
     // Open move dialog
     const handleOpenMoveDialog = useCallback((page: PageTreeNode) => {

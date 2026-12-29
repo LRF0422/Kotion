@@ -7,7 +7,7 @@ import {
     FileText, UserPlus, UserMinus, MessageSquare, Pin, Edit, Trash2, Undo2, Shield
 } from "@kn/icon"
 import {
-    useSpacePageService, useTranslation, useSafeState,
+    useOnRouteCacheActivated, useRouteCacheActive, useSpacePageService, useTranslation, useSafeState,
     type SpaceActivity, type ActivityActionType, type DateTimeValue
 } from "@kn/common"
 
@@ -91,6 +91,23 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({ spaceId, className }
     useEffect(() => {
         fetchActivities(1)
     }, [spaceId])
+
+    const refreshFirstPage = useCallback(() => {
+        setPage(1)
+        fetchActivities(1)
+    }, [fetchActivities])
+
+    // ActivityFeed lives inside kept-alive pages. Re-read page 1 on return and
+    // while visible follow the space activity stream; the stream subscription
+    // is dropped in the background and the activation refresh covers the gap.
+    const active = useRouteCacheActive()
+    useOnRouteCacheActivated(refreshFirstPage)
+    useEffect(() => {
+        if (!active) return
+        return spacePageService.changes.subscribe("space.activity.changed", ({ payload }) => {
+            if (payload.spaceId === spaceId) refreshFirstPage()
+        })
+    }, [active, refreshFirstPage, spaceId, spacePageService])
 
     const handleLoadMore = useCallback(() => {
         const next = page + 1

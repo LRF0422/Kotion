@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback } from "react";
 import {
     Button, Card, CardContent, CardHeader, CardTitle,
     Skeleton, cn, toast, Avatar, AvatarFallback, AvatarImage,
@@ -11,7 +11,7 @@ import {
 import {
     getAccessToken,
     useCloudSpaceService,
-    useSpacePageService, useNavigator, useTranslation, useSafeState, useParams,
+    useSpacePageService, useNavigator, useTranslation, useRouteCacheResource, useParams,
     type Space, type SpaceMember, type PageSummary, type ResolvedPageType
 } from "@kn/common";
 import { ActivityFeed } from "../SpaceDetail/ActivityFeed";
@@ -19,6 +19,17 @@ import { PageItemIcon } from "../SpaceDetail/components/PageItemIcon";
 import { CreatePageTypeMenu, createPageByType } from "../../components/CreatePageTypeMenu";
 
 const getIcon = (icon: unknown) => icon as any
+
+interface TeamSpaceHomeData {
+    space: Space | undefined
+    members: SpaceMember[]
+    recentPages: PageSummary[]
+    pinnedPages: PageSummary[]
+    pageCount: number
+}
+
+const EMPTY_MEMBERS: SpaceMember[] = []
+const EMPTY_PAGES: PageSummary[] = []
 
 export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreatePage?: (pageType?: ResolvedPageType) => void; onNavigateSettings?: () => void }> = (props) => {
     const { t, i18n } = useTranslation()
@@ -29,63 +40,109 @@ export const TeamSpaceHome: React.FC<{ space?: Space; spaceId?: string; onCreate
     const signedIn = Boolean(getAccessToken())
 
     const spaceId = props.spaceId || params.id
+    const normalizedSpaceId = spaceId ? String(spaceId) : undefined
 
-    const [space, setSpace] = useSafeState<Space | undefined>(props.space)
-    const [members, setMembers] = useSafeState<SpaceMember[]>([])
-    const [recentPages, setRecentPages] = useSafeState<PageSummary[]>([])
-    const [pinnedPages, setPinnedPages] = useSafeState<PageSummary[]>([])
-    const [loadingMembers, setLoadingMembers] = useSafeState(true)
-    const [loadingPages, setLoadingPages] = useSafeState(true)
-    const [loadingPinned, setLoadingPinned] = useSafeState(true)
-    const [pageCount, setPageCount] = useSafeState(0)
-    const [activityCount, setActivityCount] = useSafeState(0)
+    // The space overview is a kept-alive route: one resource owns the initial
+    // load, visible-only change subscriptions, and the "refresh on return"
+    // fallback. Previous values stay on screen while a refresh is in flight.
+    const { data, loading } = useRouteCacheResource<TeamSpaceHomeData>(
+        async () => {
+            const id = normalizedSpaceId
+            const spacePromise = props.space
+                ? Promise.resolve(props.space)
+                : id
+                    ? spacePageService.spaces.getSpace(id).catch(() => undefined)
+                    : Promise.resolve(undefined)
+            const membersPromise = id && signedIn
+                ? cloudService.members.listSpaceMembers(id).catch(() => [] as SpaceMember[])
+                : Promise.resolve([] as SpaceMember[])
+            const recentPromise = id
+                ? spacePageService.pages.queryRecentPages({ spaceId: id, pageSize: 8 }).catch(() => undefined)
+                : Promise.resolve(undefined)
+            const pinnedPromise = id
+                ? spacePageService.pages.getPinnedPages(id).catch(() => [] as PageSummary[])
+                : Promise.resolve([] as PageSummary[])
+            const [space, members, recent, pinned] = await Promise.all([
+                spacePromise,
+                membersPromise,
+                recentPromise,
+                pinnedPromise,
+            ])
+            const recentPages = recent?.records ?? []
+            return {
+                space,
+                members,
+                recentPages,
+                pinnedPages: pinned,
+                pageCount: recent ? (recent.total || recentPages.length) : 0,
+            }
+        },
+        {
+            enabled: Boolean(normalizedSpaceId),
+            deps: [normalizedSpaceId, signedIn, props.space, spacePageService, cloudService],
+            debounceMs: 200,
+            subscribe: (refresh) => {
+                const id = normalizedSpaceId
+                if (!id) return
+                const matchesSpace = (changedSpaceId?: string) => !changedSpaceId || changedSpaceId === id
+                const unsubscribers = [
+                    spacePageService.changes.subscribe("space.updated", ({ payload }) => {
+                        if ((payload.space?.id ?? payload.spaceId) === id) refresh()
+                    }),
+                    spacePageService.changes.subscribe("space.deleted", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    spacePageService.changes.subscribe("space.archived", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    spacePageService.changes.subscribe("space.unarchived", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.created", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId ?? payload.page.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.updated", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId ?? payload.page.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.deleted", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.moved", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.trashed", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.restoredFromTrash", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId)) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.tree.changed", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    spacePageService.changes.subscribe("page.pin.changed", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    cloudService.changes.subscribe("space.members.changed", ({ payload }) => {
+                        if (payload.spaceId === id) refresh()
+                    }),
+                    cloudService.changes.subscribe("collaboration.changed", ({ payload }) => {
+                        if (matchesSpace(payload.spaceId)) refresh()
+                    }),
+                ]
+                return () => unsubscribers.forEach(unsubscribe => unsubscribe())
+            },
+        },
+    )
 
-    // Fetch space info if not provided via props
-    useEffect(() => {
-        if (!props.space && spaceId) {
-            spacePageService.spaces.getSpace(String(spaceId))
-                .then(setSpace)
-                .catch(() => { })
-        }
-    }, [spaceId, props.space, spacePageService])
-
-    // Fetch space members
-    useEffect(() => {
-        if (!spaceId || !signedIn) {
-            setMembers([])
-            setLoadingMembers(false)
-            return
-        }
-        setLoadingMembers(true)
-        cloudService.members.listSpaceMembers(String(spaceId))
-            .then(setMembers)
-            .catch(() => setMembers([]))
-            .finally(() => setLoadingMembers(false))
-    }, [cloudService, spaceId, spacePageService, signedIn])
-
-    // Fetch recent pages for this space
-    useEffect(() => {
-        if (!spaceId) return
-        setLoadingPages(true)
-        spacePageService.pages.queryRecentPages({ spaceId: String(spaceId), pageSize: 8 })
-            .then(result => {
-                const records = result.records
-                setRecentPages(records)
-                setPageCount(result.total || records.length)
-            })
-            .catch(() => setRecentPages([]))
-            .finally(() => setLoadingPages(false))
-    }, [spaceId, spacePageService])
-
-    // Fetch pinned pages
-    useEffect(() => {
-        if (!spaceId) return
-        setLoadingPinned(true)
-        spacePageService.pages.getPinnedPages(String(spaceId))
-            .then(setPinnedPages)
-            .catch(() => setPinnedPages([]))
-            .finally(() => setLoadingPinned(false))
-    }, [spaceId, spacePageService])
+    const space = data?.space ?? props.space
+    const members = data?.members ?? EMPTY_MEMBERS
+    const recentPages = data?.recentPages ?? EMPTY_PAGES
+    const pinnedPages = data?.pinnedPages ?? EMPTY_PAGES
+    const pageCount = data?.pageCount ?? 0
+    const loadingMembers = loading && members.length === 0
+    const loadingPages = loading && recentPages.length === 0
+    const loadingPinned = loading && pinnedPages.length === 0
+    const activityCount = 0
 
     const handleNavigateMembers = useCallback(() => {
         navigator.go({ to: `/space-detail/${spaceId}/settings` })
