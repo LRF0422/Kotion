@@ -1,3 +1,4 @@
+import { Home } from './pages/Home'
 import { StartPage } from './pages/StartPage'
 import { StandalonePage } from './pages/StandalonePage'
 import { Spaces } from './pages/Spaces'
@@ -9,9 +10,9 @@ import { InviteCollaboration } from './pages/InviteCollaboration'
 import { SharedPage } from './pages/SharedPage'
 import { SpaceHub } from './pages/SpaceHub'
 import { TeamSpaceHome } from './pages/TeamSpaceHome'
-import { KPlugin, PluginConfig } from '@kn/common'
+import { KPlugin, PluginConfig, useTranslation } from '@kn/common'
 import React from 'react'
-import { Sparkles } from '@kn/icon'
+import { FileText, Sparkles } from '@kn/icon'
 import "@kn/ui/globals.css"
 import { mainDockPanels } from './dock'
 import { PageArtifactCard, PagePreviewPane } from './ai/PageArtifact'
@@ -33,11 +34,23 @@ class DefaultPlugin extends KPlugin<DefaultPluginProps> {
   pluginKey: string = pkg.name
 }
 
+/**
+ * Rail label resolved at render time so the docs entry follows the UI language.
+ */
+const DocsMenuLabel: React.FC = () => {
+  const { t } = useTranslation()
+  return <>{t('nav.docs', '文档')}</>
+}
+
 export const DefaultPluginInstance = new DefaultPlugin({
   name: 'Basic plugin',
   status: 'ACTIVE',
   routes: [
     { name: '/', path: '/', element: <StartPage /> },
+    // The document workspace (recent pages, spaces, page/content search and
+    // "new page") lives beside the AI home. `/home` belongs to the AI plugin,
+    // so the document surface keeps its own address and rail entry.
+    { name: '/docs', path: '/docs', element: <Home /> },
     {
       name: '/page/:spaceId/:pageId',
       path: '/page/:spaceId/:pageId',
@@ -88,7 +101,15 @@ export const DefaultPluginInstance = new DefaultPlugin({
       key: '/home',
       attachTabs: true,
       id: '/home',
-      activePaths: ['/', '/home', '/ai', '/spaces', '/all-spaces', '/space-detail']
+      activePaths: ['/', '/home', '/ai']
+    },
+    {
+      name: <DocsMenuLabel />,
+      icon: <FileText className="h-5 w-5" />,
+      key: '/docs',
+      attachTabs: true,
+      id: '/docs',
+      activePaths: ['/docs', '/spaces', '/all-spaces', '/space-detail', '/page']
     }
   ],
   /**
@@ -126,6 +147,9 @@ export const DefaultPluginInstance = new DefaultPlugin({
   locales: {
     "zh": {
       translation: {
+        nav: {
+          "docs": "文档"
+        },
         pageArtifact: {
           "untitled": "未命名页面",
           "openBeside": "在侧边查看",
@@ -769,6 +793,9 @@ export const DefaultPluginInstance = new DefaultPlugin({
     },
     "en": {
       translation: {
+        nav: {
+          "docs": "Docs"
+        },
         pageArtifact: {
           "untitled": "Untitled page",
           "openBeside": "Open beside",

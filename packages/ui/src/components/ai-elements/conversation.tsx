@@ -17,6 +17,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,6 +41,9 @@ type ConversationContextValue = {
 };
 
 const ConversationContext = createContext<ConversationContextValue | null>(null);
+
+/** Distance from the tail (px) still treated as "at the bottom". */
+const AT_BOTTOM_THRESHOLD = 20;
 
 export const useConversation = () => {
   const context = useContext(ConversationContext);
@@ -121,9 +125,11 @@ export interface VirtualizedConversationProps<Data = unknown> {
 /**
  * ChatGPT-style virtualised transcript.
  *
- * Renders only the visible messages and follows the tail with Virtuoso's own
- * scroll state instead of the height-polling `useAutoScroll` hook. The
- * Conversation context is provided so `ConversationScrollButton` keeps working.
+ * Renders only the visible messages and follows the tail while the reader is
+ * at the bottom (streaming grows the last row without appending a row). Follow
+ * intent is tracked from the reader's scroll direction instead of Virtuoso's
+ * at-bottom state, which flips to false when a row grows. The Conversation
+ * context is provided so `ConversationScrollButton` keeps working.
  */
 export function VirtualizedConversation<Data = unknown>({
   data,
@@ -138,49 +144,140 @@ export function VirtualizedConversation<Data = unknown>({
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
-  const isAtBottomRef = useRef(true);
+  // Follow intent belongs to the reader, not to Virtuoso's at-bottom flag.
+  // Growing an existing row flips that flag to false with `SIZE_INCREASED`
+  // even though the reader never left the tail; gating the follow nudges on it
+  // made auto-follow stop on the first streamed token. Only an actual upward
+  // scroll (scrollTop decreases) clears the intent; reaching the bottom again
+  // (or pressing the jump button) restores it.
+  const followRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const followFrameRef = useRef<number | null>(null);
+  const scrollerCleanupRef = useRef<(() => void) | null>(null);
+  const scrollerVisibleRef = useRef(true);
 
-  const handleAtBottomChange = useCallback((atBottom: boolean) => {
-    isAtBottomRef.current = atBottom;
-    setIsAtBottom(atBottom);
+  const scheduleFollow = useCallback(() => {
+    if (followFrameRef.current !== null) return;
+    followFrameRef.current = requestAnimationFrame(() => {
+      followFrameRef.current = null;
+      if (!followRef.current) return;
+      const element = scrollRef.current;
+      if (!element) return;
+      const bottom = element.scrollHeight - element.clientHeight;
+      if (bottom - element.scrollTop <= 0.5) return;
+      element.scrollTop = bottom;
+    });
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    // A `display: none` tab has no scroll box; its scroll position resets to
+    // zero. Ignore those events so coming back to a followed tab is not
+    // mistaken for the reader scrolling up.
+    if (element.clientHeight === 0) {
+      lastScrollTopRef.current = element.scrollTop;
+      return;
+    }
+    const atBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight <= AT_BOTTOM_THRESHOLD;
+    const previousTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = element.scrollTop;
+
+    if (atBottom) {
+      followRef.current = true;
+      setIsAtBottom(true);
+      return;
+    }
+    // Height growth leaves scrollTop untouched (and fires no scroll event), so
+    // only a decreasing scrollTop means the reader moved away from the tail.
+    if (element.scrollTop < previousTop - 1) followRef.current = false;
+    if (!followRef.current) setIsAtBottom(false);
   }, []);
 
   const scrollToBottom = useCallback(() => {
-    virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
-    isAtBottomRef.current = true;
+    followRef.current = true;
     setIsAtBottom(true);
-  }, []);
+    const element = scrollRef.current;
+    if (element) {
+      element.scrollTop = element.scrollHeight - element.clientHeight;
+      lastScrollTopRef.current = element.scrollTop;
+    }
+    virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
+    scheduleFollow();
+  }, [scheduleFollow]);
 
   const disableAutoScroll = useCallback(() => {
-    // Virtuoso follows only while its own at-bottom state is true; scrolling up
-    // flips that state, so there is no separate flag to lower here.
+    // The scroller is owned by Virtuoso (it is not rendered through
+    // ConversationContent), so its own wheel/touch handlers are not attached;
+    // the scroll listener above already clears follow intent on an upward scroll.
   }, []);
 
-  const handleScrollerRef = useCallback((node: HTMLElement | Window | null) => {
-    scrollRef.current = typeof HTMLElement !== "undefined" && node instanceof HTMLElement
-      ? (node as HTMLDivElement)
-      : null;
-  }, []);
+  const handleScrollerRef = useCallback(
+    (node: HTMLElement | Window | null) => {
+      const element =
+        typeof HTMLElement !== "undefined" && node instanceof HTMLElement ? node : null;
+      if (element === scrollRef.current) return;
+      scrollerCleanupRef.current?.();
+      scrollerCleanupRef.current = null;
+      scrollRef.current = element as HTMLDivElement;
+      if (!element) return;
 
-  // `followOutput` fires when the row count changes. A streaming answer grows
-  // an existing row instead, so nudge Virtuoso once per frame while following.
+      // A fresh scroller (mount, or the list remounting after being emptied)
+      // starts at the tail.
+      followRef.current = true;
+      lastScrollTopRef.current = element.scrollTop;
+      scrollerVisibleRef.current = element.clientHeight > 0;
+      setIsAtBottom(true);
+
+      element.addEventListener("scroll", handleScroll, { passive: true });
+      let resizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== "undefined") {
+        // Hidden tabs (`display: none`) and panel resizes change the viewport
+        // without touching the content; returning to a tab should still land
+        // on the tail when the reader was following it.
+        resizeObserver = new ResizeObserver(() => {
+          const visible = element.clientHeight > 0;
+          const wasVisible = scrollerVisibleRef.current;
+          scrollerVisibleRef.current = visible;
+          if (!visible) return;
+          if (!wasVisible) lastScrollTopRef.current = element.scrollTop;
+          scheduleFollow();
+        });
+        resizeObserver.observe(element);
+      }
+      scrollerCleanupRef.current = () => {
+        element.removeEventListener("scroll", handleScroll);
+        resizeObserver?.disconnect();
+      };
+    },
+    [handleScroll, scheduleFollow],
+  );
+
+  useEffect(
+    () => () => {
+      if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
+    },
+    [],
+  );
+
+  // New rows and streaming growth both arrive through this effect in the chat
+  // panels; `totalListHeightChanged` below also catches async growth (images,
+  // code blocks) and measurement-driven height changes.
   useLayoutEffect(() => {
-    if (!isAtBottomRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      if (isAtBottomRef.current) virtuosoRef.current?.autoscrollToBottom();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [data, followKey]);
+    scheduleFollow();
+  }, [data, followKey, scheduleFollow]);
+
+  const handleTotalListHeightChanged = useCallback(() => {
+    scheduleFollow();
+  }, [scheduleFollow]);
 
   const contextValue = useMemo<ConversationContextValue>(
     () => ({ scrollRef, isAtBottom, scrollToBottom, disableAutoScroll }),
     [isAtBottom, scrollToBottom, disableAutoScroll],
   );
 
-  const followOutput = useCallback(
-    (atBottom: boolean) => (atBottom ? ("auto" as const) : false),
-    [],
-  );
+  const followOutput = useCallback(() => (followRef.current ? ("auto" as const) : false), []);
 
   return (
     <ConversationContext.Provider value={contextValue}>
@@ -203,8 +300,8 @@ export function VirtualizedConversation<Data = unknown>({
               style={{ height: "100%", overflowX: "hidden" }}
               scrollerRef={handleScrollerRef}
               followOutput={followOutput}
-              atBottomStateChange={handleAtBottomChange}
-              atBottomThreshold={20}
+              atBottomThreshold={AT_BOTTOM_THRESHOLD}
+              totalListHeightChanged={handleTotalListHeightChanged}
               increaseViewportBy={increaseViewportBy}
               initialTopMostItemIndex={{ index: "LAST", align: "end" }}
             />

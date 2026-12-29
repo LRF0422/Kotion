@@ -48,6 +48,14 @@ import {
 
 const NAMESPACE = appStorageNamespace("agent");
 const runKey = (runId: string): string => `run/${runId}`;
+const activeRunKey = (runId: string): string => `active-run/${runId}`;
+/**
+ * Marker for the one-time backfill of the active-run index. Rows written
+ * before the index existed are only discoverable by reading the whole run
+ * (which may be tens of MB of chunks), so that scan must happen once and
+ * never on the hot `listActiveRuns` path.
+ */
+const ACTIVE_INDEX_MARKER = "meta/active-run-index";
 const createKey = (clientRequestId: string): string => `create/${clientRequestId}`;
 const eventPrefix = (runId: string): string => `event/${runId}/`;
 const eventKey = (runId: string, seq: number): string => `${eventPrefix(runId)}${String(seq).padStart(10, "0")}`;
@@ -96,12 +104,24 @@ const RUNNING_EVENTS: ReadonlySet<string> = new Set([
 const newId = (prefix: string): string =>
     `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
 
+/** The compact projection stored under `active-run/` for discovery. */
+const activeRunView = (run: StoredRun): AgentActiveRun => ({
+    runId: run.runId,
+    conversationId: run.conversationId,
+    ...(run.envelope.parentRunId ? { parentRunId: run.envelope.parentRunId } : {}),
+    status: run.status,
+    host: run.envelope.host,
+    lastSeq: run.lastSeq,
+    updateTime: run.updatedAt,
+});
+
 export class LocalAgentState implements AgentHostStateApi {
     private readonly storage: StorageService;
     private readonly now: () => number;
     private readonly sessions?: LocalAgentSessions;
     private readonly memory?: LocalAgentMemory;
     private readonly chains = new Map<string, Promise<void>>();
+    private activeIndexReady = false;
 
     constructor(
         storage: StorageService,
@@ -133,7 +153,18 @@ export class LocalAgentState implements AgentHostStateApi {
 
     private async writeRun(run: StoredRun): Promise<void> {
         run.updatedAt = this.now();
-        await setLargeValue(this.storage, NAMESPACE, runKey(run.runId), run);
+        // Keep the small active-run index in lockstep with the run record:
+        // readers of the index must never see a terminal run as active (or an
+        // active run as missing) after a crash between two separate writes.
+        await setLargeValue(
+            this.storage,
+            NAMESPACE,
+            runKey(run.runId),
+            run,
+            isTerminal(run.status)
+                ? { delete: [activeRunKey(run.runId)] }
+                : { set: [{ key: activeRunKey(run.runId), value: activeRunView(run) }] },
+        );
     }
 
     /**
@@ -656,17 +687,57 @@ export class LocalAgentState implements AgentHostStateApi {
     }
 
     async listActiveRuns(): Promise<AgentActiveRun[]> {
-        const runs = await this.readAllRuns();
-        return runs
-            .filter((run) => !isTerminal(run.status))
-            .map((run) => ({
-                runId: run.runId,
-                conversationId: run.conversationId,
-                ...(run.envelope.parentRunId ? { parentRunId: run.envelope.parentRunId } : {}),
-                status: run.status,
-                host: run.envelope.host,
-                lastSeq: run.lastSeq,
-                updateTime: run.updatedAt,
-            }));
+        await this.ensureActiveIndex();
+        // Only the compact index rows are read: terminal runs keep their full
+        // records for transcript/debugging but never take part in discovery.
+        const runs: AgentActiveRun[] = [];
+        let cursor: string | null = null;
+        do {
+            const page: { entries: Array<{ value: AgentActiveRun }>; cursor: string | null } =
+                await this.storage.list<AgentActiveRun>({
+                    namespace: NAMESPACE,
+                    prefix: "active-run/",
+                    limit: 500,
+                    cursor,
+                });
+            for (const entry of page.entries) runs.push(entry.value);
+            cursor = page.cursor;
+        } while (cursor);
+        return runs;
+    }
+
+    /**
+     * Backfill the active-run index once for data written before it existed.
+     * A candidate is re-read and reconciled after the initial pass so a run
+     * that won the terminal race during the migration cannot leave a stale
+     * "active" entry behind.
+     */
+    private async ensureActiveIndex(): Promise<void> {
+        if (this.activeIndexReady) return;
+        await this.serialize("active-run-index", async () => {
+            if (this.activeIndexReady) return;
+            const marker = await this.storage.get<number>(NAMESPACE, ACTIVE_INDEX_MARKER);
+            if (marker?.value !== 1) {
+                const runs = await this.readAllRuns();
+                const candidates = runs.filter((run) => !isTerminal(run.status));
+                for (const run of candidates) {
+                    await this.storage.set(NAMESPACE, activeRunKey(run.runId), activeRunView(run));
+                }
+                for (const candidate of candidates) {
+                    const fresh = await this.readRun(candidate.runId);
+                    if (!fresh || isTerminal(fresh.status)) {
+                        await this.storage.delete(NAMESPACE, activeRunKey(candidate.runId));
+                    } else if (
+                        fresh.lastSeq !== candidate.lastSeq ||
+                        fresh.updatedAt !== candidate.updatedAt ||
+                        fresh.status !== candidate.status
+                    ) {
+                        await this.storage.set(NAMESPACE, activeRunKey(fresh.runId), activeRunView(fresh));
+                    }
+                }
+                await this.storage.set(NAMESPACE, ACTIVE_INDEX_MARKER, 1);
+            }
+            this.activeIndexReady = true;
+        });
     }
 }

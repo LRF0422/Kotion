@@ -13,7 +13,8 @@
     "build": "rollup -c",
     "ui:add": "pnpm dlx shadcn@latest add",
     "lint": "eslint .",
-    "check:math": "rm -rf .tmp-check-math && tsc src/components/ai/markdown-math.ts src/components/ai/markdown-math.check.ts --rootDir src --outDir .tmp-check-math --module commonjs --target ES2020 --lib ES2020 --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check-math/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check-math/components/ai/markdown-math.check.js"
+    "check:math": "rm -rf .tmp-check-math && tsc src/components/ai/markdown-math.ts src/components/ai/markdown-math.check.ts --rootDir src --outDir .tmp-check-math --module commonjs --target ES2020 --lib ES2020 --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check-math/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check-math/components/ai/markdown-math.check.js",
+    "check:theme": "rm -rf .tmp-check/theme && tsc src/components/theme/color-math.ts src/components/theme/color-scheme.ts src/components/theme/palette.ts src/components/theme/color-scheme.check.ts --rootDir src --outDir .tmp-check/theme --module commonjs --target ES2020 --lib ES2020,DOM --skipLibCheck && node -e \"require('fs').writeFileSync('.tmp-check/theme/package.json', JSON.stringify({type: 'commonjs'}))\" && node .tmp-check/theme/components/theme/color-scheme.check.js"
   },
   "devDependencies": {
     "@kn/eslint-config": "workspace:*",

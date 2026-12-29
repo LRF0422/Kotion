@@ -16,12 +16,18 @@ export function useAutoScroll(options: UseAutoScrollOptions = {}) {
     const { offset = 20, smooth = false, content } = options;
     const scrollRef = useRef<HTMLDivElement>(null);
     const lastContentHeight = useRef(0);
-    const userHasScrolled = useRef(false);
+    const lastScrollTop = useRef(0);
+    const followRef = useRef(true);
+    const frameRef = useRef<number | null>(null);
 
     const [scrollState, setScrollState] = useState<ScrollState>({
         isAtBottom: true,
         autoScrollEnabled: true,
     });
+    // Consumers may render the scroller conditionally (for example only once a
+    // log panel has lines), so track when the node actually appears instead of
+    // binding listeners once on mount.
+    const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
 
     const checkIsAtBottom = useCallback(
         (element: HTMLElement) => {
@@ -36,97 +42,117 @@ export function useAutoScroll(options: UseAutoScrollOptions = {}) {
 
     const scrollToBottom = useCallback(
         (instant?: boolean) => {
-            if (!scrollRef.current) return;
+            const element = scrollRef.current;
+            if (!element) return;
 
             const targetScrollTop =
-                scrollRef.current.scrollHeight - scrollRef.current.clientHeight;
+                element.scrollHeight - element.clientHeight;
 
             if (instant) {
-                scrollRef.current.scrollTop = targetScrollTop;
+                element.scrollTop = targetScrollTop;
             } else {
-                scrollRef.current.scrollTo({
+                element.scrollTo({
                     top: targetScrollTop,
                     behavior: smooth ? "smooth" : "auto",
                 });
             }
 
-            setScrollState({
-                isAtBottom: true,
-                autoScrollEnabled: true,
-            });
-            userHasScrolled.current = false;
+            followRef.current = true;
+            setScrollState((prev) =>
+                prev.isAtBottom && prev.autoScrollEnabled
+                    ? prev
+                    : { isAtBottom: true, autoScrollEnabled: true }
+            );
         },
         [smooth]
     );
 
     const handleScroll = useCallback(() => {
-        if (!scrollRef.current) return;
+        const element = scrollRef.current;
+        if (!element) return;
 
-        const atBottom = checkIsAtBottom(scrollRef.current);
+        const atBottom = checkIsAtBottom(element);
+        const previousTop = lastScrollTop.current;
+        lastScrollTop.current = element.scrollTop;
 
-        setScrollState((prev) => ({
-            isAtBottom: atBottom,
-            // Re-enable auto-scroll if at the bottom
-            autoScrollEnabled: atBottom ? true : prev.autoScrollEnabled,
-        }));
+        if (atBottom) {
+            followRef.current = true;
+        } else if (element.scrollTop < previousTop - 1) {
+            // Leaving the bottom by scrolling up stops following. Content
+            // growth does not move scrollTop, so it must not clear the intent.
+            followRef.current = false;
+        }
+
+        const enabled = atBottom || followRef.current;
+        setScrollState((prev) =>
+            prev.isAtBottom === atBottom && prev.autoScrollEnabled === enabled
+                ? prev
+                : { isAtBottom: atBottom, autoScrollEnabled: enabled }
+        );
     }, [checkIsAtBottom]);
 
-    useEffect(() => {
-        const element = scrollRef.current;
-        if (!element) return;
+    const scheduleAutoScroll = useCallback(() => {
+        if (frameRef.current !== null) return;
+        frameRef.current = requestAnimationFrame(() => {
+            frameRef.current = null;
+            if (!followRef.current) return;
+            scrollToBottom(true);
+        });
+    }, [scrollToBottom]);
 
-        element.addEventListener("scroll", handleScroll, { passive: true });
-        return () => element.removeEventListener("scroll", handleScroll);
-    }, [handleScroll]);
+    useEffect(
+        () => () => {
+            if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+        },
+        []
+    );
 
-    // Auto-scroll when content changes
     useEffect(() => {
-        const scrollElement = scrollRef.current;
+        setScrollElement(scrollRef.current);
+    });
+
+    useEffect(() => {
         if (!scrollElement) return;
 
-        const currentHeight = scrollElement.scrollHeight;
-        const hasNewContent = currentHeight !== lastContentHeight.current;
-
-        if (hasNewContent) {
-            if (scrollState.autoScrollEnabled) {
-                requestAnimationFrame(() => {
-                    scrollToBottom(lastContentHeight.current === 0);
-                });
-            }
-            lastContentHeight.current = currentHeight;
-        }
-    }, [content, scrollState.autoScrollEnabled, scrollToBottom]);
-
-    // Use MutationObserver to detect content changes for better auto-follow
-    useEffect(() => {
-        const element = scrollRef.current;
-        if (!element) return;
-
+        lastScrollTop.current = scrollElement.scrollTop;
+        scrollElement.addEventListener("scroll", handleScroll, { passive: true });
         const mutationObserver = new MutationObserver(() => {
-            if (scrollState.autoScrollEnabled) {
-                requestAnimationFrame(() => {
-                    scrollToBottom(true);
-                });
-            }
+            if (followRef.current) scheduleAutoScroll();
         });
-
-        mutationObserver.observe(element, {
+        mutationObserver.observe(scrollElement, {
             childList: true,
             subtree: true,
             characterData: true,
         });
 
-        return () => mutationObserver.disconnect();
-    }, [scrollState.autoScrollEnabled, scrollToBottom]);
+        return () => {
+            scrollElement.removeEventListener("scroll", handleScroll);
+            mutationObserver.disconnect();
+        };
+    }, [scrollElement, handleScroll, scheduleAutoScroll]);
+
+    // Auto-scroll when content changes
+    useEffect(() => {
+        const element = scrollRef.current;
+        if (!element) return;
+
+        const currentHeight = element.scrollHeight;
+        const hasNewContent = currentHeight !== lastContentHeight.current;
+
+        if (hasNewContent) {
+            if (followRef.current) scheduleAutoScroll();
+            lastContentHeight.current = currentHeight;
+        }
+    }, [content, scheduleAutoScroll]);
 
     const disableAutoScroll = useCallback(() => {
-        const atBottom = scrollRef.current
-            ? checkIsAtBottom(scrollRef.current)
-            : false;
+        const element = scrollRef.current;
+        if (!element) return;
+        const atBottom = checkIsAtBottom(element);
 
         // Only disable if not at bottom
         if (!atBottom) {
-            userHasScrolled.current = true;
+            followRef.current = false;
             setScrollState((prev) => ({
                 ...prev,
                 autoScrollEnabled: false,
@@ -134,11 +160,15 @@ export function useAutoScroll(options: UseAutoScrollOptions = {}) {
         }
     }, [checkIsAtBottom]);
 
+    const scrollToBottomPublic = useCallback(() => {
+        scrollToBottom(false);
+    }, [scrollToBottom]);
+
     return {
         scrollRef,
         isAtBottom: scrollState.isAtBottom,
         autoScrollEnabled: scrollState.autoScrollEnabled,
-        scrollToBottom: () => scrollToBottom(false),
+        scrollToBottom: scrollToBottomPublic,
         disableAutoScroll,
     };
 }

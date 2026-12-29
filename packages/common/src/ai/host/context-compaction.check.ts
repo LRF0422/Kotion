@@ -88,15 +88,17 @@ const keptHugeTool = keptHuge.find(message => message.role === 'tool')
 check('a tool result that fits the window is kept intact even when oversized',
     keptHugeTool?.content === huge)
 
-const pruned = compactAgentPromptMessages(withBigTool, {
+const overBudgetTool = compactAgentPromptMessages(withBigTool, {
     maxContextTokens: 8_000,
     compactionThreshold: 0.75,
     tools: [],
 })
-const prunedTool = pruned.find(message => message.role === 'tool')
-check('over-budget tool results are head/tail pruned as a fallback',
-    !!prunedTool && prunedTool.content!.length < huge.length && prunedTool.content!.includes('middle pruned'))
-check('pruning preserves the tool-call linkage', prunedTool?.tool_call_id === 'call-1')
+const overBudgetToolResult = overBudgetTool.find(message => message.role === 'tool')
+check('tool results are never shortened, even far over budget',
+    !!overBudgetToolResult
+    && overBudgetToolResult.content === huge
+    && !JSON.stringify(overBudgetToolResult).includes('middle pruned'))
+check('the tool-call linkage is preserved', overBudgetToolResult?.tool_call_id === 'call-1')
 
 const discovery = JSON.stringify({
     activateTools: [{ name: 'read_file', description: 'reads', inputSchema: {} }],
@@ -243,8 +245,8 @@ check('folded history never starts the retained suffix with an orphan tool resul
 check('the current task still survives the tool-heavy fold',
     compactedTools.includes(toolCurrent))
 
-// A long multi-step turn: the task and later steering stay, old run output
-// folds so one turn cannot grow the prompt forever.
+// A long multi-step turn: the task and later steering stay, tool evidence
+// stays verbatim, and only old narrative history folds.
 const longRun: AgentChatMessage[] = [system('rules'), ...oldHistory, user('LONG CURRENT TASK')]
 const longTask = longRun[longRun.length - 1]
 const firstRunResult = tool('run-a', 'unique-run-result-a ' + 'r'.repeat(300))
@@ -260,16 +262,18 @@ const compactedLongRun = compactAgentPromptMessages(longRun, {
     compactionThreshold: 0.75,
     anchorFromIndex: longRun.indexOf(longTask),
 })
-check('the current task and steering survive while old run output folds',
+check('current task, steering, and tool evidence survive while old history folds',
     compactedLongRun.includes(longTask) && compactedLongRun.includes(steer)
-    && !compactedLongRun.includes(firstRunResult))
+    && compactedLongRun.includes(firstRunResult)
+    && compactedLongRun.some(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+    && !compactedLongRun.includes(oldHistory[0]))
 check('long-run folding keeps tool call/result pairs valid',
     toolPairsBalanced(compactedLongRun))
 check('long-run folding stays within budget',
     estimateAgentMessagesTokens(compactedLongRun) <= Math.floor(8_000 * 0.75))
 
-// Assistant conclusions are the point of a long task: folding the bulky tool
-// traffic must not also fold away what the model already established.
+// Assistant conclusions are the point of a long task: folding old narrative
+// must not fold away what the model already established or the tool evidence.
 const noteRun: AgentChatMessage[] = [system('rules'), ...oldHistory, user('LONG TASK')]
 const noteTask = noteRun[noteRun.length - 1]
 const taskNote = assistant('已确认的关键结论：接口 X 的字段 Y 必填（不能丢）')
@@ -285,12 +289,14 @@ const compactedNote = compactAgentPromptMessages(noteRun, {
 })
 check('assistant conclusions from the current run stay verbatim',
     compactedNote.includes(taskNote))
-check('the current run still folds its tool traffic',
+check('the current run keeps its tool evidence while old history folds',
     compactedNote.some(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+    && compactedNote.find(message => message.tool_call_id === 'note-0')?.content
+        === 'note-result-0 ' + 'r'.repeat(300)
     && compactedNote.length < noteRun.length)
 
-// A folded tool step must still say which source it touched and with which
-// arguments, so a fact can be recovered by a targeted re-read later.
+// A tool step is never replaced by a digest: the call (with its arguments)
+// and the full result stay in the request verbatim.
 const locatorCall: AgentChatMessage = {
     role: 'assistant',
     content: '',
@@ -324,13 +330,13 @@ const compactedLocator = compactAgentPromptMessages(locatorHistory, {
     chunkMessages: 2,
     anchorFromIndex: locatorHistory.indexOf(locatorCurrent),
 })
-const locatorDigest = compactedLocator.find(message =>
-    message.name === AGENT_CONTEXT_FOLDED_NAME
-    && (message.content ?? '').includes('readPluginProjectFile'))
-check('folded tool steps keep the tool name and argument locator',
-    !!locatorDigest
-    && locatorDigest.content!.includes('agentTools.ts')
-    && locatorDigest.content!.includes('offset'))
+const locatorTool = compactedLocator.find(message => message.tool_call_id === 'loc-1')
+check('a tool call and its full result survive compaction verbatim',
+    compactedLocator.includes(locatorCall)
+    && locatorTool?.content === locatorResult.content)
+check('old narrative still folds around the preserved tool step',
+    compactedLocator.some(message => message.name === AGENT_CONTEXT_FOLDED_NAME)
+    && !compactedLocator.includes(oldHistory[0]))
 check('the task instruction still survives the locator fold',
     compactedLocator.includes(locatorCurrent))
 

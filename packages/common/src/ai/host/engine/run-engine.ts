@@ -1416,9 +1416,10 @@ export class AgentRunEngine {
     }
 
     /**
-     * Deterministic degradation for a checkpoint that exceeds the host cap:
-     * drop multimodal parts (text fallback stays), empty the scratchpad, then
-     * truncate long message bodies in two passes. Message count is preserved so
+     * Deterministic degradation for a checkpoint that exceeds the host cap.
+     * Tool results and the tool_calls that produced them are immutable evidence
+     * and stay verbatim; only narrative messages lose multimodal parts and have
+     * long bodies truncated in two passes. Message count is preserved so
      * `inputMessageCount` (the projection boundary) stays valid.
      */
     private compactStateForCheckpoint(
@@ -1432,7 +1433,7 @@ export class AgentRunEngine {
             scratchpad: state.scratchpad,
             messages: state.messages.map(message => {
                 const next: AgentChatMessage = { ...message }
-                delete next.contentParts
+                if (message.role !== 'tool') delete next.contentParts
                 if (message.tool_calls) {
                     next.tool_calls = message.tool_calls.map(call => ({
                         ...call,
@@ -1451,23 +1452,12 @@ export class AgentRunEngine {
         if (bytes() <= targetBytes) return copy
         for (const limit of [8_000, 1_000]) {
             for (const message of copy.messages) {
+                // A tool result is the model's factual evidence; never shorten
+                // it or its tool_calls arguments, even when the checkpoint is
+                // over the host cap. The local state store chunks large runs.
+                if (message.role === 'tool') continue
                 if (typeof message.content === 'string' && message.content.length > limit) {
                     message.content = message.content.slice(0, limit) + '\n…[已截断以保存检查点]'
-                }
-                if (message.tool_calls) {
-                    for (const call of message.tool_calls) {
-                        const args = call.function?.arguments
-                        if (typeof args === 'string' && args.length > limit) {
-                            // A sliced JSON string is not JSON: a restored run
-                            // would send an invalid tool call. Keep a valid
-                            // marker instead; the original call stays in the
-                            // live state and finalize payload.
-                            call.function!.arguments = JSON.stringify({
-                                __truncated: true,
-                                originalLength: args.length,
-                            })
-                        }
-                    }
                 }
             }
             if (bytes() <= targetBytes) return copy

@@ -9,6 +9,7 @@ import {
 import React, { useEffect, useState } from "react";
 import { Login } from "../Login";
 import { SignUpForm } from "../SignUp";
+import { AuthBrandPanel, AuthDialogMobileBrand } from "./brand-panel";
 
 export type AuthDialogMode = "signin" | "signup";
 
@@ -40,7 +41,7 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-[420px] gap-0 overflow-hidden p-0">
+            <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] w-[calc(100%-1.5rem)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 shadow-none sm:rounded-2xl lg:max-w-[860px] lg:flex-row">
                 <DialogHeader className="sr-only">
                     <DialogTitle>
                         {mode === "signin" ? t("auth.login.title") : t("auth.signup.title")}
@@ -49,24 +50,33 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
                         {mode === "signin" ? t("auth.login.subtitle") : t("auth.signup.subtitle")}
                     </DialogDescription>
                 </DialogHeader>
-                {mode === "signin" ? (
-                    <Login
-                        embedded
-                        onSwitchToSignUp={() => setMode("signup")}
-                        onSuccess={() => {
-                            onOpenChange(false);
-                            // Stay on the current local route; reloading only lets
-                            // Layout pick up the optional cloud identity.
-                            window.location.reload();
-                        }}
-                    />
-                ) : (
-                    <SignUpForm
-                        embedded
-                        onSwitchToSignIn={() => setMode("signin")}
-                        onSuccess={() => setMode("signin")}
-                    />
-                )}
+                <AuthBrandPanel mode={mode} />
+                {/* The form column is the only scroll container, so switching between
+                    sign-in and sign-up remounts it and resets the scroll position. */}
+                <div
+                    key={mode}
+                    className="min-h-0 flex-1 overflow-y-auto bg-background"
+                >
+                    <AuthDialogMobileBrand />
+                    {mode === "signin" ? (
+                        <Login
+                            embedded
+                            onSwitchToSignUp={() => setMode("signup")}
+                            onSuccess={() => {
+                                onOpenChange(false);
+                                // Stay on the current local route; reloading only lets
+                                // Layout pick up the optional cloud identity.
+                                window.location.reload();
+                            }}
+                        />
+                    ) : (
+                        <SignUpForm
+                            embedded
+                            onSwitchToSignIn={() => setMode("signin")}
+                            onSuccess={() => setMode("signin")}
+                        />
+                    )}
+                </div>
             </DialogContent>
         </Dialog>
     );

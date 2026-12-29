@@ -376,6 +376,7 @@ async function checkRealBitableDeclarationResolves(): Promise<void> {
         'updateBitableRecord', 'deleteBitableRecords', 'addBitableField',
         'updateBitableField', 'deleteBitableField', 'addBitableView',
         'updateBitableView', 'deleteBitableView', 'switchBitableView',
+        'getBitableRecordContent', 'updateBitableRecordContent',
     ]
     const tools = [...required, ...optional].map(name => legacyTool(name))
     const skill = {
@@ -414,8 +415,8 @@ async function checkRealBitableDeclarationResolves(): Promise<void> {
 
     assert(loaded.success, `load_skill('bitable') must work: ${JSON.stringify(loaded)}`)
     assert.equal(loaded.skill, 'bitable-skill')
-    assert.equal(loaded.activateTools.length, 15,
-        'all 15 bitable tools must arrive, not only the ones the model guessed')
+    assert.equal(loaded.activateTools.length, 17,
+        'all 17 bitable tools must arrive, not only the ones the model guessed')
     for (const name of required) {
         const spec = loaded.activateTools.find((item: any) => item.name === name)
         assert(!!spec && !!spec.inputSchema, `${name} must arrive with its schema`)

@@ -27,9 +27,11 @@ function checkEqual(name: string, actual: unknown, expected: unknown): void {
 /** Minimal in-memory StorageService with the semantics the ledger relies on. */
 class MemoryStorage {
     readonly entries = new Map<string, unknown>();
+    readonly reads: string[] = [];
 
     async get(namespace: string, key: string) {
         const keyAll = `${namespace}/${key}`;
+        this.reads.push(keyAll);
         return this.entries.has(keyAll) ? { value: this.entries.get(keyAll) } : null;
     }
 
@@ -52,9 +54,22 @@ class MemoryStorage {
         };
     }
 
-    async batch(operations: Array<{ key?: string; value?: unknown }>): Promise<{ written: number; deleted: number }> {
-        for (const op of operations) if (op.key) this.entries.set(`app.agent/${op.key}`, op.value);
-        return { written: operations.length, deleted: 0 };
+    async batch(
+        operations: Array<{ type?: string; key?: string; value?: unknown }>,
+    ): Promise<{ written: number; deleted: number }> {
+        let written = 0;
+        let deleted = 0;
+        for (const op of operations) {
+            if (!op.key) continue;
+            if (op.type === "delete") {
+                this.entries.delete(`app.agent/${op.key}`);
+                deleted += 1;
+            } else {
+                this.entries.set(`app.agent/${op.key}`, op.value);
+                written += 1;
+            }
+        }
+        return { written, deleted };
     }
 
     async delete(namespace: string, key: string): Promise<boolean> {
@@ -231,6 +246,59 @@ async function main(): Promise<void> {
         "a large chunked run is still found by the active-run scan",
         active.some((run) => run.runId === big.runId),
         active.map((run) => run.runId),
+    );
+
+    console.log("\nActive-run index");
+    check(
+        "an active run has a compact index row",
+        storage.entries.has(`app.agent/active-run/${big.runId}`),
+        [...storage.entries.keys()].filter((key) => key.startsWith("app.agent/active-run/")),
+    );
+    // Simulate data written before the index existed: drop both the index row
+    // and the backfill marker, then a fresh instance must rebuild it without
+    // needing an active run to be re-written.
+    storage.entries.delete(`app.agent/active-run/${big.runId}`);
+    storage.entries.delete("app.agent/meta/active-run-index");
+    const legacy = new LocalAgentState(storage as unknown as StorageService, { now });
+    const legacyActive = await legacy.listActiveRuns();
+    check(
+        "a pre-index active run is backfilled exactly once",
+        legacyActive.some((run) => run.runId === big.runId),
+        legacyActive.map((run) => run.runId),
+    );
+    check(
+        "the backfill is marked complete",
+        storage.entries.get("app.agent/meta/active-run-index") === 1,
+        storage.entries.get("app.agent/meta/active-run-index"),
+    );
+    // The big run was never claimed, so use the normal claim path before
+    // terminating it; the index must disappear with the terminal status.
+    const bigClaim = await legacy.claimRun(big.runId, { hostId } as any);
+    await legacy.appendEvents(big.runId, {
+        runId: big.runId,
+        hostId,
+        fencingToken: bigClaim.lease.fencingToken,
+        batchId: "big-batch-2",
+        baseSeq: 0,
+        events: [{ type: "run.cancelled" }],
+    } as any);
+    check(
+        "a terminal run is removed from the index",
+        !storage.entries.has(`app.agent/active-run/${big.runId}`),
+        [...storage.entries.keys()].filter((key) => key.startsWith("app.agent/active-run/")),
+    );
+    const afterTerminal = await legacy.listActiveRuns();
+    check(
+        "terminal runs are not rediscovered",
+        !afterTerminal.some((run) => run.runId === big.runId),
+        afterTerminal.map((run) => run.runId),
+    );
+    storage.reads.length = 0;
+    await new LocalAgentState(storage as unknown as StorageService, { now }).listActiveRuns();
+    check(
+        "active-run discovery never reads a full run record after the backfill",
+        !storage.reads.some((key) => key.startsWith("app.agent/run/")),
+        storage.reads.filter((key) => key.startsWith("app.agent/run/")),
     );
 
     console.log("\n" + pass + " passed, " + fail + " failed");

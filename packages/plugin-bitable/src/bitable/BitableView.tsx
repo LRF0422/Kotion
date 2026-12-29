@@ -133,6 +133,20 @@ export const BitableView: React.FC<NodeViewProps> = (props) => {
         [actions.processedData]
     );
 
+    // The drawer's record is a snapshot taken when it was opened. Agent tools
+    // (and undo/redo) dispatch editor transactions that update the node attrs
+    // without going through setSelectedRecord, so resolve the row from the live
+    // attrs. Otherwise the open panel would keep showing stale content until the
+    // user closed and reopened it.
+    const liveSelectedRecord = useMemo(() => {
+        if (!selectedRecord) return null;
+        return (
+            (attrs.data || []).find(
+                (record) => String(record.id) === String(selectedRecord.id)
+            ) ?? selectedRecord
+        );
+    }, [attrs.data, selectedRecord]);
+
     // View routing — memoized so the (expensive) view subtrees can bail out of
     // re-renders triggered by unrelated state such as dialogs or the toolbar.
     const viewProps = useMemo(
@@ -291,8 +305,8 @@ export const BitableView: React.FC<NodeViewProps> = (props) => {
 
             {/* Record detail drawer */}
             <RecordDetailDrawer
-                open={selectedRecord !== null}
-                record={selectedRecord}
+                open={liveSelectedRecord !== null}
+                record={liveSelectedRecord}
                 fields={attrs.fields}
                 recordIds={recordIds}
                 onClose={handleCloseRecordDetail}

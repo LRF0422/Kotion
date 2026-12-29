@@ -13,14 +13,15 @@
  * Nothing here is persisted; `state.messages` / checkpoints keep the full
  * conversation and the UI still reads the projector's transcript.
  *
- * Tiers, mirroring the server-side policy:
- *   1. replace the oldest non-essential chunks with stable per-chunk digests
- *      until the message budget fits (chunk boundaries are anchored to the
- *      start of the history, so folds are append-only across turns);
- *   2. prune over-sized tool results (head + marker + tail) — only when the
- *      retained tail still cannot fit, because a tool result the model just
- *      received must not lose its middle while the window has room for it;
- *   3. cap any single message that alone cannot fit.
+ * Tiers:
+ *   1. tool results are immutable evidence: every `tool` message and the
+ *      assistant tool_calls that produced it stay verbatim in every request,
+ *      so a fact the agent already obtained can never be lost to compaction;
+ *   2. replace the oldest non-essential chunks of *narrative* (old user /
+ *      assistant text, not tool evidence) with stable per-chunk digests until
+ *      the message budget fits (chunk boundaries are anchored to the start of
+ *      the history, so folds are append-only across turns);
+ *   3. cap any single oversized non-tool message that alone cannot fit.
  *
  * The current run's user turn and any later user steering turns are pinned
  * (the engine passes its input boundary as an anchor), while older output of
@@ -34,7 +35,7 @@
 import type { AgentChatMessage, AgentToolSpec } from '../agent/types'
 
 export const AGENT_CONTEXT_DEFAULTS = {
-    /** Hard budget for the prompt (system + history + tool schemas). */
+    /** Soft budget target (system + history + tool schemas); tool evidence is never cut to meet it. */
     maxContextTokens: 60_000,
     /** Compact once the estimated prompt exceeds this fraction of the window. */
     compactionThreshold: 0.75,
@@ -45,8 +46,6 @@ export const AGENT_CONTEXT_DEFAULTS = {
      * turns. The last chunk is always kept verbatim.
      */
     chunkMessages: 16,
-    /** A tool result longer than this (characters) is head/tail pruned. */
-    toolResultMaxChars: 12_000,
     /** Character cap for the folded-history digest. */
     digestMaxChars: 3_200,
     /** Per-line clipping inside the digest. */
@@ -57,7 +56,6 @@ export interface AgentContextCompactionOptions {
     maxContextTokens?: number
     compactionThreshold?: number
     chunkMessages?: number
-    toolResultMaxChars?: number
     digestMaxChars?: number
     /** Tools offered to the model; their rendered schemas count toward the window. */
     tools?: readonly AgentToolSpec[]
@@ -265,9 +263,11 @@ function buildDigest(
  * Latest context block per name, plus every tool group that carries a skill /
  * tool discovery payload. Those messages are the only copy of the currently
  * loaded capabilities, so losing them breaks later tool calls and skill
- * instructions. Inside the current run, user instructions and assistant
- * conclusions also stay verbatim: they are the task's working memory, while
- * bulky tool results are what compression is allowed to fold.
+ * instructions. Tool results and their assistant tool_calls are pinned too:
+ * they are the factual evidence of the run and must never be summarized,
+ * truncated, or disconnected from their call. Inside the current run, user
+ * instructions and assistant conclusions also stay verbatim: they are the
+ * task's working memory, while only old narrative is foldable.
  */
 function collectEssentialIndices(
     messages: readonly AgentChatMessage[],
@@ -291,6 +291,16 @@ function collectEssentialIndices(
         let end = index
         while (end + 1 < messages.length && messages[end + 1].role === 'tool') end++
         for (let cursor = start; cursor <= end; cursor++) essential.add(cursor)
+    }
+    // Tool evidence is immutable. Pin every tool result together with the
+    // assistant message that issued its tool_calls, so folding a chunk can
+    // never shorten a result or leave an orphaned tool message.
+    for (let index = 1; index < messages.length; index++) {
+        const message = messages[index]
+        if (message.role === 'tool'
+            || (message.role === 'assistant' && (message.tool_calls?.length ?? 0) > 0)) {
+            essential.add(index)
+        }
     }
     if (anchorFromIndex !== undefined) {
         const from = Math.min(messages.length - 1, Math.max(1, anchorFromIndex))
@@ -361,20 +371,6 @@ function materializeChunks(
     return out
 }
 
-function pruneToolResults(
-    messages: readonly AgentChatMessage[],
-    maxChars: number,
-): AgentChatMessage[] {
-    const out = messages.slice()
-    for (let index = 1; index < out.length; index++) {
-        const message = out[index]
-        if (message.role !== 'tool' || typeof message.content !== 'string') continue
-        if (message.content.length <= maxChars || isDiscoveryPayload(message)) continue
-        out[index] = { ...message, content: capContent(message.content, maxChars) }
-    }
-    return out
-}
-
 /**
  * Compact one model-request message list.
  *
@@ -383,11 +379,10 @@ function pruneToolResults(
  * the history, so a chunk folded in one request keeps exactly the same digest
  * in every later request. The final chunk is always kept verbatim.
  *
- * A request that already fits is returned untouched: pruning a tool result is
- * a last-resort budget fallback, not a permanent truncation. Pruning first
- * (as this gate used to) meant a page returned by a read tool had its middle
- * silently dropped even when the model had context to spare — the model then
- * saw an incomplete file and kept re-reading the same source.
+ * A request that already fits is returned untouched. Tool results are never
+ * shortened at any budget: if tool evidence alone keeps the prompt above the
+ * soft threshold, the request keeps that evidence and the provider's real
+ * context window is the only hard limit.
  */
 export function compactAgentPromptMessages(
     messagesInput: readonly AgentChatMessage[],
@@ -441,19 +436,13 @@ export function compactAgentPromptMessages(
         selected = materializeChunks(messages, essential, chunks, digests, maxFold)
     }
     if (estimateAgentMessagesTokens(selected) <= budget) return selected
-    // Folding all foldable history still left the retained tail over budget:
-    // now (and only now) shorten over-sized tool results, then cap whatever
-    // remains.
-    const pruned = pruneToolResults(
-        selected,
-        options.toolResultMaxChars ?? AGENT_CONTEXT_DEFAULTS.toolResultMaxChars,
-    )
-    return estimateAgentMessagesTokens(pruned) > budget
-        ? capOversizedMessages(pruned, budget)
-        : pruned
+    // Folding all foldable narrative still left the prompt over budget.
+    // Tool evidence stays verbatim; only an oversized non-tool message (a
+    // giant paste, for example) may be capped.
+    return capOversizedMessages(selected, budget)
 }
 
-/** Last resort: one huge paste/tool dump cannot own the whole window. */
+/** Last resort: one huge non-tool paste cannot own the whole window. */
 function capOversizedMessages(
     messages: AgentChatMessage[],
     budgetTokens: number,
@@ -463,7 +452,9 @@ function capOversizedMessages(
     const out = messages.slice()
     for (let index = 1; index < out.length; index++) {
         const message = out[index]
-        if (message.role === 'system' || isDiscoveryPayload(message)) continue
+        // Tool results are evidence and are never rewritten here. Their
+        // assistant tool_calls stay paired with them untouched.
+        if (message.role === 'system' || message.role === 'tool' || isDiscoveryPayload(message)) continue
         if (typeof message.content === 'string' && message.content.length > maxChars) {
             out[index] = { ...message, content: capContent(message.content, maxChars) }
             changed = true

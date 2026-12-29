@@ -520,3 +520,17 @@ Use the centralized logger from `@kn/common`:
 import { logger } from '@kn/common';
 logger.info('message');
 ```
+
+## 主题配色 / Agent 配色
+
+`@kn/ui` 的配色引擎（`components/theme/`）支持内置预设 + 完整自定义主题
+（`ColorScheme.customThemes`，`MANAGED_VARS` 覆盖表面/正文/主色/侧栏/图表等颜色变量），
+`deriveThemeFromBase` 可从种子色派生完整的浅色/深色可读配色。
+`packages/plugin-theme` 注册了 `getThemeScheme` / `deriveThemePalette` /
+`applyGeneratedTheme` / `saveCustomTheme` / `selectThemePreset` / `setThemeAccent` /
+`deleteCustomTheme` 工具和 `theme-color-design` 技能；设置面板另有「AI 配色」入口
+（插件受控 run，写操作走审批）。改配色逻辑时优先改引擎里的共用写入函数，
+不要在设置 UI 或工具里各自拼 scheme；设置面板文案统一走 `useTranslation()`，
+资源在 `packages/plugin-theme/src/locales.ts`（`theme` 命名空间，en/zh），
+设置项 `label` / `description` 也使用 i18n key。详见 [docs/THEME_AGENT.md](docs/THEME_AGENT.md)；
+自测 `pnpm --filter @kn/ui check:theme`。

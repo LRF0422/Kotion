@@ -1,7 +1,7 @@
 {
   "name": "@kn/plugin-theme",
   "version": "0.0.16",
-  "description": "Theme color scheme plugin — preset palettes and primary-color customization",
+  "description": "Theme color scheme plugin — preset palettes, full custom themes, primary-color customization, and agent-assisted theming",
   "main": "src/index.tsx",
   "publishConfig": {
     "main": "dist/index.js",

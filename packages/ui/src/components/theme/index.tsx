@@ -91,6 +91,7 @@ export function ThemeProvider({
 // Re-export the color-scheme engine + hook so they ship as part of `@kn/ui`
 // (@kn/ui → ./components → ./theme).
 export * from "./color-scheme"
+export * from "./palette"
 export * from "./use-color-scheme"
 export * from "./use-resolved-theme"
 export * from "./ui-style"

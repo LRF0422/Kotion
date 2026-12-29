@@ -374,8 +374,9 @@ export function Login({ embedded = false, onSuccess, onSwitchToSignUp }: LoginPr
             {/* Right Side - Login Form */}
             <div className={embedded ? "w-full bg-background px-6 py-8 sm:px-8" : "flex items-center justify-center py-12 px-6 sm:px-8 bg-background border-l border-border"}>
                 <div className="mx-auto w-full max-w-[340px] space-y-7 animate-fade-in">
-                    {/* Mobile Logo (shown on small screens only) */}
-                    <div className={embedded ? "text-center mb-6" : "lg:hidden text-center mb-6"}>
+                    {/* Mobile Logo (shown on small screens only). The embedded dialog
+                        renders its own brand header above the form instead. */}
+                    <div className={embedded ? "hidden" : "lg:hidden text-center mb-6"}>
                         <h2 className="text-xl font-semibold tracking-tight">Knowledge</h2>
                     </div>
 
@@ -619,4 +620,3 @@ export function Login({ embedded = false, onSuccess, onSwitchToSignUp }: LoginPr
         </div>
     )
 }
-

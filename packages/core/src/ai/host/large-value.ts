@@ -7,7 +7,7 @@
  * manifest. A new generation is written before the manifest flips, so a crash
  * never leaves the current value pointing at half-written chunks.
  */
-import type { StorageService } from "@kn/common";
+import type { StorageBatchOperation, StorageService } from "@kn/common";
 
 const DIRECT_LIMIT_BYTES = 1_000_000;
 const CHUNK_BYTES = 256 * 1024;
@@ -17,6 +17,19 @@ interface ChunkManifest {
     __large: true;
     generation: string;
     chunks: number;
+}
+
+/**
+ * Extra keys that must become visible at the same moment as the primary value.
+ *
+ * Derived indexes (for example the active-run index) live in their own keys:
+ * writing them in a second call leaves a window where the primary value and
+ * the index disagree, which a crash would make permanent. Folding them into
+ * the manifest flip keeps the two in lockstep on the SQLite backend.
+ */
+export interface LargeValueCompanion {
+    set?: ReadonlyArray<{ key: string; value: unknown }>;
+    delete?: readonly string[];
 }
 
 const isManifest = (value: unknown): value is ChunkManifest =>
@@ -44,6 +57,21 @@ async function deleteChunks(
         await storage.delete(namespace, chunkKey(key, manifest.generation, index));
     }
 }
+
+const companionOperations = (
+    namespace: string,
+    companion: LargeValueCompanion | undefined,
+): StorageBatchOperation[] => {
+    if (!companion) return [];
+    const operations: StorageBatchOperation[] = [];
+    for (const entry of companion.set ?? []) {
+        operations.push({ type: "set", namespace, key: entry.key, value: entry.value });
+    }
+    for (const key of companion.delete ?? []) {
+        operations.push({ type: "delete", namespace, key });
+    }
+    return operations;
+};
 
 export async function getLargeValue<T>(
     storage: StorageService,
@@ -88,17 +116,32 @@ export async function setLargeValue<T>(
     namespace: string,
     key: string,
     value: T,
+    companion?: LargeValueCompanion,
 ): Promise<void> {
     const previous = await storage.get<unknown>(namespace, key);
     const previousManifest = previous && isManifest(previous.value) ? previous.value : null;
+    const extra = companionOperations(namespace, companion);
+    const commit = async (primary: unknown): Promise<void> => {
+        if (extra.length > 0 && typeof storage.batch === "function") {
+            await storage.batch([{ type: "set", namespace, key, value: primary }, ...extra]);
+            return;
+        }
+        await storage.set(namespace, key, primary);
+        // Minimal test doubles may not implement batch(). Losing atomicity is
+        // acceptable there; the desktop SQLite backend always has it.
+        for (const operation of extra) {
+            if (operation.type === "delete") await storage.delete(namespace, operation.key);
+            else await storage.set(namespace, operation.key, operation.value);
+        }
+    };
     const json = JSON.stringify(value);
     if (json === undefined) {
-        await storage.set(namespace, key, value);
+        await commit(value);
         return;
     }
     const bytes = new TextEncoder().encode(json);
     if (bytes.length <= DIRECT_LIMIT_BYTES) {
-        await storage.set(namespace, key, value);
+        await commit(value);
         if (previousManifest) await deleteChunks(storage, namespace, key, previousManifest);
         return;
     }
@@ -118,7 +161,7 @@ export async function setLargeValue<T>(
         chunks += 1;
         start = end;
     }
-    await storage.set(namespace, key, {
+    await commit({
         __large: true,
         generation,
         chunks,

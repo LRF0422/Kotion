@@ -99,7 +99,7 @@ export const MobileTabBar: React.FC = () => {
                 key: "spaces",
                 label: t("mobileTabBar.spaces"),
                 icon: <LayoutGrid className="h-5 w-5" />,
-                match: ["/all-spaces", "/spaces", "/space-detail"],
+                match: ["/docs", "/all-spaces", "/spaces", "/space-detail"],
                 onPress: () => go("/all-spaces"),
             },
             {

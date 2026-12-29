@@ -1,5 +1,6 @@
 import { z } from "@kn/ui";
 import { Editor } from "@kn/editor";
+import { parseMarkdownToNodes } from "@kn/common";
 import { FieldType, ViewType, ChartType, FieldConfig, ViewConfig, BitableAttrs } from "../types";
 import { generateFieldId, generateViewId } from "../utils/id";
 import { createRecords, sanitizeRecordValues } from "../utils/record";
@@ -18,6 +19,14 @@ import {
     buildDefaultViews,
     processInitialData,
 } from "./tools/helpers";
+import {
+    appendRecordContentWithNodes,
+    isRecordContentEmpty,
+    prependRecordContentWithNodes,
+    recordContentToMarkdown,
+    replaceRecordContentWithNodes,
+    type RecordContentNode,
+} from "../utils/recordContent";
 
 /**
  * Bitable Tool Definitions for AI Agent
@@ -239,6 +248,37 @@ export const bitableTools = [
         },
     },
 
+    {
+        name: "getBitableRecordContent",
+        description:
+            "读取多维表格某条记录的正文富文本（记录详情面板底部的编辑区，保存在 record.content，不是表格里的列）。返回 Markdown 便于阅读；正文为空时 hasContent=false。",
+        inputSchema: z.object({
+            bitableIndex: z.number().describe("多维表格索引"),
+            recordId: z
+                .union([z.string(), z.number()])
+                .describe("记录ID，使用 getBitableData/queryBitableRecords 返回的 records[].id"),
+            includeJson: z.boolean().optional().describe("是否附带原始 Tiptap JSON，默认 false"),
+        }),
+        execute: (editor: Editor) => async (params: { bitableIndex: number; recordId: string | number; includeJson?: boolean }) => {
+            const bitable = findBitableByIndex(editor, params.bitableIndex);
+            if (!bitable) return { success: false, error: `找不到索引为 ${params.bitableIndex} 的多维表格` };
+
+            const record = (bitable.attrs.data || []).find(
+                (item) => String(item.id) === String(params.recordId)
+            );
+            if (!record) return { success: false, error: `找不到ID为 ${params.recordId} 的记录` };
+
+            const markdown = recordContentToMarkdown(record.content);
+            return {
+                success: true,
+                recordId: record.id,
+                hasContent: !isRecordContentEmpty(record.content),
+                markdown,
+                ...(params.includeJson && { content: record.content }),
+            };
+        },
+    },
+
     // ========================================================================
     // Insert Bitable Tools (deduplicated via buildFieldsConfig / buildDefaultViews)
     // ========================================================================
@@ -367,10 +407,13 @@ export const bitableTools = [
 
     {
         name: "updateBitableRecord",
-        description: "更新多维表格中的记录，更新数据的key可以使用字段标题或字段ID",
+        description:
+            "更新多维表格中的记录字段值（表格列），更新数据的key可以使用字段标题或字段ID。记录详情底部的正文富文本请用 updateBitableRecordContent。",
         inputSchema: z.object({
             bitableIndex: z.number().describe("多维表格索引"),
-            recordId: z.union([z.string(), z.number()]).describe("要更新的记录ID（通常是数字）"),
+            recordId: z
+                .union([z.string(), z.number()])
+                .describe("要更新的记录ID，使用 getBitableData/queryBitableRecords 返回的 records[].id"),
             updates: RecordDataSchema.describe("要更新的字段值，key可以是字段标题或ID"),
         }),
         execute: (editor: Editor) => async (params: { bitableIndex: number; recordId: string | number; updates: Record<string, any> }) => {
@@ -418,11 +461,87 @@ export const bitableTools = [
     },
 
     {
+        name: "updateBitableRecordContent",
+        description:
+            "写入多维表格某条记录的正文富文本（记录详情面板底部的编辑区，保存在 record.content，不是表格里的列）。markdown 参数使用 Markdown 文本；mode=replace 覆盖正文（默认，不影响该记录的其他字段），append 追加到现有正文末尾，prepend 插入到正文开头。修改表格列请用 updateBitableRecord。",
+        inputSchema: z.object({
+            bitableIndex: z.number().describe("多维表格索引"),
+            recordId: z
+                .union([z.string(), z.number()])
+                .describe("记录ID，使用 getBitableData/queryBitableRecords 返回的 records[].id"),
+            markdown: z.string().describe("要写入的正文内容，支持 Markdown（标题、列表、代码块、表格、链接等）"),
+            mode: z
+                .enum(["replace", "append", "prepend"])
+                .optional()
+                .describe("写入方式，默认 replace"),
+        }),
+        execute: (editor: Editor) => async (params: {
+            bitableIndex: number;
+            recordId: string | number;
+            markdown: string;
+            mode?: "replace" | "append" | "prepend";
+        }) => {
+            const bitable = findBitableByIndex(editor, params.bitableIndex);
+            if (!bitable) return { success: false, error: `找不到索引为 ${params.bitableIndex} 的多维表格` };
+
+            const existingData = bitable.attrs.data || [];
+            const record = existingData.find(
+                (item) => String(item.id) === String(params.recordId)
+            );
+            if (!record) return { success: false, error: `找不到ID为 ${params.recordId} 的记录` };
+
+            const mode = params.mode || "replace";
+            const nodes = parseMarkdownToNodes(params.markdown) as RecordContentNode[];
+            const nextContent =
+                mode === "replace"
+                    ? replaceRecordContentWithNodes(nodes)
+                    : mode === "append"
+                      ? appendRecordContentWithNodes(record.content, nodes)
+                      : prependRecordContentWithNodes(record.content, nodes);
+            if (!nextContent) {
+                return {
+                    success: false,
+                    error: "该记录现有正文不是标准 Tiptap 文档，无法安全追加；请先用 mode=replace 覆盖正文",
+                };
+            }
+
+            const updatedTime = new Date().toISOString();
+            const newData = existingData.map((item) =>
+                String(item.id) === String(record.id)
+                    ? { ...item, content: nextContent, updatedTime }
+                    : item
+            );
+            if (!updateBitableAttrs(editor, bitable.pos, { data: newData })) {
+                return { success: false, error: "写入失败：多维表格节点已不存在" };
+            }
+
+            // Read the stored value back so the result reflects what the editor
+            // will render, not just what this call intended to write.
+            const stored = newData.find((item) => String(item.id) === String(record.id));
+            const storedMarkdown = recordContentToMarkdown(stored?.content);
+            return {
+                success: true,
+                recordId: record.id,
+                mode,
+                hasContent: !isRecordContentEmpty(stored?.content),
+                characters: storedMarkdown.length,
+                preview:
+                    storedMarkdown.length > 200
+                        ? `${storedMarkdown.slice(0, 200)}…`
+                        : storedMarkdown,
+                updatedTime,
+            };
+        },
+    },
+
+    {
         name: "deleteBitableRecords",
         description: "删除多维表格中的一条或多条记录",
         inputSchema: z.object({
             bitableIndex: z.number().describe("多维表格索引"),
-            recordIds: z.array(z.union([z.string(), z.number()])).describe("要删除的记录ID列表（通常是数字）"),
+            recordIds: z
+                .array(z.union([z.string(), z.number()]))
+                .describe("要删除的记录ID列表，使用 records[].id"),
         }),
         execute: (editor: Editor) => async (params: { bitableIndex: number; recordIds: (string | number)[] }) => {
             const bitable = findBitableByIndex(editor, params.bitableIndex);

@@ -25,8 +25,8 @@
 `packages/core/src/ai/tools/session-audit-format.ts`，不依赖 React 或网络模块；
 `session-audit-tools.ts` 只负责 HTTP 客户端调用与工具声明。
 
-输出预算刻意控制在单个工具结果约 9–10k 字符内（客户端上下文压缩器在请求超预算时会把 12k
-以上的工具结果裁剪为头尾）。`readAgentSession` 使用 `nextFrom` 续读；不要跳过未读区间，也不要假定被截断的内容已看到。
+输出预算控制在单个工具结果约 9–10k 字符内，便于模型消费和续读（客户端上下文压缩器不会
+裁剪或改写工具结果原文）。`readAgentSession` 使用 `nextFrom` 续读；不要跳过未读区间，也不要假定被截断的内容已看到。
 
 ## 声明与技能
 

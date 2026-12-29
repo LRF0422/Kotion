@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react"
 import {
     ColorScheme,
-    PRESETS,
     ThemePreset,
+    getAllPresets,
     getColorScheme,
     setColorScheme,
     subscribe,
@@ -10,8 +10,9 @@ import {
 
 /**
  * React binding for the color-scheme engine. Returns the current scheme, the available
- * presets, and a setter. Any change re-renders all consumers and (via ThemeProvider's
- * subscription) re-applies the palette globally.
+ * presets (built-ins followed by user/agent-created themes), and a setter. Any change
+ * re-renders all consumers and (via ThemeProvider's subscription) re-applies the palette
+ * globally.
  */
 export function useColorScheme(): {
     scheme: ColorScheme
@@ -19,5 +20,5 @@ export function useColorScheme(): {
     setScheme: (next: ColorScheme) => void
 } {
     const scheme = useSyncExternalStore(subscribe, getColorScheme, getColorScheme)
-    return { scheme, presets: PRESETS, setScheme: setColorScheme }
+    return { scheme, presets: getAllPresets(scheme), setScheme: setColorScheme }
 }

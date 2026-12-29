@@ -259,7 +259,7 @@ export const SpaceHub: React.FC = () => {
         navigator.go({ to: `/space-detail/${spaceId}` })
     }, [navigator])
 
-    const handleGoBack = useCallback(() => navigator.go({ to: '/home' }), [navigator])
+    const handleGoBack = useCallback(() => navigator.go({ to: '/docs' }), [navigator])
 
     const handleRefresh = useCallback(() => {
         fetchSpaces()

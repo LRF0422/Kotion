@@ -1149,6 +1149,12 @@ console.log('\noversized checkpoint: degrade only the durable copy')
                 function: { name: 'read', arguments: JSON.stringify({ blob: 'z'.repeat(2_000) }) },
             }],
         },
+        {
+            role: 'tool',
+            tool_call_id: 'call-1',
+            name: 'read',
+            content: 't'.repeat(5_000),
+        },
     ]
     const compacted = (probe as any).compactStateForCheckpoint(state, 500)
 
@@ -1156,13 +1162,17 @@ console.log('\noversized checkpoint: degrade only the durable copy')
         state.messages[0].content === 'x'.repeat(5_000) &&
         state.messages[0].contentParts?.length === 1 &&
         state.messages[1].content === 'y'.repeat(5_000) &&
+        state.messages[2].content === 't'.repeat(5_000) &&
         state.scratchpad === 'keep me')
-    check('the checkpoint copy drops images and truncates long bodies',
+    check('the checkpoint copy drops images and truncates long narrative bodies',
         compacted.scratchpad === 'keep me' &&
         compacted.messages[0].contentParts === undefined &&
         compacted.messages[0].content.endsWith('…[已截断以保存检查点]') &&
-        compacted.messages[1].tool_calls[0].function.arguments.length < 2_000 &&
-        !!JSON.parse(compacted.messages[1].tool_calls[0].function.arguments))
+        compacted.messages[1].content.endsWith('…[已截断以保存检查点]'))
+    check('the checkpoint copy preserves tool results and tool-call arguments verbatim',
+        compacted.messages[2].content === 't'.repeat(5_000) &&
+        compacted.messages[1].tool_calls[0].function.arguments ===
+            JSON.stringify({ blob: 'z'.repeat(2_000) }))
 }
 
 {
