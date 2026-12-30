@@ -67,6 +67,8 @@ export {
     createToolApprovalRegistry,
     toolApprovals,
 } from './tool-approval'
+export * from './session-approval'
+export * from './approval-i18n'
 export type {
     PendingToolApproval,
     ToolApprovalListener,

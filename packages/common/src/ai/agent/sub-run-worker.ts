@@ -24,6 +24,7 @@ import type { ToolExecutionResult } from './tool-executor'
 import type { AgentRunStore } from './persistence'
 import type { AgentEvent, ResumePayload, RunView } from './types'
 import type { AgentStreamOptions } from './stream-budget'
+import type { ToolApprovalRequest } from '../types'
 
 /**
  * The slice of `AgentClient` this worker needs. Declared structurally so the
@@ -86,7 +87,8 @@ export interface SubRunWorkerOptions {
         callId: string,
         tool: string,
         args: Record<string, any>,
-        owner: string
+        owner: string,
+        requiredApproval?: ToolApprovalRequest
     ) => Promise<ToolExecutionResult>
     /** Tool-result journalling (crash safety), shared with the parent run. */
     store?: AgentRunStore
@@ -100,6 +102,8 @@ export interface SubRunWorkerOptions {
 interface ChildCall {
     tool: string
     args: Record<string, any>
+    /** Host-imposed confirmation for a call made after untrusted content. */
+    approvalRequired?: ToolApprovalRequest
 }
 
 interface ChildState {
@@ -346,7 +350,11 @@ export class SubRunWorker {
 
         switch (event.type) {
             case 'tool.requested':
-                state.knownCalls.set(event.callId, { tool: event.tool, args: safeParse(event.args) })
+                state.knownCalls.set(event.callId, {
+                    tool: event.tool,
+                    args: safeParse(event.args),
+                    ...(event.approvalRequired ? { approvalRequired: event.approvalRequired } : {}),
+                })
                 if (!state.queue.includes(event.callId)) state.queue.push(event.callId)
                 // The request itself is an announcement: an older run view cannot
                 // prune this call (the backend publishes the request before the
@@ -488,7 +496,11 @@ export class SubRunWorker {
             const view = await this.client.getRun(state.runId)
             const calls = new Map<string, ChildCall>()
             for (const pending of view.pendingTools ?? []) {
-                calls.set(pending.callId, { tool: pending.tool, args: safeParse(pending.argsJson) })
+                calls.set(pending.callId, {
+                    tool: pending.tool,
+                    args: safeParse(pending.argsJson),
+                    ...(pending.approvalRequired ? { approvalRequired: pending.approvalRequired } : {}),
+                })
             }
             const lastSeq = Number(view.lastSeq ?? 0)
             return {
@@ -524,7 +536,7 @@ export class SubRunWorker {
             }
             this.store?.saveToolStarted(runId, callId)
             await this.store?.flush?.()
-            const outcome = await this.executeTool(callId, call.tool, call.args, runId)
+            const outcome = await this.executeTool(callId, call.tool, call.args, runId, call.approvalRequired)
             this.store?.saveToolResult(runId, callId, outcome)
             return outcome
         } catch (error: any) {

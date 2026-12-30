@@ -5,7 +5,8 @@ import type { DesktopDirEntry, DesktopFileStat, DesktopFileResult } from './fs'
 import type { DesktopTrafficLightPosition } from './window'
 import type { DesktopCaptureSourceType, DesktopCaptureRect, DesktopRegionContext, DesktopRegionResult, DesktopCaptureSource } from './capture'
 import type { DesktopHttpRequest, DesktopNetPolicy, DesktopHttpResponse } from './http'
-import type { DesktopNetSocketOpenOptions, DesktopNetSocketSession, DesktopNetSocketWriteOptions, DesktopNetSocketCloseOptions } from './net'
+import type { DesktopNetSocketOpenOptions, DesktopNetSocketStartTlsOptions, DesktopNetSocketSession, DesktopNetSocketWriteOptions, DesktopNetSocketCloseOptions } from './net'
+import type { DesktopSqliteOpenOptions, DesktopSqliteSession, DesktopSqliteQueryOptions, DesktopSqliteQueryResult, DesktopSqliteExecOptions, DesktopSqliteExecResult } from './sqlite'
 import type { DesktopBrowserOpenOptions, DesktopBrowserOpenResult, DesktopOAuthStartOptions, DesktopOAuthCallbackSession, DesktopOAuthCallbackResult } from './browser'
 import type { DesktopSecretMetadata, DesktopSecretEntry, DesktopSecretSetOptions, DesktopSecretKeyOptions, DesktopSecretNamespaceInfo, DesktopSecretMutationResult } from './secrets'
 import type { DesktopNotificationOptions, DesktopNotificationResult } from './notifications'
@@ -59,9 +60,17 @@ export interface DesktopCapabilityContract {
     'net.policy.set': { params: Partial<DesktopNetPolicy>; result: DesktopNetPolicy }
     // ---- net.socket: raw TCP / TLS streams ---------------------------------
     'net.socketOpen': { params: DesktopNetSocketOpenOptions; result: DesktopNetSocketSession }
+    /** Upgrade an open TCP session to TLS in place (STARTTLS). */
+    'net.socketStartTls': { params: DesktopNetSocketStartTlsOptions; result: DesktopNetSocketSession }
     'net.socketWrite': { params: DesktopNetSocketWriteOptions; result: boolean }
     'net.socketClose': { params: DesktopNetSocketCloseOptions; result: boolean }
     'net.socketSessions': { params?: void; result: DesktopNetSocketSession[] }
+    // ---- sqlite: SQLite engine over plugin-owned local database files ------
+    'sqlite.open': { params: DesktopSqliteOpenOptions; result: DesktopSqliteSession }
+    'sqlite.query': { params: DesktopSqliteQueryOptions; result: DesktopSqliteQueryResult }
+    'sqlite.exec': { params: DesktopSqliteExecOptions; result: DesktopSqliteExecResult }
+    'sqlite.close': { params: { sessionId: string }; result: boolean }
+    'sqlite.sessions': { params?: void; result: DesktopSqliteSession[] }
     // ---- shell: system browser + loopback OAuth redirect --------------------
     'shell.browserOpen': { params: DesktopBrowserOpenOptions; result: DesktopBrowserOpenResult }
     'shell.oauthStart': { params?: DesktopOAuthStartOptions; result: DesktopOAuthCallbackSession }

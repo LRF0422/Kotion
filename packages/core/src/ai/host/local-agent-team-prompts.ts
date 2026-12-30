@@ -2,6 +2,7 @@
  * Prompts for the local resident team. They mirror the server's TeamPrompts so
  * team tools, events and report-back instructions stay consistent offline.
  */
+import { escapeBoundaryTag } from "@kn/common";
 
 export interface TeamPromptMember {
     memberId: string
@@ -99,7 +100,7 @@ export function memberNote(team: TeamPromptTeam, member: TeamPromptMember, membe
 }
 
 function truncate(value: string, max: number): string {
-    const safe = value.replace(/<\/event-data>/g, "<\\/event-data>");
+    const safe = escapeBoundaryTag(value, "event-data");
     return safe.length <= max ? safe : safe.slice(0, max) + "…（已截断）";
 }
 

@@ -23,6 +23,13 @@ const copyPluginDevAssets = () => ({
     await Promise.all(
       childProcessAssets.map((file) => copyFile(resolve(from, file), resolve(to, file))),
     )
+    // The SQLite worker is a real file spawned with worker_threads. It stays a
+    // standalone .cjs next to the bundled main entry (and requires the external
+    // better-sqlite3), so it must be copied verbatim.
+    await copyFile(
+      resolve(__dirname, 'src/main/capabilities/sqlite-worker.cjs'),
+      resolve(__dirname, 'out/main/sqlite-worker.cjs'),
+    )
   },
 })
 

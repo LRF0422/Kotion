@@ -18,8 +18,10 @@ import {
     usePendingFormRequests,
     useRouteCacheActive,
     useTranslation,
+    useStorageScope,
     useWorkspaceAgent,
     useAgentArtifactTargetProvider,
+    HOST_APPROVAL_GRANT_NAMESPACE,
     type AgentArtifact,
     type AgentImageData,
     type AgentToolInvocation,
@@ -123,6 +125,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         setMessages,
         loadingTranscript,
         resetTranscript,
+        reloadTranscript,
     } = useSessionTranscript({
         sessionId,
         boundPageTitle: session?.targetPage?.title,
@@ -191,10 +194,12 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
 
     // A selected custom agent's guidance rides as per-turn context; the agent
     // prompt itself is backend-owned and selected from the `workspace` scope.
+    const hostApprovalStorage = useStorageScope(HOST_APPROVAL_GRANT_NAMESPACE)
     const { agent, send } = useWorkspaceAgent({
         conversationId: sessionId,
         mode: chatMode,
         customAgent: selectedAgent,
+        hostApprovalStorage,
         // The page shown in the kernel's side peek is the conversation's
         // document target, not just a preview. This also covers the refresh
         // case: the artifact is restored from session metadata before any tool
@@ -248,7 +253,11 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                 if (attachingRef.current) return
                 attachingRef.current = true
                 detachedRef.current = false
-                void agent.attach().finally(() => { attachingRef.current = false })
+                void agent.attach()
+                    .then(attached => {
+                        if (!attached) void reloadTranscript()
+                    })
+                    .finally(() => { attachingRef.current = false })
             }
             if (surfaceOwner === 'kernel') {
                 if (detachedRef.current && safe) reattach()
@@ -265,7 +274,7 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
             releaseAgentSurface(sessionId, 'kernel')
         }
     }, [
-        visible, surfaceOwner, sessionId, agent.attach, agent.detach,
+        visible, surfaceOwner, sessionId, agent.attach, agent.detach, reloadTranscript,
         state.phase, state.pendingToolIds, state.toolCalls,
     ])
 
@@ -282,8 +291,12 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
         if (attachingRef.current) return
         attachAttemptedRef.current = sessionId
         attachingRef.current = true
-        void agent.attach().finally(() => { attachingRef.current = false })
-    }, [visible, surfaceOwner, sessionId, state.phase, state.runId, agent.attach])
+        void agent.attach()
+            .then(attached => {
+                if (!attached) void reloadTranscript()
+            })
+            .finally(() => { attachingRef.current = false })
+    }, [visible, surfaceOwner, sessionId, state.phase, state.runId, agent.attach, reloadTranscript])
 
     // Route-cache eviction / plugin reload: do not leave a stale owner behind.
     useEffect(() => () => {
@@ -760,6 +773,8 @@ const KernelConversationActive: React.FC<KernelConversationActiveProps> = ({
                         onRemoveImage={handleRemoveImage}
                         visionSupported={modelVision.known ? modelVision.supportsVision : undefined}
                         visionModelLabel={selectedModel}
+                        sessionAutoApprove={agent.hostApprovalGranted}
+                        onSessionAutoApproveChange={agent.setHostApprovalGranted}
                     />
                     )}
                     {imageError && (

@@ -7,6 +7,8 @@
  */
 import type { AgentEvent } from '../../agent/types'
 import type { AgentRunEnvelope } from '../protocol'
+import { AGENT_HOST_ERRORS } from '../protocol'
+import { AgentStateError } from '../state-client'
 import type { LlmStreamEvent, LlmStreamRequest } from '../llm'
 import { AgentRunManager, toRunInput } from './run-manager'
 import { InMemoryAgentState } from './in-memory-state'
@@ -173,6 +175,51 @@ async function main(): Promise<void> {
         check('an evicted terminal run still replays its durable events',
             JSON.stringify(replayed.map(event => event.seq)) === JSON.stringify(expected),
             { replayed: replayed.map(event => event.seq), expected })
+    }
+
+    // ========================================================================
+    console.log('\nterminal run attached by a fresh manager')
+    // ========================================================================
+    {
+        const state = new InMemoryAgentState()
+        const first = managerFor(state, new ScriptedLlm([textScript('finished elsewhere')]))
+        const view = await first.createRun({
+            conversationId: 'conv-terminal-elsewhere',
+            messages: [{ role: 'user', content: 'hello' }],
+            tools: [],
+        })
+        await waitFor(() => first.getView(view.runId)?.status === 'COMPLETED')
+        // Model the real durable store's terminal transition: the in-memory
+        // fake does not fold terminal events into `run.status`, so set it here.
+        state.runs.get(view.runId)!.status = 'COMPLETED'
+
+        // Simulates a reload / a second surface: this manager has never driven
+        // the run, but the durable row is already terminal.
+        const second = managerFor(state, new ScriptedLlm([]))
+        const claim = state.claimRun.bind(state)
+        state.claimRun = async (runId, request) => {
+            if (runId === view.runId) {
+                throw new AgentStateError(AGENT_HOST_ERRORS.RUN_TERMINAL, 'run is terminal')
+            }
+            return claim(runId, request)
+        }
+        const attached = await second.attach(view.runId)
+        check('attach returns the durable terminal view instead of throwing RUN_TERMINAL',
+            attached?.status === 'COMPLETED')
+
+        // The UI's re-attach path streams directly (after getRun), without a
+        // manager.attach call, so exercise that route with its own fresh manager.
+        const third = managerFor(state, new ScriptedLlm([]))
+        const events = await collect(third.streamEvents(view.runId, 0), () => false)
+        check('streamEvents replays a finished run without claiming it',
+            events.some(event => event.type === 'run.completed')
+            && events.every((event, index) => event.seq === index + 1),
+            events.map(event => event.seq))
+        check('streaming a terminal run caches a terminal view',
+            third.getView(view.runId)?.status === 'COMPLETED')
+        const fourth = managerFor(state, new ScriptedLlm([]))
+        check('steering into a terminal run reports "not a target", not an error',
+            await fourth.sendMessage(view.runId, { content: 'too late' }) === false)
     }
 
     // ========================================================================

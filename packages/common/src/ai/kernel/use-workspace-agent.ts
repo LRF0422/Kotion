@@ -36,6 +36,7 @@ import {
 import { workspaceHomeSkill } from './surface-skills'
 import { useWorkspaceDocumentTarget } from './use-workspace-document'
 import { buildImageContentParts, type AgentImageData } from '../image/image-attachments'
+import type { HostApprovalGrantStorage } from '../agent/session-approval'
 
 export interface WorkspaceAgentOptions {
     /**
@@ -87,6 +88,8 @@ export interface WorkspaceAgentOptions {
      * `onBackgroundTaskSettled` — the host turns the note into a new turn.
      */
     onFormRequestAnswered?: (requests: FormRequestView[], note: string) => void
+    /** Host storage for the per-conversation prompt-injection gate grant. */
+    hostApprovalStorage?: HostApprovalGrantStorage
 }
 
 export interface WorkspaceAgentApi {
@@ -264,6 +267,7 @@ export function useWorkspaceAgent(options: WorkspaceAgentOptions = {}): Workspac
         // Filled forms arrive here the same way when no tool call is parked on
         // them (the user can answer from the unified inbox at any time).
         onFormRequestAnswered: options.onFormRequestAnswered,
+        hostApprovalStorage: options.hostApprovalStorage,
     })
 
     const send = useCallback(async (

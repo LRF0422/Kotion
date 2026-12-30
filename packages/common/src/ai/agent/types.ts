@@ -7,6 +7,7 @@
 
 import type { AgentContentPart } from '../image/agent-image-contract'
 import type { AgentGroundingReport } from '../host/engine/grounding'
+import type { ToolApprovalRequest } from '../types'
 
 export interface AgentToolCallInfo {
     id: string
@@ -91,6 +92,12 @@ export interface PendingToolCall {
      * attributes the call to that child's node.
      */
     subRunId?: string
+    /**
+     * Host-imposed confirmation for a mutating call made after the run has
+     * observed untrusted content. The surface must obtain this approval before
+     * executing the call (fail closed); the engine sets it, the tool does not.
+     */
+    approvalRequired?: ToolApprovalRequest
 }
 
 export interface RunView {
@@ -178,6 +185,13 @@ export interface CreateRunInput {
      * chats leave this unset.
      */
     skipTeamBinding?: boolean
+    /**
+     * The run starts with untrusted content already in its context (an external
+     * task/event, or a child of an already-tainted run). The engine treats this
+     * exactly like taint detected in history: later mutating tool calls need
+     * explicit approval. Normal user-initiated chats omit it.
+     */
+    untrustedContext?: boolean
     /**
      * Internal: this root run is a resident-team coordinator/member turn. The
      * engine adds the team tools and the manager routes `team_*` calls to the
@@ -442,7 +456,7 @@ export type AgentEvent =
     | { seq: number; type: 'step.started'; step: number }
     | { seq: number; type: 'text.delta'; content: string }
     | { seq: number; type: 'reasoning.delta'; content: string }
-    | { seq: number; type: 'tool.requested'; callId: string; tool: string; args: string; subRunId?: string; kind?: 'frontend' | 'backend' }
+    | { seq: number; type: 'tool.requested'; callId: string; tool: string; args: string; subRunId?: string; kind?: 'frontend' | 'backend'; approvalRequired?: ToolApprovalRequest }
     | { seq: number; type: 'tool.completed'; callId: string; tool: string; ok: boolean; result?: unknown; error?: string; durationMs?: number; subRunId?: string }
     | {
         seq: number

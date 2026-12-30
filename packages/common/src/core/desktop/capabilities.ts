@@ -39,9 +39,16 @@ export type DesktopCapability =
     // ---- net: raw TCP / TLS byte streams (the transport plugins build
     // application protocols on, e.g. a plugin's own IMAP/SMTP client) --------
     | 'net.socketOpen'
+    | 'net.socketStartTls'
     | 'net.socketWrite'
     | 'net.socketClose'
     | 'net.socketSessions'
+    // ---- sqlite: a real SQLite engine for plugin-owned local .db files -----
+    | 'sqlite.open'
+    | 'sqlite.query'
+    | 'sqlite.exec'
+    | 'sqlite.close'
+    | 'sqlite.sessions'
     // ---- shell: system browser + a loopback OAuth redirect listener --------
     | 'shell.browserOpen'
     | 'shell.oauthStart'

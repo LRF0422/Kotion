@@ -1,6 +1,7 @@
 import type { DesktopPlatform } from './platform'
 import type { DesktopCapability } from './capabilities'
 import type { NetBridge } from './net'
+import type { SqliteBridge } from './sqlite'
 import type { BrowserBridge } from './browser'
 import type { SecretBridge } from './secrets'
 import type { NotificationBridge } from './notifications'
@@ -73,6 +74,14 @@ export interface DesktopBridge {
      * host is a stronger capability than an HTTP request, so it always asks.
      */
     readonly net?: NetBridge
+    /**
+     * A real SQLite engine over plugin-owned local database files. Present on
+     * desktop builds that expose the `sqlite.*` capabilities; undefined on
+     * older builds and on the web. Paths go through the fs allowlist, writes
+     * need an explicit `readwrite`/`create` mode, and each session belongs to
+     * the window that opened it (closed when the window goes away).
+     */
+    readonly sqlite?: SqliteBridge
     /**
      * The system browser plus a loopback redirect listener, so a plugin can run
      * an OAuth authorization-code flow. Present on desktop builds that expose the

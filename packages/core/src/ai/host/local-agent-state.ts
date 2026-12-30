@@ -349,6 +349,7 @@ export class LocalAgentState implements AgentHostStateApi {
                 ...(request.maxSteps === undefined ? {} : { maxSteps: request.maxSteps }),
                 ...(request.noTools === undefined ? {} : { noTools: request.noTools }),
                 ...(request.teamRun ? { teamRun: true } : {}),
+                ...(request.untrustedContext ? { untrustedContext: true } : {}),
                 ...(request.nativeToolPolicy === undefined ? {} : { nativeToolPolicy: request.nativeToolPolicy }),
                 createdAt: now,
             };

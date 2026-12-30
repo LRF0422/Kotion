@@ -55,6 +55,10 @@ import type {
     DesktopTaskSnapshot,
     DesktopTaskEvent,
     NetBridge,
+    SqliteBridge,
+    DesktopSqliteOpenOptions,
+    DesktopSqliteQueryOptions,
+    DesktopSqliteExecOptions,
     NotificationBridge,
     SecretBridge,
     SshBridge,
@@ -312,6 +316,7 @@ const createSshBridge = (
 /** Capabilities the net.socket group adds; their presence gates {@link NetBridge}. */
 const NET_CAPABILITIES: DesktopCapability[] = [
     'net.socketOpen',
+    'net.socketStartTls',
     'net.socketWrite',
     'net.socketClose',
     'net.socketSessions',
@@ -332,10 +337,42 @@ const createNetBridge = (
 
     return {
         open: (options) => invoke('net.socketOpen', options),
+        startTls: (options) => invoke('net.socketStartTls', options),
         write: (options) => invoke('net.socketWrite', options),
         close: (options) => invoke('net.socketClose', options),
         sessions: () => invoke('net.socketSessions'),
         onEvent: (listener) => host.on('net', (value) => listener(value as DesktopNetSocketEvent)),
+    }
+}
+
+/** Capabilities the sqlite group adds; their presence gates {@link SqliteBridge}. */
+const SQLITE_CAPABILITIES: DesktopCapability[] = [
+    'sqlite.open',
+    'sqlite.query',
+    'sqlite.exec',
+    'sqlite.close',
+    'sqlite.sessions',
+]
+
+const createSqliteBridge = (
+    host: DesktopHostBridge,
+    capabilities: readonly string[],
+): SqliteBridge | undefined => {
+    if (!SQLITE_CAPABILITIES.some((capability) => capabilities.includes(capability))) {
+        // A host without the sqlite group (or a web build): `desktop.sqlite`
+        // stays undefined so a plugin degrades instead of throwing per call.
+        return undefined
+    }
+
+    const invoke = <C extends DesktopCapability>(capability: C, params?: unknown) =>
+        host.invoke(capability, params) as Promise<DesktopCapabilityContract[C]['result']>
+
+    return {
+        open: (options: DesktopSqliteOpenOptions) => invoke('sqlite.open', options),
+        query: (options: DesktopSqliteQueryOptions) => invoke('sqlite.query', options),
+        exec: (options: DesktopSqliteExecOptions) => invoke('sqlite.exec', options),
+        close: (options) => invoke('sqlite.close', options),
+        sessions: () => invoke('sqlite.sessions'),
     }
 }
 
@@ -555,6 +592,7 @@ export const createDesktopBridge = (): DesktopBridge | undefined => {
     const storage = createStorageBridge(host, capabilities)
     const ssh = createSshBridge(host, capabilities)
     const net = createNetBridge(host, capabilities)
+    const sqlite = createSqliteBridge(host, capabilities)
     const browser = createBrowserBridge(host, capabilities)
     const secrets = createSecretBridge(host, capabilities)
     const notifications = createNotificationBridge(host, capabilities)
@@ -578,6 +616,7 @@ export const createDesktopBridge = (): DesktopBridge | undefined => {
         ...(storage ? { storage } : {}),
         ...(ssh ? { ssh } : {}),
         ...(net ? { net } : {}),
+        ...(sqlite ? { sqlite } : {}),
         ...(browser ? { browser } : {}),
         ...(secrets ? { secrets } : {}),
         ...(notifications ? { notifications } : {}),

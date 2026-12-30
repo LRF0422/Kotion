@@ -38,6 +38,7 @@ import {
     buildPluginAgentToolSpecs,
     capabilityNeedsApproval,
     createConfiguredAgentClient,
+    escapeBoundaryTag,
     normalizeAgentScopes,
     normalizePluginAgentRunInput,
     notifyAgentSessionUpserted,
@@ -1444,9 +1445,9 @@ function taskJson(value: unknown): string {
     if (text.length > PLUGIN_TASK_MAX_PAYLOAD_CHARS) {
         text = text.slice(0, PLUGIN_TASK_MAX_PAYLOAD_CHARS) + '…（已截断）'
     }
-    // Escape any closing-tag-shaped suffix, including whitespace/case variants
+    // Escape any boundary-shaped occurrence, including whitespace/case variants
     // (`</task-data >`), so an untrusted field cannot terminate the block early.
-    return text.replace(/<\/task-data/gi, '<\\/task-data')
+    return escapeBoundaryTag(text, 'task-data')
 }
 
 /**

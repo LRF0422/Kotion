@@ -26,6 +26,7 @@ import {
     type PendingToolBatch,
 } from './tool-batch'
 import { parseToolArgs, type ResumePayload } from './types'
+import type { ToolApprovalRequest } from '../types'
 import { MAX_TOOL_RESUME_RETRIES, isPermanentTransportError } from './retry-policy'
 import type { Action, EditorAgentState } from './editor-agent-state'
 
@@ -184,6 +185,7 @@ export function usePendingToolExecution(
                     args: parseToolArgs(pending.argsJson),
                     status: 'running' as const,
                     subRunId: pending.subRunId,
+                    ...(pending.approvalRequired ? { approvalRequired: pending.approvalRequired } : {}),
                 }))
                 if (records.length === 0 || missing.some(id => !records.some(record => record.callId === id))) {
                     throw new Error('无法恢复待执行的前端工具调用: ' + missing.join(', '))
@@ -306,7 +308,13 @@ export function usePendingToolExecution(
                         }
                     }
                     if (!mountedRef.current || generation !== generationRef.current) return
-                    outcome = await executor.execute(callId, record.tool, record.args, record.subRunId ?? null)
+                    outcome = await executor.execute(
+                        callId,
+                        record.tool,
+                        record.args,
+                        record.subRunId ?? null,
+                        record.approvalRequired,
+                    )
                     if (current.runId) {
                         try {
                             await client.completeToolCall(current.runId, callId, {
@@ -544,7 +552,13 @@ export function usePendingToolExecution(
         const generation = generationRef.current
         let view: {
             status: string
-            pendingTools?: Array<{ callId: string; tool: string; argsJson: string; subRunId?: string }>
+            pendingTools?: Array<{
+                callId: string
+                tool: string
+                argsJson: string
+                subRunId?: string
+                approvalRequired?: ToolApprovalRequest
+            }>
         } | null = null
         try {
             view = await client.getRun(current.runId)
@@ -570,6 +584,7 @@ export function usePendingToolExecution(
                         args: parseToolArgs(pending.argsJson),
                         status: 'running' as const,
                         subRunId: pending.subRunId,
+                        ...(pending.approvalRequired ? { approvalRequired: pending.approvalRequired } : {}),
                     }))
                 if (records.length === unknown.length) {
                     console.warn(

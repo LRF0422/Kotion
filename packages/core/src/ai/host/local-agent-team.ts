@@ -145,6 +145,8 @@ export interface LocalTeamSpawnInput {
     contextNote?: string;
     clientRequestId: string;
     teamRun: true;
+    /** Woken by events/other agents: start with the untrusted-content gate. */
+    untrustedContext?: boolean;
     maxSteps?: number;
     agentName?: string;
     tools?: AgentToolSpec[];
@@ -587,6 +589,10 @@ export class LocalAgentTeams {
             contextNote: memberNote(this.teamPromptTeam(team), this.memberPrompt(member), members.map((item) => this.memberPrompt(item))),
             clientRequestId: `team-${newId("run")}`,
             teamRun: true,
+            // Team runs are woken by events/other agents, never by a fresh
+            // user turn. Start them tainted so injected task/event text cannot
+            // silently write long-term memory or other persistent state.
+            untrustedContext: true,
             maxSteps,
             agentName: member.name,
             tools: [],

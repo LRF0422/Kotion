@@ -20,6 +20,7 @@ import {
     PLUGIN_AGENT_MAX_STEPS,
     PLUGIN_AGENT_MAX_TOOL_NAME_LENGTH,
 } from './runtime'
+import { escapeBoundaryTag } from '../security/untrusted-content'
 
 /**
  * Tools that only make sense with a live conversation surface. A plugin-started
@@ -239,9 +240,9 @@ function safeJson(value: unknown, maxChars: number): string {
     }
     if (typeof text !== 'string') return '（插件上下文为空）'
     if (text.length > maxChars) text = text.slice(0, maxChars) + '…（已截断）'
-    // Keep the closing marker from terminating the block early. This is the
-    // same defense event payloads use.
-    return text.replace(/<\/plugin-context>/gi, '<\\/plugin-context>')
+    // Keep the boundary marker from terminating the block early. This is the
+    // one shared implementation event/task payloads use.
+    return escapeBoundaryTag(text, 'plugin-context')
 }
 
 /**

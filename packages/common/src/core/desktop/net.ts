@@ -49,6 +49,24 @@ export interface DesktopNetSocketOpenOptions {
     serverName?: string
     /** TLS verification policy; defaults to `strict`. */
     tlsMode?: DesktopNetSocketTlsMode
+    /**
+     * PEM-encoded trust anchor(s) for the server certificate (a private CA).
+     * When present these replace the OS trust store for this connection; the
+     * hostname check still applies in `strict` mode. Only valid for TLS.
+     */
+    ca?: string
+    /**
+     * PEM-encoded client certificate chain (mutual TLS). Requires `key`.
+     * Only valid for TLS.
+     */
+    cert?: string
+    /**
+     * PEM-encoded private key for {@link cert} (may be encrypted; pass
+     * {@link passphrase}). Only valid for TLS.
+     */
+    key?: string
+    /** Passphrase for an encrypted client {@link key}. */
+    passphrase?: string
     /** Idle timeout in ms (default 60s, max 10min). `0` disables it. */
     timeoutMs?: number
     /** Connect timeout in ms (default 15s, max 2min). */
@@ -59,6 +77,33 @@ export interface DesktopNetSocketOpenOptions {
      * thinks in names (e.g. `imap.example.com:993`).
      */
     label?: string
+}
+
+/**
+ * Upgrade an existing plain-TCP session to TLS in place (STARTTLS).
+ *
+ * Protocols such as PostgreSQL send a plaintext negotiation request and only
+ * then hand the same byte stream to TLS. The capability stops forwarding raw
+ * bytes before the upgrade and starts a TLS handshake on the existing
+ * connection; on success the session's `protocol` is `tls` and `encrypted` is
+ * true. Only valid for a session opened with `protocol: 'tcp'`.
+ */
+export interface DesktopNetSocketStartTlsOptions {
+    sessionId: string
+    /** SNI / hostname for verification; defaults to the session's serverName. */
+    serverName?: string
+    /** TLS verification policy; defaults to `strict`. */
+    tlsMode?: DesktopNetSocketTlsMode
+    /** PEM CA bundle; replaces the OS trust store for this handshake. */
+    ca?: string
+    /** PEM client certificate chain (mutual TLS); requires `key`. */
+    cert?: string
+    /** PEM private key for {@link cert}. */
+    key?: string
+    /** Passphrase for an encrypted client key. */
+    passphrase?: string
+    /** Handshake timeout in ms (default 15s, max 2min). */
+    connectTimeoutMs?: number
 }
 
 /** A live connection. Data arrives as {@link DesktopNetSocketEvent}s. */
@@ -124,6 +169,12 @@ export type DesktopNetSocketEvent =
 export interface NetBridge {
     /** Open a connection. Resolves once the socket is established. */
     open(options: DesktopNetSocketOpenOptions): Promise<DesktopNetSocketSession>
+    /**
+     * Upgrade a plain-TCP session to TLS in place (STARTTLS). Resolves once the
+     * handshake and certificate check have succeeded; resolves with the updated
+     * session. Feature-detect with `desktop.has('net.socketStartTls')`.
+     */
+    startTls(options: DesktopNetSocketStartTlsOptions): Promise<DesktopNetSocketSession>
     /** Send bytes. Resolves when the chunk is flushed to the kernel. */
     write(options: DesktopNetSocketWriteOptions): Promise<boolean>
     /** Close a session (idempotent; unknown ids resolve `false`). */

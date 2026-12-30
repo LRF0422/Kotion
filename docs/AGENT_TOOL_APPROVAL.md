@@ -89,6 +89,23 @@ executor 传进来的运行期 context（它带着 callId，并发调用不会�
 - 待审批期间 run 处于 `waiting-approval`（与计划审批共用 phase），会话标签显示
   "需要处理"；决定后回到 `waiting-tools`（还欠工具结果）或 `streaming`。
 
+## 宿主强制审批（提示词注入闸门）
+
+审批不只由工具自己发起。run 一旦读取过不可信内容（网页、文档、只读工具结果等），
+引擎会给后续修改类前端工具的 pending 调用加上 `approvalRequired`（含工具名与原始参数预览）；
+`EditorToolExecutor` 在**工具代码运行前**通过同一审批通道请求确认。拒绝 / 超时 / 无通道一律
+fail closed。`approvalRequired` 随 pending 状态和事件持久化，刷新后仍会恢复卡片。
+同一 callId 的 `block` 声明优先于已批准的宿主决定；污点 run 的原生 `remember` /
+`forget_memory` 没有审批通道，直接拒绝。
+
+输入框底部的 **「本会话自动允许」** 开关是按会话的显式授权：开启后，该 conversation scope
+下的所有可审批工具请求（宿主闸门和工具自身 confirm）都会自动通过，不再逐次弹窗；开启时已
+挂起的卡片也会按允许处理。`block` 声明始终拒绝，计划审批与插件运行（`plugin-run:` scope）
+不受影响；关闭后恢复逐次确认。状态持久化在 `app.agent` 的
+`host-approval-grant/<conversationId>`，实现见 `packages/common/src/ai/agent/session-approval.ts`。
+
+详见 **[docs/AGENT_PROMPT_INJECTION.md](AGENT_PROMPT_INJECTION.md)**。
+
 ## 自测
 
 ```bash
@@ -96,4 +113,4 @@ pnpm --filter @kn/common check:tool-approval
 ```
 
 覆盖：幂等/并发、超时拒绝、按会话取消、block、快照稳定性、状态机 phase 迁移、
-executor 注入与无通道/抛错时的 fail closed。
+executor 注入与无通道/抛错时的 fail closed、宿主审批先于工具代码、block 优先级。

@@ -26,6 +26,9 @@ import {
     createToolApprovalRegistry,
 } from './tool-approval'
 import { EditorToolExecutor } from './tool-executor'
+import { setHostApprovalGrant } from './session-approval'
+import { localizeToolApprovalRequest } from './approval-i18n'
+import { buildUntrustedToolApproval } from '../security/untrusted-content'
 import { initialState, reducer, type EditorAgentState, type ToolCallRecord } from './editor-agent-state'
 
 async function checkRequestResolvesOnDecide(): Promise<void> {
@@ -359,6 +362,204 @@ async function checkExecutorFailsClosedWithoutChannel(): Promise<void> {
     assert.match(thrownDecision.reason, /审批通道失败/)
 }
 
+async function checkHostApprovalRunsBeforeToolCode(): Promise<void> {
+    const events: string[] = []
+    const gated = new EditorToolExecutor({
+        resolveTools: () => ({
+            mutate: {
+                description: 'mutates',
+                inputSchema: {},
+                execute: async () => {
+                    events.push('tool-ran')
+                    return { ok: true }
+                },
+            },
+        }),
+        requestApproval: async (callId, request) => {
+            events.push('asked:' + callId + ':' + request.title)
+            return { allowed: true }
+        },
+    })
+    const allowed = await gated.execute(
+        'gate-1', 'mutate', { pageId: 'p1' }, null,
+        { title: '宿主确认', message: '运行已读取不可信内容' },
+    )
+    assert.equal(allowed.ok, true)
+    assert.deepEqual(events, ['asked:gate-1:宿主确认', 'tool-ran'],
+        'the host confirmation must happen before any tool code')
+
+    events.length = 0
+    let deniedRan = false
+    const denying = new EditorToolExecutor({
+        resolveTools: () => ({
+            mutate: {
+                description: 'mutates',
+                inputSchema: {},
+                execute: async () => {
+                    deniedRan = true
+                    return { ok: true }
+                },
+            },
+        }),
+        requestApproval: async () => ({ allowed: false, reason: '用户拒绝' }),
+    })
+    const denied = await denying.execute(
+        'gate-2', 'mutate', {}, null,
+        { title: '宿主确认', message: 'm' },
+    )
+    assert.equal(denied.ok, false)
+    assert.equal(deniedRan, false, 'a denied host gate must never reach the tool')
+    assert.match(denied.error ?? '', /HOST_APPROVAL_DENIED/)
+
+    // No approval channel: fail closed, exactly like a self-approving tool.
+    let noChannelRan = false
+    const headless = new EditorToolExecutor({
+        resolveTools: () => ({
+            mutate: {
+                description: 'mutates',
+                inputSchema: {},
+                execute: async () => {
+                    noChannelRan = true
+                    return { ok: true }
+                },
+            },
+        }),
+    })
+    const blocked = await headless.execute(
+        'gate-3', 'mutate', {}, null,
+        { title: '宿主确认', message: 'm' },
+    )
+    assert.equal(blocked.ok, false)
+    assert.equal(noChannelRan, false, 'no channel must deny the host gate')
+}
+
+async function checkBlockOverridesEarlierHostDecision(): Promise<void> {
+    const registry = createToolApprovalRegistry()
+    const hostPromise = registry.request('shared-call', { title: '宿主确认', message: 'm' })
+    assert.equal(registry.decide('shared-call', { allowed: true }), true)
+    assert.equal((await hostPromise).allowed, true)
+
+    // The tool itself later declares the operation non-approvable. The generic
+    // host decision for the same callId must not bypass that block.
+    const blocked = await registry.request('shared-call', {
+        title: '工具拒绝', message: 'm', level: 'block',
+    })
+    assert.equal(blocked.allowed, false, 'a later block declaration always denies')
+    assert.match((blocked as { reason: string }).reason, /block/)
+    registry.dispose()
+
+    const pendingRegistry = createToolApprovalRegistry()
+    const pending = pendingRegistry.request('pending-call', { title: '宿主确认', message: 'm' })
+    const blockedPending = await pendingRegistry.request('pending-call', {
+        title: '工具拒绝', message: 'm', level: 'block',
+    })
+    assert.equal(blockedPending.allowed, false)
+    assert.equal((await pending).allowed, false,
+        'a block arriving while the host card is pending must deny that same promise')
+    pendingRegistry.dispose()
+}
+
+async function checkSessionGrant(): Promise<void> {
+    const hostRequest = {
+        title: '宿主确认',
+        message: '运行已读取不可信内容',
+        meta: { origin: 'untrusted-content' },
+    }
+    let asked = 0
+    let ran = 0
+    const executor = new EditorToolExecutor({
+        resolveTools: () => ({
+            mutate: {
+                description: 'mutates',
+                inputSchema: {},
+                execute: async () => {
+                    ran += 1
+                    return { ok: true }
+                },
+            },
+        }),
+        requestApproval: async () => {
+            asked += 1
+            return { allowed: true }
+        },
+        // Session switch is ON.
+        autoApproveHostGate: () => true,
+    })
+    const allowed = await executor.execute('grant-host-1', 'mutate', {}, null, hostRequest)
+    assert.equal(allowed.ok, true)
+    assert.equal(asked, 0, 'the session grant skips the host gate')
+    assert.equal(ran, 1, 'the tool still runs under the grant')
+
+    // Switch OFF: the host gate asks again.
+    let offAsked = 0
+    const off = new EditorToolExecutor({
+        resolveTools: () => ({
+            mutate: {
+                description: 'mutates',
+                inputSchema: {},
+                execute: async () => ({ ok: true }),
+            },
+        }),
+        requestApproval: async () => {
+            offAsked += 1
+            return { allowed: true }
+        },
+        autoApproveHostGate: () => false,
+    })
+    await off.execute('grant-off-1', 'mutate', {}, null, hostRequest)
+    assert.equal(offAsked, 1, 'turning the switch off restores the confirmation')
+
+    // The shared registry applies the same grant to every confirmable request
+    // in the conversation (host gate and tool-owned approvals), never to block.
+    const registry = createToolApprovalRegistry()
+    const scope = 'conv-session-grant-test'
+    await setHostApprovalGrant(scope, true)
+    const hostDecision = await registry.request('grant-reg-1', hostRequest, { scope })
+    assert.equal(hostDecision.allowed, true)
+    const toolDecision = await registry.request('grant-reg-2', {
+        title: '工具自身确认',
+        message: '会删除数据',
+    }, { scope })
+    assert.equal(toolDecision.allowed, true, 'tool-specific approvals are covered in the conversation')
+    const blocked = await registry.request('grant-reg-3', {
+        title: '不可审批操作',
+        message: 'm',
+        level: 'block',
+    }, { scope })
+    assert.equal(blocked.allowed, false, 'block declarations are never auto-approved')
+    assert.equal(registry.snapshot().length, 0, 'auto-allowed requests never show a card')
+
+    await setHostApprovalGrant(scope, false)
+    const pendingRequest = registry.request('grant-reg-4', { title: '工具确认', message: 'm' }, { scope })
+    assert.equal(registry.snapshot().length, 1, 'turning the grant off restores the card')
+    registry.decide('grant-reg-4', { allowed: false }, scope)
+    assert.equal((await pendingRequest).allowed, false)
+    registry.dispose()
+}
+
+function checkHostApprovalLocalization(): void {
+    const request = buildUntrustedToolApproval('editPage', '{"pageId":"p1"}')
+    const seen: string[] = []
+    const t = (key: string, options?: Record<string, unknown>): string => {
+        seen.push(key)
+        return key + '|' + String(options?.tool ?? options?.args ?? '')
+    }
+    const localized = localizeToolApprovalRequest(request, t)
+    assert.match(localized.title, /ai\.chat\.hostApproval\.title/)
+    assert.match(localized.message, /ai\.chat\.hostApproval\.body/)
+    assert.match(localized.message, /ai\.chat\.hostApproval\.toolLabel\|editPage/)
+    assert.match(localized.message, /ai\.chat\.hostApproval\.argsLabel\|\{"pageId":"p1"\}/)
+    assert.deepEqual(localized.reasons, [
+        'ai.chat.hostApproval.reasonUntrusted|',
+        'ai.chat.hostApproval.reasonMutating|',
+    ])
+    assert.equal(seen.includes('ai.chat.hostApproval.hint'), true)
+
+    const plain = { title: '工具确认', message: '会删除数据' }
+    assert.equal(localizeToolApprovalRequest(plain, t), plain,
+        'tool-owned approval prose is not rewritten')
+}
+
 async function main(): Promise<void> {
     await checkRequestResolvesOnDecide()
     await checkConcurrentRequestsShareOnePrompt()
@@ -370,6 +571,10 @@ async function main(): Promise<void> {
     checkStateMachineApprovalLifecycle()
     await checkExecutorInjectsCallBoundApproval()
     await checkExecutorFailsClosedWithoutChannel()
+    await checkHostApprovalRunsBeforeToolCode()
+    await checkBlockOverridesEarlierHostDecision()
+    await checkSessionGrant()
+    checkHostApprovalLocalization()
     console.log('tool-approval checks passed')
 }
 

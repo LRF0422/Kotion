@@ -25,6 +25,7 @@ import {
     type SaveAgentChatSessionInput,
     type SaveAgentSessionGroupInput,
     type StorageService,
+    escapeBoundaryTag,
 } from "@kn/common";
 
 const NAMESPACE = appStorageNamespace("agent");
@@ -59,9 +60,7 @@ const CONTEXT_FOOTER =
  * inside them could close the wrapper and promote the rest to top-level
  * instructions. Escape the wrapper tokens before embedding.
  */
-const escapeContextTags = (text: string): string =>
-    text.replace(/<\s*\/?\s*context\b[^>]*>/gi, (match) =>
-        match.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+const escapeContextTags = (text: string): string => escapeBoundaryTag(text, "context");
 
 const SKILLS_HEADER =
     "【场景规范】以下技能（skill）说明是本次运行所属场景的工作规范，按它执行。\n" +

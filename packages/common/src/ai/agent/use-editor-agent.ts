@@ -7,7 +7,7 @@
  * hook never touches editor internals.
  */
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { OnToolExecution, ToolsRecord } from '../types'
 import { AgentClient } from './client'
 import { createConfiguredAgentClient } from './client-factory'
@@ -36,6 +36,13 @@ import type {
     RunView,
 } from './types'
 import { parseToolArgs, TERMINAL_EVENT_TYPES } from './types'
+import {
+    type HostApprovalGrantStorage,
+    isHostApprovalGranted,
+    loadHostApprovalGrant,
+    setHostApprovalGrant,
+    subscribeHostApprovalGrants,
+} from './session-approval'
 import { getSessionPageBinding, type SessionPageBinding } from '../session-page-binding'
 import { inferToolNeedsEditor } from '../discovery/tool-metadata'
 import { isPluginTaskConversation } from '../plugin-agent/task-session'
@@ -139,6 +146,12 @@ export interface UseEditorAgentOptions {
     /** Cross-tab lock; defaults to the host-registered persistence. */
     lock?: AgentTabLock
     /**
+     * Host-provided storage for the per-conversation host-gate grant. The
+     * surface resolves it with `useStorageScope(HOST_APPROVAL_GRANT_NAMESPACE)`;
+     * omitted → the grant is in-memory for this renderer session only.
+     */
+    hostApprovalStorage?: HostApprovalGrantStorage
+    /**
      * Host resolver for the per-agent edit-target binding. Defaults to the
      * global registry for backward compatibility, but hosts should pass their
      * own so the SDK does not depend on a module-level singleton.
@@ -228,6 +241,15 @@ export interface EditorAgentApi {
     reset: () => void
     /** A plugin-task conversation: display-only in chat; the host driver owns it. */
     externalRun: boolean
+    /**
+     * Session-level "always allow". When true, every confirmable tool approval
+     * request in this conversation (the untrusted-content host gate and
+     * tool-owned confirmations) is allowed automatically. `block` declarations,
+     * plan approval and plugin-run approvals are not covered.
+     */
+    hostApprovalGranted: boolean
+    /** Toggle the session grant; persists through the host StorageService. */
+    setHostApprovalGranted: (granted: boolean) => void
 }
 
 /** Validate the ledger's stored approval JSON before handing it to the card. */
@@ -284,6 +306,34 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
     const persistence = useMemo(() => createAgentPersistence(), [])
     const store = useMemo(() => providedStore ?? persistence.store, [providedStore, persistence])
     const lock = useMemo(() => providedLock ?? persistence.lock, [providedLock, persistence])
+
+    // Session-level opt-in for the prompt-injection host gate. Shared across
+    // surfaces through a tiny external store; persisted per conversation.
+    const grantStorage = options.hostApprovalStorage
+    useEffect(() => {
+        void loadHostApprovalGrant(conversationId, grantStorage)
+    }, [conversationId, grantStorage])
+    const hostApprovalGranted = useSyncExternalStore(
+        subscribeHostApprovalGrants,
+        () => isHostApprovalGranted(conversationId),
+        () => false,
+    )
+    const setHostApprovalGranted = useCallback((granted: boolean) => {
+        void setHostApprovalGrant(conversationId, granted, grantStorage)
+        if (!granted) return
+        // The user may flip the switch while a host confirmation is already on
+        // screen: that is an explicit approval for the pending confirmation
+        // cards of this conversation. Non-approvable (`block`) requests never
+        // become pending and stay denied.
+        for (const pending of toolApprovals.snapshot()) {
+            if (pending.scope !== conversationId) continue
+            toolApprovals.decide(
+                pending.callId,
+                { allowed: true, note: '本会话已开启自动允许' },
+                conversationId,
+            )
+        }
+    }, [conversationId, grantStorage])
 
     // Host binding is resolved through a ref so an identity-unstable getter (or
     // a host that registers its binding after mount) never recreates callbacks.
@@ -387,6 +437,9 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
             isToolAvailable: (name: string) => isToolAvailableRef.current?.(name) ?? true,
             getAllowedSkills: () => allowedSkillsRef.current ?? null,
             isToolAllowed: (name: string) => isToolAllowedRef.current?.(name) ?? true,
+            // Session switch: skip only the generic untrusted-content gate.
+            // Tool-specific approvals still go through the normal channel.
+            autoApproveHostGate: () => isHostApprovalGranted(conversationId),
             // Session memory for discovery: `load_skill` files what it loaded under
             // this conversation, so the next turn's run can call those tools without
             // loading them again (see skills/loaded-skill-cache).
@@ -861,22 +914,25 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                 if (view.status === 'COMPLETED' || view.status === 'FAILED' || view.status === 'CANCELLED') {
                     lock.release(acquiredClaim)
                     acquiredClaim = null
-                    const generation = ++generationRef.current
-                    attachReplayThroughRef.current = view.lastSeq
-                    dispatch({
-                        type: 'run-created',
-                        runId: view.runId,
-                        lastSeq: 0,
-                        text: '',
-                        phase: 'streaming',
-                    })
-                    startStream(view.runId, 0, generation)
+                    // A finished run is not something to "attach to" as live
+                    // work. Replaying it would flip the surface to streaming
+                    // again and make its terminal handler append a duplicate
+                    // snapshot of an answer already in the transcript. Drop the
+                    // local live state; the caller refreshes the durable
+                    // transcript when attach() reports no live run.
+                    generationRef.current += 1
+                    abortRef.current?.abort()
+                    abortRef.current = null
+                    resetReconnect()
+                    resetPending()
+                    executor.clearCache()
+                    attachReplayThroughRef.current = 0
                     attachRetryAttemptRef.current = 0
                     followingRef.current = true
-                    // Terminal run: drop the saved handle so a remount does not
-                    // re-attach (and re-replay) the same finished run forever.
+                    lastStartRunIdRef.current = null
                     if (persist) store.clear(conversationId)
-                    return true
+                    dispatch({ type: 'reset' })
+                    return false
                 }
                 resetReconnect()
                 if (attachRetryTimerRef.current) clearTimeout(attachRetryTimerRef.current)
@@ -908,6 +964,7 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
                             status: 'running' as const,
                             subRunId: tool.subRunId,
                             startedSeq: view.lastSeq || undefined,
+                            ...(tool.approvalRequired ? { approvalRequired: tool.approvalRequired } : {}),
                         })),
                     })
                 }
@@ -1301,6 +1358,6 @@ export function useEditorAgent(options: UseEditorAgentOptions): EditorAgentApi {
 
     return {
         state, start, steer, attach, approvePlan, continueRun, retryConnection, cancel, detach, reset,
-        externalRun,
+        externalRun, hostApprovalGranted, setHostApprovalGranted,
     }
 }

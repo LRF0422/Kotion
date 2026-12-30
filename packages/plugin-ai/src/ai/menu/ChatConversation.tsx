@@ -32,6 +32,8 @@ import {
     clearSessionPageBinding,
     revealBlockById,
     useTranslation,
+    useStorageScope,
+    HOST_APPROVAL_GRANT_NAMESPACE,
     useAgentPane,
     buildCustomAgentNote,
     buildCapabilityGapNote,
@@ -210,6 +212,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         setMessages,
         loadingTranscript,
         resetTranscript,
+        reloadTranscript,
     } = useSessionTranscript({
         sessionId,
         boundPageTitle: session?.targetPage?.title,
@@ -1071,6 +1074,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
     /** Set right after `useEditorAgent`: the completion callback needs `start`. */
     const agentRef = useRef<EditorAgentApi | null>(null)
 
+    const hostApprovalStorage = useStorageScope(HOST_APPROVAL_GRANT_NAMESPACE)
     const agent = useEditorAgent({
         conversationId: sessionId,
         tools: isAskMode ? [] : toolSpecs,
@@ -1086,6 +1090,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         isToolAvailable: isToolAllowedByAgent,
         isToolAllowed: isToolAllowedByAgent,
         allowedSkills,
+        hostApprovalStorage,
         // Refuse mutating tools while the bound editor is read-only (READ
         // collaboration invitation / read-only page).
         canMutate: canMutateNow,
@@ -1174,7 +1179,11 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
             if (attachingRef.current) return
             attachingRef.current = true
             detachedRef.current = false
-            void agent.attach().finally(() => { attachingRef.current = false })
+            void agent.attach()
+                .then(attached => {
+                    if (!attached) void reloadTranscript()
+                })
+                .finally(() => { attachingRef.current = false })
         }
 
         if (surfaceOwner === 'dock') {
@@ -1191,7 +1200,7 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
         }
     }, [
         shouldYield, surfaceOwner, sessionId, agent.attach, agent.detach,
-        agent.state.phase, agent.state.pendingToolIds, agent.state.toolCalls,
+        agent.state.phase, agent.state.pendingToolIds, agent.state.toolCalls, reloadTranscript,
     ])
 
     // A dock panel that unmounts (tab closed, plugin reload) must not leave a
@@ -1843,6 +1852,8 @@ export const ChatConversation: React.FC<ChatConversationProps> = ({
                     onRemoveImage={handleRemoveImage}
                     visionSupported={modelVision.known ? modelVision.supportsVision : undefined}
                     visionModelLabel={selectedModel}
+                    sessionAutoApprove={agent.hostApprovalGranted}
+                    onSessionAutoApproveChange={agent.setHostApprovalGranted}
                 />
                 )}
                 {imageError && (

@@ -24,6 +24,7 @@
  */
 import type { DesktopCapability } from './capabilities'
 import type { NetBridge } from './net'
+import type { SqliteBridge } from './sqlite'
 import type { BrowserBridge } from './browser'
 import type { SecretBridge } from './secrets'
 import type { NotificationBridge } from './notifications'
@@ -47,6 +48,7 @@ export type DesktopCapabilityGroup =
     | 'capture'
     | 'http'
     | 'net'
+    | 'sqlite'
     | 'shell'
     | 'secrets'
     | 'storage'
@@ -106,6 +108,7 @@ export const DESKTOP_CAPABILITY_GUARDS: Record<DesktopCapabilityGuard, string> =
 /** `desktop.<path>` for each typed bridge group, used to render call shapes. */
 export const DESKTOP_CAPABILITY_BRIDGE_PATHS = {
     net: 'desktop.net',
+    sqlite: 'desktop.sqlite',
     browser: 'desktop.browser',
     secrets: 'desktop.secrets',
     notifications: 'desktop.notifications',
@@ -129,6 +132,7 @@ export const DESKTOP_CAPABILITY_BRIDGE_PATHS = {
 export type DesktopCapabilityAccess =
     | { readonly via: 'invoke' }
     | { readonly via: 'bridge'; readonly bridge: 'net'; readonly method: keyof NetBridge }
+    | { readonly via: 'bridge'; readonly bridge: 'sqlite'; readonly method: keyof SqliteBridge }
     | { readonly via: 'bridge'; readonly bridge: 'browser'; readonly method: keyof BrowserBridge }
     | { readonly via: 'bridge'; readonly bridge: 'secrets'; readonly method: keyof SecretBridge }
     | { readonly via: 'bridge'; readonly bridge: 'notifications'; readonly method: keyof NotificationBridge }
@@ -229,6 +233,14 @@ export const DESKTOP_CAPABILITY_GROUPS: readonly DesktopCapabilityGroupMeta[] = 
         title: '原始 TCP / TLS',
         summary: '原始字节流：宿主只搬字节，协议由插件实现；过网络策略 + 首次连接确认，会话按窗口隔离。',
         typesAt: `${DESKTOP}/net.ts`,
+    },
+    {
+        id: 'sqlite',
+        title: '本地 SQLite 数据库',
+        summary:
+            '打开插件自己的本地 .db 文件（或 :memory:）执行 SQL：查询/脚本/参数绑定；默认只读、路径过 fs 白名单、SQL 在工作线程执行、会话按窗口隔离。',
+        guards: ['fs-allowlist', 'window-scope'],
+        typesAt: `${DESKTOP}/sqlite.ts`,
     },
     {
         id: 'shell',
@@ -477,8 +489,17 @@ export const DESKTOP_CAPABILITY_CATALOG = [
         summary: '开一条原始 TCP/TLS 连接，之后双向收发字节（插件自己实现协议）。',
         access: { via: 'bridge', bridge: 'net', method: 'open' },
         guards: ['net-policy', 'user-confirm', 'window-scope'],
-        notes: '数据一律 base64；事件走 desktop.net.onEvent，按 sessionId 过滤；同一窗口最多 16 条会话。',
+        notes: '数据一律 base64；事件走 desktop.net.onEvent，按 sessionId 过滤；同一窗口最多 16 条会话。TLS 可传 ca（私有 CA）、cert + key + passphrase（双向 TLS）；strict 下仍校验证书链与主机名。',
         example: "const session = await desktop.net!.open({ host: 'imap.example.com', port: 993, protocol: 'tls', label: 'imap.example.com:993' })\nconst off = desktop.net!.onEvent((event) => {\n  if (event.sessionId !== session.sessionId) return\n  if (event.type === 'socket-data') handleBytes(base64ToBytes(event.dataBase64))\n})\nawait desktop.net!.write({ sessionId: session.sessionId, dataBase64: bytesToBase64(frame) })",
+    },
+    {
+        name: 'net.socketStartTls',
+        group: 'net',
+        summary: '把一条已打开的明文 TCP 会话原地升级为 TLS（STARTTLS 协商），之后同一会话继续收发字节。',
+        access: { via: 'bridge', bridge: 'net', method: 'startTls' },
+        guards: ['window-scope'],
+        notes: '只能用于 protocol: "tcp" 的会话。必须先把服务端的明文协商响应读完（例如 PostgreSQL SSLRequest 的 "S"），再调用它；升级成功后会话的 protocol 变为 "tls"、encrypted 为 true。可传 serverName、tlsMode、ca、cert、key、passphrase、connectTimeoutMs。',
+        example: "const session = await desktop.net!.open({ host: 'db.example.com', port: 5432, protocol: 'tcp' })\n// …发送 SSLRequest 并读到服务端的 'S'…\nconst secure = await desktop.net!.startTls({ sessionId: session.sessionId, serverName: 'db.example.com', tlsMode: 'strict' })\nawait desktop.net!.write({ sessionId: secure.sessionId, dataBase64: bytesToBase64(startupPacket) })",
     },
     {
         name: 'net.socketWrite',
@@ -501,6 +522,52 @@ export const DESKTOP_CAPABILITY_CATALOG = [
         summary: '列出当前窗口打开的 socket 会话（其它窗口的看不到）。',
         access: { via: 'bridge', bridge: 'net', method: 'sessions' },
         guards: ['window-scope'],
+    },
+
+    /* ---- sqlite -------------------------------------------------- */
+    {
+        name: 'sqlite.open',
+        group: 'sqlite',
+        summary: '打开一个本地 SQLite 数据库文件（或 :memory:），返回一个会话。',
+        access: { via: 'bridge', bridge: 'sqlite', method: 'open' },
+        guards: ['fs-allowlist', 'window-scope'],
+        notes: '文件路径走 fs 白名单（:memory: 不碰文件）；默认 readonly，写操作需要 mode: "readwrite" 或 "create"；每窗口最多 8 个会话；会话归打开它的窗口，窗口关闭/整页导航时宿主会关闭。',
+        example: "const session = await desktop.sqlite!.open({ path: '/Users/me/data/app.db', mode: 'readwrite' })\ntry {\n  const result = await desktop.sqlite!.query({ sessionId: session.sessionId, sql: 'SELECT count(*) AS n FROM users' })\n  console.log(result.rows)\n} finally {\n  await desktop.sqlite!.close({ sessionId: session.sessionId })\n}",
+    },
+    {
+        name: 'sqlite.query',
+        group: 'sqlite',
+        summary: '在会话上执行一条 SQL 语句，返回列名、行、变更数与最后插入 rowid。',
+        access: { via: 'bridge', bridge: 'sqlite', method: 'query' },
+        guards: ['window-scope'],
+        notes: '单条语句；参数用位置数组（?）或命名对象（@name / :name / $name）。结果默认最多 1000 行（maxRows 可到 10000），并受 8 MiB 合计字节上限约束，超出时 truncated 为 true。BLOB 以 Uint8Array 返回。',
+        example: "const result = await desktop.sqlite!.query({\n  sessionId: session.sessionId,\n  sql: 'SELECT id, name FROM users WHERE id > ? ORDER BY id LIMIT 50',\n  params: [10],\n})\nconsole.log(result.columns, result.rows)",
+    },
+    {
+        name: 'sqlite.exec',
+        group: 'sqlite',
+        summary: '执行一段多条 SQL 的脚本（建表/迁移/事务，不支持参数绑定）。',
+        access: { via: 'bridge', bridge: 'sqlite', method: 'exec' },
+        guards: ['window-scope'],
+        notes: '脚本在会话所在的工作线程里同步执行；返回 total_changes() 的增量。ATTACH / DETACH / VACUUM INTO / load_extension 会被拒绝（防止绕过 fs 白名单访问其它文件）。',
+        example: "await desktop.sqlite!.exec({\n  sessionId: session.sessionId,\n  sql: 'BEGIN; CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT); COMMIT;',\n})",
+    },
+    {
+        name: 'sqlite.close',
+        group: 'sqlite',
+        summary: '关闭当前窗口打开的一个 SQLite 会话。',
+        access: { via: 'bridge', bridge: 'sqlite', method: 'close' },
+        guards: ['window-scope'],
+        notes: '会话不存在或属于其它窗口时返回 false；关闭会等待 worker 结束，不再接受新的查询。',
+        example: "await desktop.sqlite!.close({ sessionId: session.sessionId })",
+    },
+    {
+        name: 'sqlite.sessions',
+        group: 'sqlite',
+        summary: '列出当前窗口还开着的 SQLite 会话。',
+        access: { via: 'bridge', bridge: 'sqlite', method: 'sessions' },
+        guards: ['window-scope'],
+        example: "const open = await desktop.sqlite!.sessions()",
     },
 
     /* ---- shell --------------------------------------------------- */

@@ -1,4 +1,4 @@
-# 宿主能力：net / shell / storage.secret / notification / background
+# 宿主能力：net / sqlite / shell / storage.secret / notification / background
 
 本文档说明桌面宿主（Electron）的**能力面**（含新增的通用能力组），以及它们为什么长这样。
 逐条能力的审计（103 条的矩阵、漂移与风险）见 [DESKTOP_CAPABILITY_AUDIT.md](./DESKTOP_CAPABILITY_AUDIT.md)。
@@ -11,7 +11,8 @@ MQTT、自定义行协议等一律由插件自己用 JS 实现，宿主只保证
 插件 / 页面
    useOptionalService('desktop')            ← @kn/core 注册的核心服务
         │
-        ├── desktop.net            → net.socket*        （原始 TCP / TLS 字节流，事件走 desktop:event:net）
+        ├── desktop.net            → net.socket*        （原始 TCP / TLS 字节流 + STARTTLS，事件走 desktop:event:net）
+        ├── desktop.sqlite         → sqlite.*           （插件自己的本地 .db 文件，SQL 在工作线程执行）
         ├── desktop.browser        → shell.*            （系统浏览器 + 127.0.0.1 回环回调）
         ├── desktop.secrets        → storage.secret*    （safeStorage 加密、按 namespace 隔离的 KV）
         ├── desktop.notifications  → notification.*     （系统通知 + 角标）
@@ -32,7 +33,7 @@ MQTT、自定义行协议等一律由插件自己用 JS 实现，宿主只保证
 | 能力白名单 | `apps/desktop/src/preload/index.ts` | 固定通道列表，没有通用 IPC 逃生口 |
 | 实现 | `apps/desktop/src/main/capabilities/` 等（见下） | 参数校验（纯 JS，可直测）+ Electron 接线 |
 | 门禁 | `apps/desktop/src/main/ipc.ts` / `net-policy.ts` / `confirm/` | 网络策略 / DNS 判定 / fs 允许清单 / 用户确认 |
-| 自测 | `apps/desktop/src/main/capabilities/electron.smoke.cjs` | 真 preload → 真 IPC → 真 socket/TLS/HTTP，64 项 |
+| 自测 | `apps/desktop/src/main/capabilities/electron.smoke.cjs` | 真 preload → 真 IPC → 真 socket/TLS/mTLS/STARTTLS/HTTP + SQLite，`pnpm --filter @kn/desktop test:capabilities:electron` |
 | 漂移检查 | `pnpm --filter @kn/common check:desktop-capabilities` | union ⇄ preload ⇄ 主进程 handler ⇄ catalog 四方对齐（数百项断言，随能力/门禁数量变化） |
 
 ## 模块划分：能力域 → 契约 → 主进程 → 门禁
@@ -48,6 +49,7 @@ MQTT、自定义行协议等一律由插件自己用 JS 实现，宿主只保证
 | `capture` | `desktop/capture.ts` | `main/ipc.ts` | — | 用户交互 |
 | `http` / `net.policy` | `desktop/http.ts` | `main/ipc.ts` + `main/net-policy.ts` | — | 网络策略（SSRF） |
 | `net` | `desktop/net.ts` | `capabilities/handlers.ts` + `capabilities/socket-*.mjs` | `net` | 网络策略 + 用户确认 + 窗口归属 |
+| `sqlite` | `desktop/sqlite.ts` | `capabilities/handlers.ts` + `capabilities/sqlite-*.mjs` + `sqlite-worker.cjs` | `sqlite` | fs 白名单 + 窗口归属 + SQL 禁用逃逸语句 |
 | `shell` | `desktop/browser.ts` | `capabilities/handlers.ts` + `oauth-callback.mjs` | `browser` | 用户确认（origin） |
 | `secrets` | `desktop/secrets.ts` | `capabilities/handlers.ts` + `secrets.mjs` | `secrets` | 钥匙串（safeStorage） |
 | `notification` | `desktop/notifications.ts` | `capabilities/handlers.ts` + `notifications.mjs` | `notifications` | `iconPath` 走 fs 白名单 |
@@ -140,7 +142,7 @@ const res = await desktop?.invoke('fs.readFile', { path, encoding: 'utf8' })
 
 ## 1. `net.socket*`：原始 TCP / TLS 字节流
 
-> 对应 `net.socketOpen` / `net.socketWrite` / `net.socketClose` / `net.socketSessions`。
+> 对应 `net.socketOpen` / `net.socketStartTls` / `net.socketWrite` / `net.socketClose` / `net.socketSessions`。
 
 宿主是**传输层**：连上、双向搬字节、报 open/data/close/error。分帧、keep-alive、
 重连、认证、协议状态机全在插件里。
@@ -176,6 +178,14 @@ await net.close({ sessionId: session.sessionId, dataBase64: bytesToBase64('A1 LO
 - **TLS 默认校验**：`tlsMode: 'strict'`（默认）走系统根证书 + 主机名校验；
   `'relaxed'` 只放开证书校验（仍加密），只为自签名开发服务器准备，必须显式传。
   `serverName` 用于 SNI 与校验名，`host` 是 IP 时通常要显式给。
+- **自定义 CA / 双向 TLS**：`ca` 传 PEM CA 包（给出后作为本次连接的信任锚，取代系统根证书），
+  `cert` + `key`（可带 `passphrase`）传客户端证书。`strict` 下仍校验证书链与主机名；
+  `cert` 与 `key` 必须成对出现。PEM 每项 ≤ 512 KiB。
+- **STARTTLS（明文原地升级）**：先以 `protocol: 'tcp'` 连接，读完服务端的明文协商响应后调用
+  `net.startTls({ sessionId, serverName?, tlsMode?, ca?, cert?, key?, passphrase? })`。
+  宿主先停止转发明文，再在同一条 TCP 连接上做 TLS 握手；成功后返回的会话 `protocol` 为 `tls`、
+  `encrypted` 为 `true`，之后照常用 `net.write` / 事件收发。典型用途是 PostgreSQL 的
+  `SSLRequest`（收到 `S` 后升级）。握手失败会关闭会话并返回错误；已加密的会话不能重复升级。
 - **超时/上限**：`connectTimeoutMs` 默认 15s（上限 2min），`timeoutMs` 是**空闲**超时
   默认 60s（上限 10min，`0` 关闭）；单条 `write` ≤ 1 MiB，每个窗口最多 16 条会话。
 - **门禁顺序**：网络策略（`net.policy.*`，与 `http.request` 完全相同）→ 用户授权
@@ -184,6 +194,49 @@ await net.close({ sessionId: session.sessionId, dataBase64: bytesToBase64('A1 LO
   打开的会话生效，事件也只发给那个窗口——另一个窗口即使猜到 `sessionId` 也用不了。
   上限按窗口算（16 条），不是全应用共享。
 - **不做缓冲**：主进程不排队、不重放；插件不读就是插件自己的背压问题。
+
+## 1b. `sqlite.*`：插件自己的本地 SQLite 数据库
+
+> 对应 `sqlite.open` / `sqlite.query` / `sqlite.exec` / `sqlite.close` / `sqlite.sessions`。
+
+宿主内部的 `storage.*` 是 KV，`spacepage.*` 是应用自己的领域库，都不能拿来做通用的 SQL
+执行。`sqlite.*` 补上这一块：打开一个本地 `.db` 文件（或 `:memory:`）执行 SQL，返回列与行。
+协议和产品逻辑（建表向导、导入导出、结果网格）仍在插件里。
+
+```ts
+const sqlite = desktop?.sqlite
+if (!sqlite) return // 旧宿主 / Web：退化
+const session = await sqlite.open({ path: '/Users/me/app.db', mode: 'readwrite' })
+try {
+  const result = await sqlite.query({
+    sessionId: session.sessionId,
+    sql: 'SELECT id, name FROM users WHERE id > ? ORDER BY id',
+    params: [10],
+    maxRows: 500,
+  })
+  // result.columns: string[]；result.rows: 二维数组；result.truncated
+} finally {
+  await sqlite.close({ sessionId: session.sessionId })
+}
+```
+
+要点：
+
+- **路径门禁**：`open.path` 走与 `fs.*` 相同的白名单（标准用户目录 + 原生对话框授权过的目录）；
+  只有 `:memory:` 不碰文件、不经过白名单。
+- **默认只读**：文件默认 `mode: 'readonly'`（且要求文件存在）；写要显式 `readwrite`，
+  新建要 `create`。`:memory:` 默认 `create`。
+- **每窗口隔离**：同一窗口最多 8 个会话；会话只能由打开它的窗口查询/关闭/列出；
+  窗口销毁或整页导航（非 in-place）时宿主关闭该窗口的全部会话。
+- **工作线程执行**：每个会话一个 `worker_threads` worker + 一个 `better-sqlite3` 连接；
+  慢查询只占自己的会话，不会卡住 Electron 主进程。
+- **结果上限**：`query` 只接受单条语句，默认最多 1000 行（`maxRows` 最大 10000），
+  并按约 8 MiB 的单元格字节数截断，超限时 `truncated: true`；`exec` 用于多语句脚本。
+- **SQL 防护**：`ATTACH` / `DETACH` / `VACUUM … INTO` / `load_extension` 以及
+  `PRAGMA temp_store_directory` / `data_store_directory` / `writable_schema` 会被拒绝，
+  防止绕过 fs 白名单访问其它文件。这是白名单之上的护栏（插件是受信代码），不是沙箱。
+- **变更反馈**：`query` 的写语句返回 `changes` 与 `lastInsertRowid`；`exec` 返回
+  `total_changes()` 在脚本前后的增量。BLOB 以 `Uint8Array` 收发。
 
 ## 2. `shell.*`：系统浏览器 + 本机回环 OAuth 回调
 

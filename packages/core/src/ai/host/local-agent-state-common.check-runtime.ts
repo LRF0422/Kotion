@@ -29,3 +29,13 @@ export class AgentStateError extends Error {
 }
 
 export const appStorageNamespace = (area: string): string => `app.${area}`;
+
+/**
+ * Mirrors `@kn/common`'s `escapeBoundaryTag` for the standalone check runtime.
+ * The real implementation lives in `packages/common/src/ai/security/`.
+ */
+export const escapeBoundaryTag = (content: string, tag: string): string => {
+    const pattern = new RegExp("<(\\s*/?\\s*" + tag + "(?![a-z0-9-])[^>]*)>?", "gi");
+    return content.replace(pattern, (match) =>
+        match.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+};

@@ -62,6 +62,9 @@ export * from "./capabilities"
 export * from "./plugin-agent"
 export * from "./plugin-agent/live-editor"
 
+// Prompt-injection trust boundary: untrusted-data fencing + taint policy.
+export * from "./security/untrusted-content"
+
 // Kernel runtime — capability-selective agent surfaces (workspace/space/page)
 export * from "./kernel"
 

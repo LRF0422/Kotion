@@ -23,6 +23,7 @@ import {
     Trash2,
     AlertTriangle,
     Play,
+    ShieldCheck,
     Wrench
 } from '@kn/icon'
 import {
@@ -48,6 +49,9 @@ import {
     useCurrentPage,
     cacheHitRate,
     useTranslation,
+    useStorageScope,
+    HOST_APPROVAL_GRANT_NAMESPACE,
+    localizeToolApprovalRequest,
     buildCustomAgentNote,
     buildCapabilityGapNote,
     customAgentCapabilities,
@@ -134,63 +138,70 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     const sessionClient = useMemo(() => createConfiguredAgentClient() ?? new AgentClient(), [])
     const hydratedRef = useRef(false)
 
+    /**
+     * Load the engine-owned session projection. `replace` is used after a
+     * finished run was found on another surface: the transcript, not a live
+     * replay, is the authoritative record.
+     */
+    const restoreSessionMessages = useCallback(async (replace: boolean) => {
+        try {
+            const session = await sessionClient.getChatSession(conversationId)
+            const raw = (session as { messages?: unknown } | null)?.messages
+            if (!Array.isArray(raw) || raw.length === 0) return
+            // The engine projection keeps each `load_skill` result in the
+            // steps; that is the only surviving record of which skills this
+            // conversation loaded, and their tools are routable only when the
+            // client re-sends them as deferred tools.
+            rememberLoadedSkillsFromTranscript(conversationId, raw)
+            const restored: Message[] = []
+            raw.forEach((node, index) => {
+                if (!node || typeof node !== 'object') return
+                const entry = node as Record<string, any>
+                const timestamp = Number(entry.timestamp) || Date.now()
+                if (entry.sender === 'user') {
+                    restored.push({
+                        id: String(entry.id ?? 'u-' + index),
+                        role: 'user',
+                        content: String(entry.content ?? ''),
+                        timestamp,
+                    })
+                    return
+                }
+                const toolCalls = Array.isArray(entry.steps)
+                    ? entry.steps
+                        .filter((step: any) => step && (step.callId || step.id))
+                        .map((step: any) => ({
+                            callId: String(step.callId ?? step.id),
+                            tool: String(step.toolName ?? 'tool'),
+                            args: step.args && typeof step.args === 'object' ? step.args : {},
+                            status: 'success' as const,
+                            result: step.result,
+                        }))
+                    : []
+                restored.push({
+                    id: String(entry.id ?? 'a-' + index),
+                    role: 'assistant',
+                    content: String(entry.content ?? ''),
+                    timestamp,
+                    toolCalls,
+                })
+            })
+            if (restored.length > 0) {
+                setMessages(prev => (replace || prev.length === 0 ? restored : prev))
+            }
+        } catch {
+            // No persisted session yet — an empty panel is correct.
+        }
+    }, [conversationId, sessionClient])
+
     // Hydrate the visible history from the engine-owned session projection.
-    // The transcript is written server-side on each terminal run; without this
-    // the panel lost every prior turn on reopen.
+    // The transcript is written on each terminal run; without this the panel
+    // loses every prior turn on reopen.
     useEffect(() => {
         if (hydratedRef.current) return
         hydratedRef.current = true
-        void (async () => {
-            try {
-                const session = await sessionClient.getChatSession(conversationId)
-                const raw = (session as { messages?: unknown } | null)?.messages
-                if (!Array.isArray(raw) || raw.length === 0) return
-                // The engine projection keeps each `load_skill` result in the
-                // steps; that is the only surviving record of which skills this
-                // conversation loaded, and their tools are routable only when the
-                // client re-sends them as deferred tools.
-                rememberLoadedSkillsFromTranscript(conversationId, raw)
-                const restored: Message[] = []
-                raw.forEach((node, index) => {
-                    if (!node || typeof node !== 'object') return
-                    const entry = node as Record<string, any>
-                    const timestamp = Number(entry.timestamp) || Date.now()
-                    if (entry.sender === 'user') {
-                        restored.push({
-                            id: String(entry.id ?? 'u-' + index),
-                            role: 'user',
-                            content: String(entry.content ?? ''),
-                            timestamp,
-                        })
-                        return
-                    }
-                    const toolCalls = Array.isArray(entry.steps)
-                        ? entry.steps
-                            .filter((step: any) => step && (step.callId || step.id))
-                            .map((step: any) => ({
-                                callId: String(step.callId ?? step.id),
-                                tool: String(step.toolName ?? 'tool'),
-                                args: step.args && typeof step.args === 'object' ? step.args : {},
-                                status: 'success' as const,
-                                result: step.result,
-                            }))
-                        : []
-                    restored.push({
-                        id: String(entry.id ?? 'a-' + index),
-                        role: 'assistant',
-                        content: String(entry.content ?? ''),
-                        timestamp,
-                        toolCalls,
-                    })
-                })
-                if (restored.length > 0) {
-                    setMessages(prev => (prev.length === 0 ? restored : prev))
-                }
-            } catch {
-                // No persisted session yet — an empty panel is correct.
-            }
-        })()
-    }, [conversationId, sessionClient])
+        void restoreSessionMessages(false)
+    }, [restoreSessionMessages])
 
     // 当前选中的自定义 Agent：它的指引作为每轮上下文注入，它手动配置的技能/工具
     // 白名单则作用在下面的能力目录上（先于 run 输入构建，模型看到的工具就是它）。
@@ -301,6 +312,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     /** Set right after `useEditorAgent`: the completion callback needs `start`. */
     const agentRef = useRef<EditorAgentApi | null>(null)
 
+    const hostApprovalStorage = useStorageScope(HOST_APPROVAL_GRANT_NAMESPACE)
     const agent = useEditorAgent({
         conversationId,
         tools: toolSpecs,
@@ -317,6 +329,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
         isToolAvailable: isToolAllowedByAgent,
         isToolAllowed: isToolAllowedByAgent,
         allowedSkills,
+        hostApprovalStorage,
         spaceId: currentPage?.spaceId,
         pageId: currentPage?.pageId !== undefined ? String(currentPage.pageId) : undefined,
         // 长任务（background: true 的工具调用，如构建/装依赖/发布）跑完后，若 agent
@@ -376,10 +389,12 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     // 不再要求“必须先有页面”：没有文档时也是一个可以对话、检索、建页的通用助手。
     useEffect(() => {
         if (open && agent.state.phase === 'idle' && !agent.state.runId) {
-            void agent.attach()
+            void agent.attach().then(attached => {
+                if (!attached) void restoreSessionMessages(true)
+            })
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open])
+    }, [open, restoreSessionMessages])
 
     // run 终态 → 快照进消息历史，重置 agent 状态迎接下一轮。
     const lastPhaseRef = useRef(agent.state.phase)
@@ -603,9 +618,15 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                                                         记录结果，条件不再满足，卡片自动消失 */}
                                                     {call.approval?.status === 'pending' && (
                                                         <ToolApprovalCard
-                                                            request={call.approval.request}
+                                                            request={localizeToolApprovalRequest(call.approval.request, t)}
                                                             onDecide={decision => {
                                                                 toolApprovals.decide(call.callId, decision)
+                                                            }}
+                                                            labels={{
+                                                                allow: t('ai.chat.approvalAllow', { defaultValue: '允许执行' }),
+                                                                deny: t('ai.chat.approvalDeny', { defaultValue: '取消' }),
+                                                                reasons: t('ai.chat.approvalReasons', { defaultValue: '风险提示' }),
+                                                                deciding: t('ai.chat.approvalDeciding', { defaultValue: '处理中…' }),
                                                             }}
                                                         />
                                                     )}
@@ -721,11 +742,32 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                     </div>
                     <div className="flex items-center justify-between mt-2 text-[10px] text-muted-foreground">
                         <span>Enter 发送 · Shift+Enter 换行 · {mode === 'plan' ? '计划模式' : '执行模式'}</span>
-                        {agent.state.runId && (
-                            <Badge variant="outline" className="text-[10px]">
-                                run #{agent.state.runId.slice(0, 8)}
-                            </Badge>
-                        )}
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                aria-pressed={agent.hostApprovalGranted}
+                                onClick={() => agent.setHostApprovalGranted(!agent.hostApprovalGranted)}
+                                title={t('ai.chat.sessionAutoApproveHint', {
+                                    defaultValue:
+                                        '开启后，本会话内工具的所有确认请求都会自动允许；不可审批的操作仍会拒绝。' +
+                                        '计划审批和插件审批不受影响。再次点击可关闭。',
+                                })}
+                                className={
+                                    'flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ' +
+                                    (agent.hostApprovalGranted
+                                        ? 'bg-blue-500/15 text-blue-600 hover:bg-blue-500/25 dark:text-blue-300'
+                                        : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground')
+                                }
+                            >
+                                <ShieldCheck className="h-3 w-3" />
+                                <span>{t('ai.chat.sessionAutoApprove', { defaultValue: '本会话自动允许' })}</span>
+                            </button>
+                            {agent.state.runId && (
+                                <Badge variant="outline" className="text-[10px]">
+                                    run #{agent.state.runId.slice(0, 8)}
+                                </Badge>
+                            )}
+                        </div>
                     </div>
                 </div>
             </div>

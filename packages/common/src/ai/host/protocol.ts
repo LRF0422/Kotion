@@ -143,6 +143,8 @@ export interface AgentRunEnvelope {
     instruction?: string
     /** This run is bound to a resident team (coordinator/member). */
     teamRun?: boolean
+    /** Created from external/untrusted context, or by an already-tainted run. */
+    untrustedContext?: boolean
     /** Native-tool scope frozen at creation (see CreateRunInput). */
     nativeToolPolicy?: NativeToolPolicy
     temperature?: number

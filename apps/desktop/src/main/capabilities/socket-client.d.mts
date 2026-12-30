@@ -6,6 +6,8 @@ export interface OpenedSocket {
     remoteAddress: string
     remotePort: number
     markLocalClose: (graceful: boolean) => void
+    /** Remove the lifecycle listeners from this socket (before a STARTTLS wrap). */
+    detach: () => void
 }
 
 export function openSocket(options: {
@@ -15,10 +17,32 @@ export function openSocket(options: {
     serverName: string
     tlsMode: 'strict' | 'relaxed'
     connectTimeoutMs: number
+    ca?: string
+    cert?: string
+    key?: string
+    passphrase?: string
     onData: (chunk: Buffer) => void
     onClose: (info: { local: boolean; graceful: boolean }) => void
     onError: (error: Error) => void
 }): Promise<OpenedSocket>
+
+export function startTlsSocket(
+    socket: import('node:net').Socket,
+    options: {
+        host: string
+        port: number
+        serverName: string
+        tlsMode: 'strict' | 'relaxed'
+        connectTimeoutMs: number
+        ca?: string
+        cert?: string
+        key?: string
+        passphrase?: string
+        onData: (chunk: Buffer) => void
+        onClose: (info: { local: boolean; graceful: boolean }) => void
+        onError: (error: Error) => void
+    },
+): Promise<OpenedSocket>
 
 export function writeSocket(
     socket: import('node:net').Socket | undefined,

@@ -59,6 +59,12 @@ export interface ToolCallRecord {
      * resolves (see `agent/tool-approval.ts`).
      */
     approval?: ToolCallApproval
+    /**
+     * Host-required confirmation for this call (prompt-injection gate). Unlike
+     * `approval`, this is present from `tool.requested`; the pending-tool
+     * executor passes it to the tool executor, which files the real card.
+     */
+    approvalRequired?: ToolApprovalRequest
 }
 
 export interface SubRunRecord {
@@ -404,6 +410,7 @@ function applySubRunEvent(state: EditorAgentState, subRunId: string, event: Agen
                         subRunId,
                         stepId: sub?.activeStepId,
                         startedSeq: event.seq,
+                        ...(event.approvalRequired ? { approvalRequired: event.approvalRequired } : {}),
                     },
                 ],
             }
@@ -664,6 +671,7 @@ function applyEvent(state: EditorAgentState, event: AgentEvent): EditorAgentStat
                         step: next.step || undefined,
                         stepId: next.activeStepId ?? undefined,
                         startedSeq: event.seq,
+                        ...(event.approvalRequired ? { approvalRequired: event.approvalRequired } : {}),
                     },
                 ],
             }
@@ -844,4 +852,3 @@ function tryParsePlan(raw: string): string {
         return raw
     }
 }
-

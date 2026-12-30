@@ -33,9 +33,18 @@ const CAPABILITIES = [
   // Every target passes the network policy and, on first use in this app run, a
   // user confirmation naming the host and port.
   'net.socketOpen',
+  'net.socketStartTls',
   'net.socketWrite',
   'net.socketClose',
   'net.socketSessions',
+  // A real SQLite engine for plugin-owned local database files. Paths go
+  // through the fs allowlist, writes need an explicit readwrite/create mode,
+  // and sessions belong to the window that opened them.
+  'sqlite.open',
+  'sqlite.query',
+  'sqlite.exec',
+  'sqlite.close',
+  'sqlite.sessions',
   // System browser + a loopback redirect listener, so a plugin can run an
   // OAuth authorization-code flow without registering a custom URL scheme.
   // `oauthStart` binds 127.0.0.1 and answers with the redirect_uri; `oauthWait`

@@ -181,7 +181,14 @@ export class AgentRunManager {
 
     /** Attach (claim) a run; safe after refresh/crash and for goal/team runs. */
     async attach(runId: string): Promise<RunView> {
-        return this.viewOf(await this.ensure(runId))
+        try {
+            return this.viewOf(await this.ensure(runId))
+        } catch (error) {
+            if (!this.isRunTerminalError(error)) throw error
+            const view = await this.rememberTerminalFromDurable(runId)
+            if (view) return view
+            throw error
+        }
     }
 
     getView(runId: string): RunView | null {
@@ -209,7 +216,20 @@ export class AgentRunManager {
                 snapshot.view.lastSeq ?? 0, signal)
             return
         }
-        const run = await this.ensure(runId)
+        let run: ManagedRun
+        try {
+            run = await this.ensure(runId)
+        } catch (error) {
+            // A UI re-attaching a finished run from another host/session (or
+            // after a reload) must not try to claim it: terminal is absorbing,
+            // so claimRun rejects with RUN_TERMINAL. Serve the durable log
+            // instead — the run is over, not "temporarily unavailable".
+            if (!this.isRunTerminalError(error)) throw error
+            const view = await this.rememberTerminalFromDurable(runId)
+            if (!view) throw error
+            yield* this.replayTerminalEvents(runId, afterSeq, view.lastSeq ?? 0, signal)
+            return
+        }
         yield* this.drainEvents(run, afterSeq, signal)
     }
 
@@ -339,7 +359,17 @@ export class AgentRunManager {
 
     async sendMessage(runId: string, input: { content?: string; contentParts?: unknown[] }): Promise<boolean> {
         if (this.terminalSnapshots.has(runId)) return false
-        const run = await this.ensure(runId)
+        let run: ManagedRun
+        try {
+            run = await this.ensure(runId)
+        } catch (error) {
+            if (!this.isRunTerminalError(error)) throw error
+            // The run completed on another host: it is not a steer target. Let
+            // the caller start a fresh turn instead of surfacing a terminal
+            // error as if the agent were unavailable.
+            await this.rememberTerminalFromDurable(runId)
+            return false
+        }
         // A terminal/closed run cannot be driven by this manager; returning true
         // here made the caller mark the message as steered while `enqueue`
         // dropped it. Let the caller start a new turn instead.
@@ -447,6 +477,43 @@ export class AgentRunManager {
         const pending = this.open(runId).finally(() => this.opening.delete(runId))
         this.opening.set(runId, pending)
         return pending
+    }
+
+    private isRunTerminalError(error: unknown): boolean {
+        return error instanceof AgentStateError && error.code === AGENT_HOST_ERRORS.RUN_TERMINAL
+    }
+
+    /**
+     * Load a finished run this manager never drove. Terminal is absorbing, so
+     * the only useful response is to cache its durable view and let the UI
+     * replay the terminal event — never to keep claiming it.
+     */
+    private async rememberTerminalFromDurable(runId: string): Promise<RunView | null> {
+        try {
+            const snapshot = await this.options.state.getRunState(runId)
+            if (!snapshot || !isTerminalStatus(snapshot.status)) return null
+            const view = snapshot.run
+            const state = snapshot.checkpoint?.state as {
+                messages?: Array<{ role?: string; content?: unknown }>
+            } | undefined
+            let lastText: string | undefined
+            const messages = Array.isArray(state?.messages) ? state.messages : []
+            for (let index = messages.length - 1; index >= 0; index -= 1) {
+                const message = messages[index]
+                if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
+                    lastText = message.content
+                    break
+                }
+            }
+            this.terminalSnapshots.set(runId, { view, ...(lastText ? { lastText } : {}) })
+            if (this.terminalSnapshots.size > MAX_TERMINAL_SNAPSHOTS) {
+                const oldest = this.terminalSnapshots.keys().next().value
+                if (oldest !== undefined) this.terminalSnapshots.delete(oldest)
+            }
+            return view
+        } catch {
+            return null
+        }
     }
 
     private async open(runId: string): Promise<ManagedRun> {
@@ -780,7 +847,7 @@ export class AgentRunManager {
     }
 
     private async spawnSubAgent(
-        input: { task: string; name?: string; systemPrompt?: string; maxSteps?: number },
+        input: { task: string; name?: string; systemPrompt?: string; maxSteps?: number; untrusted?: boolean },
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }> {
         const parentRun = this.runs.get(parent.runId)
@@ -805,6 +872,7 @@ export class AgentRunManager {
             nativeToolPolicy: parentRun?.nativeToolPolicy ?? 'all',
             systemPrompt: input.systemPrompt,
             maxSteps: input.maxSteps,
+            ...(input.untrusted === true ? { untrustedContext: true } : {}),
             spaceId: parent.spaceId,
             pageId: parent.pageId,
         } as AgentRunCreateRequest)

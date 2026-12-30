@@ -4,7 +4,7 @@ import React, {
     useRef,
     useState,
 } from 'react'
-import { Send, Square, CornerDownRight, MessageCircle, Bot, FileDiff, ImagePlus, ImageOff, X } from '@kn/icon'
+import { Send, Square, CornerDownRight, MessageCircle, Bot, FileDiff, ImagePlus, ImageOff, X, ShieldCheck } from '@kn/icon'
 import {
     Button,
     PromptInput,
@@ -127,6 +127,13 @@ interface ChatComposerProps {
     visionSupported?: boolean
     /** Model id to name in the non-vision warnings. */
     visionModelLabel?: string
+    /**
+     * Session-level "always allow" switch for the prompt-injection host gate.
+     * Covers only confirmations raised because the run observed untrusted
+     * content; a tool's own approvals and block declarations still apply.
+     */
+    sessionAutoApprove?: boolean
+    onSessionAutoApproveChange?: (enabled: boolean) => void
 }
 
 /**
@@ -144,6 +151,7 @@ export const ChatComposer = forwardRef<HTMLTextAreaElement, ChatComposerProps>(f
         targetPage, currentPage, targetStatus, hideTargetPage, onPickPage, onClearPage, onRetryPage, onOpenPageWindow,
         tracking, onToggleTracking, images, onAddImages, onRemoveImage,
         visionSupported, visionModelLabel,
+        sessionAutoApprove, onSessionAutoApproveChange,
     },
     ref,
 ) {
@@ -391,6 +399,27 @@ export const ChatComposer = forwardRef<HTMLTextAreaElement, ChatComposerProps>(f
                         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:opacity-50 lg:h-8 lg:w-8 lg:rounded-md"
                     >
                         <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                )}
+                {onSessionAutoApproveChange && (
+                    <button
+                        type="button"
+                        aria-pressed={sessionAutoApprove === true}
+                        onClick={() => onSessionAutoApproveChange(sessionAutoApprove !== true)}
+                        title={t('ai.chat.sessionAutoApproveHint', {
+                            defaultValue:
+                                '开启后，本会话内工具的所有确认请求都会自动允许，不再逐次弹窗；' +
+                                '不可审批的操作仍会拒绝。计划审批和插件审批不受影响。再次点击可关闭。',
+                        })}
+                        className={
+                            'flex h-11 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors lg:h-8 lg:gap-1 lg:rounded-md lg:px-2 ' +
+                            (sessionAutoApprove === true
+                                ? 'bg-blue-500/15 text-blue-600 hover:bg-blue-500/25 dark:text-blue-300'
+                                : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground')
+                        }
+                    >
+                        <ShieldCheck className="h-3 w-3 shrink-0" />
+                        <span>{t('ai.chat.sessionAutoApprove', { defaultValue: '本会话自动允许' })}</span>
                     </button>
                 )}
                 <div className="ml-auto flex shrink-0 items-center gap-1">

@@ -23,6 +23,12 @@ export interface SessionTranscript {
     loadingTranscript: boolean
     /** Drop the in-memory transcript without echoing it as user activity. */
     resetTranscript: () => void
+    /**
+     * Re-read the durable engine transcript. Used when a surface takes over a
+     * finished run (the run is not replayed as live output; the transcript is
+     * the authoritative record) and after an attachment finds no live run.
+     */
+    reloadTranscript: () => Promise<void>
 }
 
 /**
@@ -76,6 +82,20 @@ export function useSessionTranscript({
         applyTranscript([])
     }, [applyTranscript])
 
+    const reloadTranscript = useCallback(async () => {
+        const baseline = messagesRef.current
+        try {
+            const remote = await getRemoteMessages(sessionId)
+            // Do not overwrite a turn the user added while this read was in
+            // flight. A missing session keeps the current in-memory history.
+            if (remote && remote.length > 0 && messagesRef.current === baseline) {
+                applyTranscript(remote)
+            }
+        } catch {
+            markSessionApiUnavailable()
+        }
+    }, [sessionId, applyTranscript])
+
     // One load per session: the panel is keyed by sessionId, so this is mount.
     useEffect(() => {
         let cancelled = false
@@ -106,5 +126,5 @@ export function useSessionTranscript({
         return () => { cancelled = true }
     }, [sessionId, applyTranscript])
 
-    return { messages, setMessages, loadingTranscript, resetTranscript }
+    return { messages, setMessages, loadingTranscript, resetTranscript, reloadTranscript }
 }

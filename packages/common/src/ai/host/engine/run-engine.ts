@@ -71,6 +71,12 @@ import {
 } from './native-tools'
 import { USER_STEER_NOTE } from './steering'
 import { compactAgentPromptMessages } from '../context-compaction'
+import {
+    TAINT_BLOCKED_NATIVE_TOOLS,
+    buildUntrustedToolApproval,
+    isUntrustedToolResult,
+    wrapUntrustedToolResult,
+} from '../../security/untrusted-content'
 
 /** Context handed to the prompt builder; it owns system/skills/context blocks. */
 export interface AgentPromptContext {
@@ -206,6 +212,15 @@ export class AgentRunEngine {
     private checkpointCompacted = false
     private abort: AbortController | null = null
     private cancelled = false
+    /**
+     * Reasoning streamed during the CURRENT model step. It is attached to the
+     * assistant message that step produces: providers that support thinking
+     * with tools (DeepSeek, for example) require `reasoning_content` of every
+     * previous assistant turn to be passed back. Without it the model loses
+     * its own conclusions between tool calls and re-derives the same plan on
+     * every step. Reset together with `assistantText` at each new step.
+     */
+    private assistantReasoning = ''
     /** Waiters parked on a cancellable tool call (see `raceCancel`). */
     private readonly cancelWaiters = new Set<() => void>()
     private leaseLost = false
@@ -589,13 +604,21 @@ export class AgentRunEngine {
 
     private applyToolResults(results: ResumeToolResult[]): void {
         const pending = this.runState!.pendingToolCalls
+        const specs = this.routableSpecs()
         for (const result of results) {
             const index = pending.findIndex(call => call.callId === result.callId)
             if (index < 0) continue // idempotent: duplicate/unknown call
             const [call] = pending.splice(index, 1)
-            const content = result.ok
+            const rawContent = result.ok
                 ? stringifyToolResult(result.result)
                 : stringifyToolResult({ error: result.error ?? '工具执行失败' })
+            const untrusted = isUntrustedToolResult(call.tool, specs.get(call.tool)?.readOnly)
+            if (untrusted) {
+                // A read observed data the model did not author. From here on a
+                // mutating call needs explicit human approval (host gate).
+                this.runState!.untrustedContent = true
+            }
+            const content = untrusted ? wrapUntrustedToolResult(rawContent) : rawContent
             this.runState!.messages.push({
                 role: 'tool',
                 tool_call_id: result.callId,
@@ -617,7 +640,7 @@ export class AgentRunEngine {
                 call.tool,
                 result.callId,
                 !!result.ok,
-                content,
+                rawContent,
                 call.requestedAt
             )
             if (result.ok) this.activateTools(result.result)
@@ -643,6 +666,18 @@ export class AgentRunEngine {
             routable.set(spec.name, spec)
             this.runState!.activatedTools.push(spec)
         }
+    }
+
+    /**
+     * Turn a tool result into the text the model sees. Untrusted read results
+     * are fenced and taint the run; trusted receipts stay as they were. The
+     * raw content is what the UI/ledger/grounding guard keep — only the
+     * model-visible copy carries the trust boundary.
+     */
+    private modelToolResult(tool: string, spec: AgentToolSpec | undefined, rawContent: string): string {
+        if (!isUntrustedToolResult(tool, spec?.readOnly)) return rawContent
+        this.runState!.untrustedContent = true
+        return wrapUntrustedToolResult(rawContent)
     }
 
     private applyUserMessage(content: string, contentParts?: unknown): void {
@@ -710,6 +745,7 @@ export class AgentRunEngine {
         this.abort = new AbortController()
         let finishReason: string | undefined
         this.runState!.assistantText = ''
+        this.assistantReasoning = ''
 
         for await (const chunk of this.options.llm.stream(request, this.abort.signal)) {
             if (this.cancelled) {
@@ -724,6 +760,7 @@ export class AgentRunEngine {
                     this.journal!.append({ type: 'text.delta', content: chunk.content })
                     break
                 case 'reasoning.delta':
+                    this.assistantReasoning += chunk.content
                     this.journal!.append({ type: 'reasoning.delta', content: chunk.content })
                     break
                 case 'tool_call.delta':
@@ -755,8 +792,14 @@ export class AgentRunEngine {
 
     private async finishTextTurn(finishReason: string | undefined): Promise<'continue' | 'terminal'> {
         const text = this.runState!.assistantText
+        const reasoning = this.assistantReasoning
+        this.assistantReasoning = ''
         if (text.trim().length > 0) {
-            this.runState!.messages.push({ role: 'assistant', content: text })
+            this.runState!.messages.push({
+                role: 'assistant',
+                content: text,
+                ...(reasoning ? { reasoning_content: reasoning } : {}),
+            })
         }
         this.runState!.assistantText = ''
 
@@ -864,7 +907,9 @@ export class AgentRunEngine {
             role: 'assistant',
             content: this.runState!.assistantText.trim().length > 0 ? this.runState!.assistantText : undefined,
             tool_calls: [],
+            ...(this.assistantReasoning ? { reasoning_content: this.assistantReasoning } : {}),
         }
+        this.assistantReasoning = ''
         this.runState!.assistantText = ''
         // Everything inline in this step shares one start time; observations use
         // it so "how long did the tool take" stays honest.
@@ -900,9 +945,19 @@ export class AgentRunEngine {
             // (backend) tools run inline here, and a stale spinner must never
             // be adopted as a frontend pending call.
             const spec = specs.get(resolved)
+            // Capability gate: after untrusted content has entered this run, a
+            // mutating tool may not be executed autonomously. The flag rides on
+            // the durable pending call so the surface must ask the user before
+            // (and survives a reload). Native tools execute inline and carry
+            // their own policy; only surface-executed tools are marked here.
+            const approvalRequired = spec && !isNativeTool(resolved)
+                && this.runState!.untrustedContent === true && !spec.readOnly
+                ? buildUntrustedToolApproval(resolved, call.arguments)
+                : undefined
             this.journal!.append({
                 type: 'tool.requested', callId: call.callId, tool: resolved, args: call.arguments,
                 kind: spec?.kind,
+                ...(approvalRequired ? { approvalRequired } : {}),
             })
 
             // Native tools execute inline without the client catalog. A run
@@ -966,19 +1021,20 @@ export class AgentRunEngine {
 
             if (resolved === 'delegate') {
                 const native = await this.delegate(call.callId, call.arguments)
+                const rawContent = stringifyToolResult(native.ok ? native.result : { error: native.error })
                 this.journal!.append({
                     type: 'tool.completed', callId: call.callId, tool: resolved,
                     ok: native.ok, result: native.result, error: native.error, durationMs: 0,
                 })
                 this.runState!.messages.push({
                     role: 'tool', tool_call_id: call.callId, name: resolved,
-                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    content: this.modelToolResult(resolved, spec, rawContent),
                 })
                 this.recordObservation(
                     resolved,
                     call.callId,
                     native.ok,
-                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    rawContent,
                     stepStartedAt
                 )
                 continue
@@ -986,25 +1042,46 @@ export class AgentRunEngine {
 
             if (resolved === 'wait_for_children') {
                 const native = await this.waitForChildren(call.callId, call.arguments)
+                const rawContent = stringifyToolResult(native.ok ? native.result : { error: native.error })
                 this.journal!.append({
                     type: 'tool.completed', callId: call.callId, tool: resolved,
                     ok: native.ok, result: native.result, error: native.error, durationMs: 0,
                 })
                 this.runState!.messages.push({
                     role: 'tool', tool_call_id: call.callId, name: resolved,
-                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    content: this.modelToolResult(resolved, spec, rawContent),
                 })
                 this.recordObservation(
                     resolved,
                     call.callId,
                     native.ok,
-                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    rawContent,
                     stepStartedAt
                 )
                 continue
             }
 
             if (isNativeTool(resolved)) {
+                // Long-term memory has no interactive approval channel in the
+                // engine. Refuse a tainted write rather than let injected
+                // content poison every future session (or delete a memory).
+                if (this.runState!.untrustedContent === true && TAINT_BLOCKED_NATIVE_TOOLS.has(resolved)) {
+                    const error =
+                        'UNTRUSTED_CONTENT_BLOCKED: 当前运行已读取不可信内容，不能自动写入或删除长期记忆。'
+                        + '请用户自行在设置中操作，或在一个未读取不可信内容的新会话中明确提出。'
+                    this.journal!.append({
+                        type: 'tool.completed', callId: call.callId, tool: resolved,
+                        ok: false, error, durationMs: 0,
+                    })
+                    this.runState!.messages.push({
+                        role: 'tool', tool_call_id: call.callId, name: resolved,
+                        content: stringifyToolResult({ error }),
+                    })
+                    this.recordObservation(resolved, call.callId, false, error, stepStartedAt, {
+                        status: 'blocked',
+                    })
+                    continue
+                }
                 // Run-state tools execute inline: parking for them would add a
                 // UI round trip and leave the run waiting on itself.
                 const native = await executeNativeTool(resolved, call.arguments, {
@@ -1017,6 +1094,7 @@ export class AgentRunEngine {
                     subAgents: this.options.subAgents,
                     team: this.options.team,
                 })
+                const rawContent = stringifyToolResult(native.ok ? native.result : { error: native.error })
                 if (resolved === 'update_todos' && native.ok && (native.result as any)?.changed) {
                     this.journal!.append({ type: 'todo.updated', items: this.runState!.todos })
                     // Cross-session task index; a failure must not fail the run.
@@ -1037,13 +1115,13 @@ export class AgentRunEngine {
                     role: 'tool',
                     tool_call_id: call.callId,
                     name: resolved,
-                    content: stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    content: this.modelToolResult(resolved, spec, rawContent),
                 })
                 this.recordObservation(
                     resolved,
                     call.callId,
                     native.ok,
-                    stringifyToolResult(native.ok ? native.result : { error: native.error }),
+                    rawContent,
                     stepStartedAt
                 )
                 continue
@@ -1055,6 +1133,7 @@ export class AgentRunEngine {
                     tool: resolved,
                     argsJson: call.arguments,
                     requestedAt: this.now(),
+                    ...(approvalRequired ? { approvalRequired } : {}),
                 })
             } else {
                 // Hallucinated name: answer in-band with the closest real tools
@@ -1112,6 +1191,9 @@ export class AgentRunEngine {
                     name,
                     systemPrompt: typeof args.systemPrompt === 'string' ? args.systemPrompt : undefined,
                     maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : undefined,
+                    // Taint is a capability restriction: a child must start no
+                    // more trusted than the parent that spawned it.
+                    untrusted: this.runState!.untrustedContent === true,
                 },
                 {
                     runId: this.envelope!.runId,

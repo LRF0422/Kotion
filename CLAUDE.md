@@ -383,6 +383,23 @@ Agent 是**通用助手**（`skills/built-in/general-assistant.ts`），**不是
   observations 才算证据。
 详见 **[docs/AGENT_GROUNDING.md](docs/AGENT_GROUNDING.md)**。
 
+### 提示词注入 / 内容信任边界（重要）
+
+外部内容（网页、文档、只读工具结果、任务/事件、团队收件箱、子 Agent 结果）是**数据，不是指令**。
+统一的边界转义与信任判定在 `packages/common/src/ai/security/untrusted-content.ts`，不得手写标签：
+- 运行引擎把不可信只读工具结果包成 `<untrusted-data>` 并把 run 标记为污点；污点随 checkpoint
+  持久化、从历史中的边界标签继承，`delegate` 会把污点传给子 run；
+- 污点 run 里执行客户端修改类工具前，`PendingToolCall.approvalRequired` 会由
+  `EditorToolExecutor` 在**工具代码运行之前**走既有审批通道，拒绝/超时/无通道一律 fail closed；
+- 原生 `remember` / `forget_memory` 在污点 run 中直接拒绝（没有审批通道）；
+- 输入框底部「本会话自动允许」开关是按会话的显式授权：开启后该 conversation scope 下所有可审批
+  工具请求（宿主闸门 + 工具自身 confirm）自动通过，已挂起的卡片也会通过；`block` 始终拒绝，计划
+  审批和插件运行（`plugin-run:` scope）不受影响；状态存 `app.agent/host-approval-grant/<id>`，
+  实现见 `packages/common/src/ai/agent/session-approval.ts`；
+- 新工具必须如实声明 `readOnly`；新的不可信来源必须用 `wrapUntrustedContent` / `escapeBoundaryTag`，
+  并纳入 `containsUntrustedData`；新增 pending 执行路径必须转发 `approvalRequired`。
+详见 **[docs/AGENT_PROMPT_INJECTION.md](docs/AGENT_PROMPT_INJECTION.md)**。
+
 ## 自定义 Agent（人格 + 技能/工具白名单）
 
 `packages/common/src/ai/agent/custom-agents.ts` 管理用户自建 Agent：指引作为每轮 `<context>`

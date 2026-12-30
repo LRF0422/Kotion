@@ -210,6 +210,14 @@ export interface EditorToolExecutorOptions {
      */
     isToolAllowed?: (name: string) => boolean
     /**
+     * Session-level shortcut for the prompt-injection host gate. When it
+     * returns true, a host-required approval whose `meta.origin` is
+     * `'untrusted-content'` is skipped at this layer. Other confirmations go
+     * through the shared approval registry, which applies the same session
+     * grant; `level: 'block'` declarations always deny.
+     */
+    autoApproveHostGate?: () => boolean
+    /**
      * Conversation this executor's calls belong to. Discovery tools remember what
      * they loaded per conversation, so a skill loaded on one turn stays callable on
      * the next (a new run) instead of having to be loaded again.
@@ -243,6 +251,7 @@ export class EditorToolExecutor {
     private readonly isToolAvailable?: EditorToolExecutorOptions['isToolAvailable']
     private readonly getAllowedSkills?: EditorToolExecutorOptions['getAllowedSkills']
     private readonly isToolAllowed?: EditorToolExecutorOptions['isToolAllowed']
+    private readonly autoApproveHostGate?: EditorToolExecutorOptions['autoApproveHostGate']
     private readonly conversationId?: string | null
     private readonly requestApproval?: EditorToolExecutorOptions['requestApproval']
     /** Idempotency cache: callId → result (replays/reconnects reuse it). */
@@ -262,6 +271,7 @@ export class EditorToolExecutor {
         this.isToolAvailable = options.isToolAvailable
         this.getAllowedSkills = options.getAllowedSkills
         this.isToolAllowed = options.isToolAllowed
+        this.autoApproveHostGate = options.autoApproveHostGate
         this.conversationId = options.conversationId
         this.requestApproval = options.requestApproval
     }
@@ -271,7 +281,13 @@ export class EditorToolExecutor {
         callId: string,
         toolName: string,
         args: Record<string, any>,
-        owner?: string | null
+        owner?: string | null,
+        /**
+         * Host-required approval for this call (prompt-injection gate). When
+         * present the executor asks through the same fail-closed approval
+         * channel a self-approving tool uses, BEFORE any tool code runs.
+         */
+        requiredApproval?: ToolApprovalRequest,
     ): Promise<ToolExecutionResult> {
         const cached = this.cache.get(callId)
         if (cached) {
@@ -281,7 +297,7 @@ export class EditorToolExecutor {
         if (running) {
             return running
         }
-        const execution = this.executeOnce(callId, toolName, args, owner ?? null)
+        const execution = this.executeOnce(callId, toolName, args, owner ?? null, requiredApproval)
             .finally(() => this.inFlight.delete(callId))
         this.inFlight.set(callId, execution)
         return execution
@@ -291,7 +307,8 @@ export class EditorToolExecutor {
         callId: string,
         toolName: string,
         args: Record<string, any>,
-        owner: string | null
+        owner: string | null,
+        requiredApproval?: ToolApprovalRequest,
     ): Promise<ToolExecutionResult> {
         const started = Date.now()
         this.onExecution?.({
@@ -323,7 +340,27 @@ export class EditorToolExecutor {
             // needs it to know whether the owner is about to *write* (and must
             // therefore fork a private document) or only read the live page.
             const mutating = this.isReadOnlyTool ? !this.isReadOnlyTool(toolName) : true
-            if (mutating && this.canMutate && !this.canMutate(owner)) {
+            // Host-imposed confirmation comes first and is fail-closed: a run
+            // that has observed untrusted content must not reach the tool
+            // unless a human approved this exact call. `askForApproval` also
+            // resolves through the durable approval registry, so a reload can
+            // restore the same card/decision.
+            let approvalDeniedReason: string | undefined
+            const autoApproved = requiredApproval?.meta?.origin === 'untrusted-content'
+                && this.autoApproveHostGate?.() === true
+            if (requiredApproval && !autoApproved) {
+                const decision = await this.askForApproval(callId, requiredApproval)
+                if (decision.allowed !== true) {
+                    approvalDeniedReason = (decision as { reason?: string }).reason || '用户未批准该操作'
+                }
+            }
+            if (approvalDeniedReason) {
+                outcome = {
+                    ok: false,
+                    error: 'HOST_APPROVAL_DENIED: ' + approvalDeniedReason
+                        + '。当前运行已读取不可信内容，该操作需要用户确认；不要自动重试，先向用户说明需要做什么。',
+                }
+            } else if (mutating && this.canMutate && !this.canMutate(owner)) {
                 // The bound surface is read-only (READ collaboration invitation,
                 // read-only page). Refuse before resolving/executing: letting the
                 // tool mutate the editor locally would write the shared Y.Doc and

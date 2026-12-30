@@ -70,7 +70,8 @@ export function useSubRuns(options: UseSubRunsOptions): UseSubRunsApi {
     const subRunWorker = useMemo(() => new SubRunWorker({
         client,
         store,
-        executeTool: (callId, tool, args, owner) => executor.execute(callId, tool, args, owner),
+        executeTool: (callId, tool, args, owner, requiredApproval) =>
+            executor.execute(callId, tool, args, owner, requiredApproval),
         onEvent: (runId, event) => dispatch({ type: 'sub-event', subRunId: runId, event }),
         onSettled: (runId, settlement) => {
             // The child can no longer edit anything: hand its editor back, drop

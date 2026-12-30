@@ -315,7 +315,14 @@ export interface AgentTeamPort {
 
 export interface AgentSubAgentPort {
     spawn(
-        input: { task: string; name?: string; systemPrompt?: string; maxSteps?: number },
+        input: {
+            task: string
+            name?: string
+            systemPrompt?: string
+            maxSteps?: number
+            /** Parent had already observed untrusted content; the child inherits the gate. */
+            untrusted?: boolean
+        },
         parent: { runId: string; conversationId: string; spaceId?: string; pageId?: string }
     ): Promise<{ subRunId: string }>
     wait(

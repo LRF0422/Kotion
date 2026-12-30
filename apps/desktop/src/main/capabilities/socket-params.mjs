@@ -25,6 +25,14 @@ export const SOCKET_DEFAULT_CONNECT_TIMEOUT_MS = 15 * 1000
 export const SOCKET_MAX_WRITE_BYTES = 1024 * 1024
 /** Live sessions per window. Each holds two kernel buffers, so keep it modest. */
 export const SOCKET_MAX_SESSIONS = 16
+/**
+ * TLS key material is passed as PEM strings over IPC. Certificates are small;
+ * the cap is generous for a CA bundle but still stops a payload from turning
+ * the consent path into a memory dump.
+ */
+export const SOCKET_MAX_PEM_BYTES = 512 * 1024
+/** Passphrases are short. */
+export const SOCKET_MAX_PASSPHRASE_BYTES = 4096
 
 export const SOCKET_ERROR = {
     TARGET: 'SOCKET_INVALID_TARGET',
@@ -128,6 +136,71 @@ export function normalizeServerName(value, fallbackHost) {
 }
 
 /**
+ * PEM material for TLS. An empty string means "not supplied"; anything else
+ * must be a string within the size cap. The certificate/key pair is all or
+ * nothing, and a passphrase without a private key is refused (rather than
+ * silently ignored) so the caller learns the field did nothing.
+ */
+function normalizePem(value, field) {
+    if (value === undefined || value === null || value === '') return undefined
+    if (typeof value !== 'string') {
+        throw new SocketParamError(SOCKET_ERROR.OPTIONS, `net.socket: "${field}" must be a PEM string`)
+    }
+    const text = value.trim()
+    if (!text) return undefined
+    if (Buffer.byteLength(text, 'utf8') > SOCKET_MAX_PEM_BYTES) {
+        throw new SocketParamError(
+            SOCKET_ERROR.OPTIONS,
+            `net.socket: "${field}" is larger than ${SOCKET_MAX_PEM_BYTES} bytes`,
+        )
+    }
+    return text
+}
+
+function normalizeTlsMaterial(params) {
+    const ca = normalizePem(params.ca, 'ca')
+    const cert = normalizePem(params.cert, 'cert')
+    const key = normalizePem(params.key, 'key')
+    let passphrase
+    if (params.passphrase !== undefined && params.passphrase !== null && params.passphrase !== '') {
+        if (typeof params.passphrase !== 'string') {
+            throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "passphrase" must be a string')
+        }
+        if (Buffer.byteLength(params.passphrase, 'utf8') > SOCKET_MAX_PASSPHRASE_BYTES) {
+            throw new SocketParamError(
+                SOCKET_ERROR.OPTIONS,
+                `net.socket: "passphrase" is larger than ${SOCKET_MAX_PASSPHRASE_BYTES} bytes`,
+            )
+        }
+        if (params.passphrase.length) passphrase = params.passphrase
+    }
+    if (Boolean(cert) !== Boolean(key)) {
+        throw new SocketParamError(
+            SOCKET_ERROR.OPTIONS,
+            'net.socket: "cert" and "key" must be supplied together (client certificate for mutual TLS)',
+        )
+    }
+    if (passphrase !== undefined && !key) {
+        throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "passphrase" requires "key"')
+    }
+    if (ca !== undefined && !/-----BEGIN (?:TRUSTED )?CERTIFICATE-----/.test(ca)) {
+        throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "ca" must be a PEM certificate bundle')
+    }
+    if (cert !== undefined && !/-----BEGIN (?:TRUSTED )?CERTIFICATE-----/.test(cert)) {
+        throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "cert" must be a PEM certificate chain')
+    }
+    if (key !== undefined && !/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(key)) {
+        throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "key" must be a PEM private key')
+    }
+    return {
+        ...(ca !== undefined ? { ca } : {}),
+        ...(cert !== undefined ? { cert } : {}),
+        ...(key !== undefined ? { key } : {}),
+        ...(passphrase !== undefined ? { passphrase } : {}),
+    }
+}
+
+/**
  * Normalize a connection request into the shape the session keeps.
  *
  * @param {unknown} raw
@@ -150,6 +223,13 @@ export function normalizeSocketOpenOptions(raw) {
             'net.socket: "tlsMode" only applies to protocol "tls"',
         )
     }
+    const material = normalizeTlsMaterial(params)
+    if (protocol === 'tcp' && Object.keys(material).length > 0) {
+        throw new SocketParamError(
+            SOCKET_ERROR.OPTIONS,
+            'net.socket: "ca"/"cert"/"key"/"passphrase" only apply to protocol "tls" (for STARTTLS use net.socketStartTls)',
+        )
+    }
     return {
         host,
         port,
@@ -164,6 +244,37 @@ export function normalizeSocketOpenOptions(raw) {
             SOCKET_DEFAULT_CONNECT_TIMEOUT_MS,
         ),
         label: normalizeSocketLabel(params.label, host, port),
+        ...material,
+    }
+}
+
+/**
+ * Parameters for an in-place TLS upgrade (STARTTLS).
+ *
+ * `serverName` is optional: the handler falls back to the session's own SNI
+ * name, so an upgrade never has to repeat it. The TLS material follows the
+ * same rules as `socketOpen`.
+ */
+export function normalizeSocketStartTlsOptions(raw) {
+    const params = asRecord(raw)
+    let serverName
+    if (params.serverName !== undefined && params.serverName !== null && params.serverName !== '') {
+        serverName = normalizeServerName(params.serverName, '')
+        if (!serverName) {
+            throw new SocketParamError(SOCKET_ERROR.OPTIONS, 'net.socket: "serverName" must be a hostname')
+        }
+    }
+    return {
+        sessionId: normalizeSessionId(params.sessionId),
+        tlsMode: normalizeTlsMode(params.tlsMode),
+        connectTimeoutMs: clampNumber(
+            params.connectTimeoutMs,
+            SOCKET_MIN_CONNECT_TIMEOUT_MS,
+            SOCKET_MAX_CONNECT_TIMEOUT_MS,
+            SOCKET_DEFAULT_CONNECT_TIMEOUT_MS,
+        ),
+        ...(serverName !== undefined ? { serverName } : {}),
+        ...normalizeTlsMaterial(params),
     }
 }
 

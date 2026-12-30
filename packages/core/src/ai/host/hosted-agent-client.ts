@@ -312,6 +312,7 @@ export class HostedAgentClient extends AgentClient {
             ...(input.contextNote ? { contextNote: input.contextNote } : {}),
             clientRequestId: input.clientRequestId,
             teamRun: true,
+            ...(input.untrustedContext ? { untrustedContext: true } : {}),
             ...(input.maxSteps ? { maxSteps: input.maxSteps } : {}),
             ...(input.agentName ? { agentName: input.agentName } : {}),
             tools: input.tools ?? [],

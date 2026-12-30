@@ -17,6 +17,7 @@
 
 import { app, BrowserWindow, ipcMain, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { askConfirmation } from '../confirm/index'
 import { guardIpcHandler } from '../ipc-guard'
 import { createSecretStore, secretFilePath } from './secrets.mjs'
@@ -24,10 +25,21 @@ import {
     SOCKET_MAX_SESSIONS,
     normalizeSessionId,
     normalizeSocketOpenOptions,
+    normalizeSocketStartTlsOptions,
     normalizeSocketWritePayload,
     socketErrorMessage,
 } from './socket-params.mjs'
-import { closeSocket, openSocket, writeSocket } from './socket-client.mjs'
+import { closeSocket, openSocket, startTlsSocket, writeSocket } from './socket-client.mjs'
+import {
+    SQLITE_MAX_RESULT_BYTES,
+    SQLITE_MAX_SESSIONS,
+    normalizeSqliteCloseOptions,
+    normalizeSqliteExecOptions,
+    normalizeSqliteOpenOptions,
+    normalizeSqliteQueryOptions,
+    normalizeSqliteSessionId,
+} from './sqlite-params.mjs'
+import { createSqliteRunner } from './sqlite-runner.mjs'
 import {
     OAUTH_MAX_SESSIONS,
     normalizeOAuthStartOptions,
@@ -221,11 +233,19 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
         protocol: 'tcp' | 'tls'
         serverName: string
         encrypted: boolean
+        /** TLS verification policy, kept so a STARTTLS upgrade can default it. */
+        tlsMode: 'strict' | 'relaxed'
+        /** Idle timeout to re-arm on the socket after a STARTTLS upgrade. */
+        timeoutMs: number
+        /** True while a STARTTLS handshake is in flight (blocks a second one). */
+        upgrading: boolean
         openedAt: number
         bytesIn: number
         bytesOut: number
         socket: import('node:net').Socket
         markLocalClose: (graceful: boolean) => void
+        /** Detach the raw listeners before wrapping the socket in TLS. */
+        detach: () => void
         /**
          * The renderer that opened it. Sessions are per-window: another window's
          * plugin must not be able to write to or close a socket it does not
@@ -306,6 +326,10 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
                 protocol: options.protocol,
                 serverName: options.serverName,
                 tlsMode: options.tlsMode,
+                ca: options.ca,
+                cert: options.cert,
+                key: options.key,
+                passphrase: options.passphrase,
                 connectTimeoutMs: options.connectTimeoutMs,
                 onData: (chunk) => {
                     if (!session) return
@@ -348,11 +372,15 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
                 protocol: options.protocol,
                 serverName: options.serverName,
                 encrypted: opened.encrypted,
+                tlsMode: options.tlsMode,
+                timeoutMs: options.timeoutMs,
+                upgrading: false,
                 openedAt,
                 bytesIn: 0,
                 bytesOut: 0,
                 socket: opened.socket,
                 markLocalClose: opened.markLocalClose,
+                detach: opened.detach,
                 owner,
             }
             sockets.set(sessionId, session)
@@ -372,9 +400,114 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
         }
     })
 
+    handle('net.socketStartTls', async (event, raw) => {
+        const options = normalizeSocketStartTlsOptions(raw)
+        const session = ownedSocket(event.sender.id, options.sessionId)
+        if (session.encrypted || session.protocol === 'tls') {
+            throw new Error('net.socket: this session is already encrypted')
+        }
+        if (session.upgrading) {
+            throw new Error('net.socket: a TLS upgrade is already in progress on this session')
+        }
+        session.upgrading = true
+        const owner = session.owner
+        const oldSocket = session.socket
+        const serverName = options.serverName ?? session.serverName
+        // Stop forwarding plaintext before the handshake consumes the stream,
+        // and drop the idle timer that was armed on the raw socket. The TLS
+        // wrapper gets the same lifecycle listeners back in startTlsSocket().
+        session.detach()
+        oldSocket.setTimeout(0)
+        try {
+            const opened = await startTlsSocket(oldSocket, {
+                host: session.host,
+                port: session.port,
+                serverName,
+                tlsMode: options.tlsMode,
+                connectTimeoutMs: options.connectTimeoutMs,
+                ca: options.ca,
+                cert: options.cert,
+                key: options.key,
+                passphrase: options.passphrase,
+                onData: (chunk) => {
+                    if (!sockets.has(session.id)) return
+                    session.bytesIn += chunk.length
+                    sendTo(owner, 'net', {
+                        type: 'socket-data',
+                        sessionId: session.id,
+                        dataBase64: chunk.toString('base64'),
+                    })
+                },
+                onError: (error) => {
+                    if (!sockets.has(session.id)) return
+                    sendTo(owner, 'net', {
+                        type: 'socket-error',
+                        sessionId: session.id,
+                        message: error.message,
+                        ...(typeof (error as NodeJS.ErrnoException).code === 'string'
+                            ? { code: (error as NodeJS.ErrnoException).code }
+                            : {}),
+                    })
+                },
+                onClose: (info) => {
+                    if (!sockets.has(session.id)) return
+                    sockets.delete(session.id)
+                    sendTo(owner, 'net', {
+                        type: 'socket-close',
+                        sessionId: session.id,
+                        local: info.local,
+                        graceful: info.graceful,
+                        bytesIn: session.bytesIn,
+                        bytesOut: session.bytesOut,
+                    })
+                },
+            })
+            if (!sockets.has(session.id)) {
+                opened.socket.destroy()
+                throw new Error('net.socket: the session closed during the TLS upgrade')
+            }
+            session.socket = opened.socket
+            session.encrypted = true
+            session.protocol = 'tls'
+            session.serverName = serverName
+            session.tlsMode = options.tlsMode
+            session.markLocalClose = opened.markLocalClose
+            session.detach = opened.detach
+            session.upgrading = false
+            if (session.timeoutMs > 0) {
+                opened.socket.setTimeout(session.timeoutMs, () => {
+                    opened.socket.destroy(new Error(`idle for ${session.timeoutMs}ms`))
+                })
+            }
+            return publicSocket(session)
+        } catch (error) {
+            session.upgrading = false
+            if (sockets.has(session.id)) {
+                // The upgrade failed before the TLS wrapper could report a
+                // close (e.g. tls.connect threw on malformed key material).
+                // Close the raw socket and report the close ourselves so the
+                // session cannot linger with no listeners.
+                closeSocket(oldSocket, { graceful: false, markLocalClose: session.markLocalClose })
+                sockets.delete(session.id)
+                sendTo(owner, 'net', {
+                    type: 'socket-close',
+                    sessionId: session.id,
+                    local: true,
+                    graceful: false,
+                    bytesIn: session.bytesIn,
+                    bytesOut: session.bytesOut,
+                })
+            }
+            throw new Error(socketErrorMessage(session.host, session.port, error as Error))
+        }
+    })
+
     handle('net.socketWrite', async (event, raw) => {
         const params = asRecord(raw)
         const session = ownedSocket(event.sender.id, params.sessionId)
+        if (session.upgrading) {
+            throw new Error('net.socket: a TLS upgrade is in progress on this session')
+        }
         const buffer = normalizeSocketWritePayload(params.dataBase64)
         const ok = await writeSocket(session.socket, buffer)
         if (ok) session.bytesOut += buffer.length
@@ -409,6 +542,143 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
     }
 
     handle('net.socketSessions', (event) => socketsOf(event.sender.id).map(publicSocket))
+
+    /* ============================== sqlite ============================== */
+
+    interface SqliteSessionRecord {
+        sessionId: string
+        /** Canonical path (or `:memory:`), as validated by the fs gate. */
+        path: string
+        mode: 'readonly' | 'readwrite' | 'create'
+        openedAt: number
+        owner: number
+    }
+
+    const sqliteSessions = new Map<string, SqliteSessionRecord>()
+    /** WebContents ids that already have the cleanup listeners below. */
+    const watchedSqliteOwners = new Set<number>()
+    const sqliteRunner = createSqliteRunner({
+        // Copied next to the bundled main entry by electron.vite.config.ts.
+        workerPath: join(__dirname, 'sqlite-worker.cjs'),
+        onExit: (sessionId) => {
+            sqliteSessions.delete(sessionId)
+        },
+    })
+
+    const publicSqlite = (session: SqliteSessionRecord) => ({
+        sessionId: session.sessionId,
+        path: session.path,
+        mode: session.mode,
+        openedAt: session.openedAt,
+    })
+
+    /** The session, when this renderer owns it. */
+    const ownedSqlite = (owner: number, value: unknown): SqliteSessionRecord => {
+        const session = sqliteSessions.get(normalizeSqliteSessionId(value))
+        if (!session || session.owner !== owner) throw new Error('sqlite: no such session')
+        return session
+    }
+
+    const closeSqliteOwner = (owner: number) => {
+        for (const session of [...sqliteSessions.values()]) {
+            if (session.owner !== owner) continue
+            sqliteSessions.delete(session.sessionId)
+            void sqliteRunner.close(session.sessionId).catch(() => undefined)
+        }
+    }
+
+    /**
+     * A database handle belongs to the page that opened it. A destroyed window
+     * or a full navigation must not leave the worker (and the file handle) alive
+     * with nobody able to name it.
+     */
+    const watchSqliteOwner = (event: Electron.IpcMainInvokeEvent) => {
+        const owner = event.sender.id
+        if (watchedSqliteOwners.has(owner)) return
+        watchedSqliteOwners.add(owner)
+        event.sender.once('destroyed', () => {
+            watchedSqliteOwners.delete(owner)
+            closeSqliteOwner(owner)
+        })
+        event.sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+            if (!isMainFrame || isInPlace) return
+            closeSqliteOwner(owner)
+        })
+    }
+
+    const sqliteSessionsOf = (owner: number) =>
+        [...sqliteSessions.values()].filter((session) => session.owner === owner)
+
+    handle('sqlite.open', async (event, raw) => {
+        const options = normalizeSqliteOpenOptions(raw)
+        const owner = event.sender.id
+        if (sqliteSessionsOf(owner).length >= SQLITE_MAX_SESSIONS) {
+            throw new Error(
+                `sqlite: this window already has ${SQLITE_MAX_SESSIONS} open database sessions; close one first`,
+            )
+        }
+        // `:memory:` touches no file; every file path passes the same allowlist
+        // as fs.*. The canonical path is what the worker opens.
+        let path = options.path
+        if (path !== ':memory:') {
+            try {
+                path = deps.assertAllowedPath(path, 'path')
+            } catch (error) {
+                throw new Error(
+                    `sqlite: cannot open "${options.path}": ${error instanceof Error ? error.message : String(error)}`,
+                )
+            }
+        }
+        const sessionId = randomUUID().replace(/-/g, '').slice(0, 24)
+        const openedAt = Date.now()
+        await sqliteRunner.open(sessionId, {
+            path,
+            mode: options.mode,
+            busyTimeoutMs: options.busyTimeoutMs,
+            openedAt,
+        })
+        watchSqliteOwner(event)
+        const session: SqliteSessionRecord = {
+            sessionId,
+            path,
+            mode: options.mode,
+            openedAt,
+            owner,
+        }
+        sqliteSessions.set(sessionId, session)
+        return publicSqlite(session)
+    })
+
+    handle('sqlite.query', async (event, raw) => {
+        const options = normalizeSqliteQueryOptions(raw)
+        const session = ownedSqlite(event.sender.id, options.sessionId)
+        return sqliteRunner.query(session.sessionId, {
+            sql: options.sql,
+            params: options.params,
+            maxRows: options.maxRows,
+            maxResultBytes: SQLITE_MAX_RESULT_BYTES,
+        })
+    })
+
+    handle('sqlite.exec', async (event, raw) => {
+        const options = normalizeSqliteExecOptions(raw)
+        const session = ownedSqlite(event.sender.id, options.sessionId)
+        return sqliteRunner.exec(session.sessionId, { sql: options.sql })
+    })
+
+    handle('sqlite.close', async (event, raw) => {
+        const options = normalizeSqliteCloseOptions(raw)
+        const session = sqliteSessions.get(options.sessionId)
+        if (!session || session.owner !== event.sender.id) return false
+        sqliteSessions.delete(session.sessionId)
+        try {
+            return await sqliteRunner.close(session.sessionId)
+        } catch {
+            return false
+        }
+    })
+
+    handle('sqlite.sessions', (event) => sqliteSessionsOf(event.sender.id).map(publicSqlite))
 
     /* ======================= shell: browser + OAuth ====================== */
 
@@ -890,6 +1160,8 @@ export function setupCapabilityHandlers(deps: CapabilityHostDeps) {
         for (const scheduler of schedulers.values()) scheduler.dispose()
         schedulers.clear()
         for (const id of [...powerBlockers.keys()]) setKeepAwake(id, false)
+        sqliteRunner.dispose()
+        sqliteSessions.clear()
         for (const session of [...sockets.values()]) closeSession(session.id, false)
         for (const session of oauthSessions.values()) session.cancel()
         oauthSessions.clear()

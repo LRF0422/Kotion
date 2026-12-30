@@ -16,12 +16,32 @@ import {
     ToolOutput,
 } from '@kn/ui'
 import type { ToolState } from '@kn/ui'
-import type { AgentGroundingReport, AgentStepRecord } from '@kn/common'
-import { AgentToolResultCard, useTranslation } from '@kn/common'
+import type { AgentApprovalCardProps, AgentGroundingReport, AgentStepRecord } from '@kn/common'
+import { AgentToolResultCard, localizeToolApprovalRequest, useTranslation } from '@kn/common'
 import { ExecutionStep, sanitizeToolPayload } from './chat-types'
 import { toolCallTitle } from './tool-titles'
 import { ShimmerText } from './chat/ShimmerText'
 import { getToolIcon } from './tool-icons'
+
+/**
+ * The generic approval card, with its host gate text and button labels
+ * localized at render time (the stored request is locale-neutral).
+ */
+const LocalizedToolApprovalCard: React.FC<AgentApprovalCardProps> = ({ request, onDecide }) => {
+    const { t } = useTranslation()
+    return (
+        <ToolApprovalCard
+            request={localizeToolApprovalRequest(request, t)}
+            onDecide={onDecide}
+            labels={{
+                allow: t('ai.chat.approvalAllow', { defaultValue: '允许执行' }),
+                deny: t('ai.chat.approvalDeny', { defaultValue: '取消' }),
+                reasons: t('ai.chat.approvalReasons', { defaultValue: '风险提示' }),
+                deciding: t('ai.chat.approvalDeciding', { defaultValue: '处理中…' }),
+            }}
+        />
+    )
+}
 
 interface AgentActivityTimelineProps {
     steps?: ExecutionStep[]
@@ -433,7 +453,7 @@ function ToolItem({ step }: { step: ExecutionStep }) {
                 callId={step.callId ?? step.id}
                 status={step.status}
                 approval={step.approval}
-                ApprovalCard={ToolApprovalCard}
+                ApprovalCard={LocalizedToolApprovalCard}
             />
 
             {userChoice && (

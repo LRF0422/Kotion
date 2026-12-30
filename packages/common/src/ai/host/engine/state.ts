@@ -19,6 +19,7 @@ import type {
 } from '../../agent/types'
 import type { AgentRunCheckpoint, AgentRunEnvelope, AgentSuspendReason } from '../protocol'
 import type { AgentGroundingReport, AgentObservation } from './grounding'
+import { containsUntrustedData } from '../../security/untrusted-content'
 
 export const AGENT_RUN_STATE_VERSION = 1
 
@@ -88,6 +89,14 @@ export interface AgentRunState {
     observations: AgentObservation[]
     /** How many times the grounding guard asked for one bounded repair (max 1). */
     groundingRepairs: number
+    /**
+     * True once this run has observed untrusted content (a fenced tool result,
+     * an external task/event context, or an inherited taint from the parent
+     * run). While true, mutating client-tool calls carry `approvalRequired` so
+     * the surface must obtain explicit human approval before executing them.
+     * Checkpointed so a reload cannot silently drop the gate.
+     */
+    untrustedContent?: boolean
     /** Latest grounding verdict; only carried to the UI when unverified. */
     grounding?: AgentGroundingReport
     /**
@@ -140,8 +149,27 @@ export function createRunState(envelope: AgentRunEnvelope, maxSteps: number): Ag
         appliedInputIds: [],
         observations: [],
         groundingRepairs: 0,
+        untrustedContent: envelopeStartsWithUntrustedContent(envelope),
         activatedTools: [],
     }
+}
+
+/**
+ * A run starts tainted when it was created from external context, when the
+ * injected context is itself a fenced external block (task-data/event-data/
+ * plugin-context), or when the persisted history already contains a fenced
+ * tool result. All of these are host-emitted wrappers, so content can add taint
+ * but can never remove it.
+ */
+function envelopeStartsWithUntrustedContent(envelope: AgentRunEnvelope): boolean {
+    if (envelope.untrustedContext === true) return true
+    if (containsUntrustedData(envelope.contextNote)) return true
+    return envelope.messages.some(message =>
+        containsUntrustedData(message.content)
+        || (Array.isArray(message.contentParts) && message.contentParts.some(part =>
+            part && part.type === 'text' && containsUntrustedData(part.text ?? '')
+        )),
+    )
 }
 
 /**

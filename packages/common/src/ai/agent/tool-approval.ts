@@ -25,6 +25,7 @@
  */
 
 import type { ToolApprovalDecision, ToolApprovalRequest } from '../types'
+import { isHostApprovalGranted } from './session-approval'
 
 /** Default auto-deny window for a pending approval. */
 export const DEFAULT_TOOL_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
@@ -116,22 +117,40 @@ export class ToolApprovalRegistry {
     ): Promise<ToolApprovalDecision> {
         const scope = options.scope ?? null
         const key = storageKey(scope, callId)
-        const existing = this.pending.get(key)
-        if (existing) return existing.promise
-        const decided = this.decided.get(key)
-        if (decided) return Promise.resolve(decided.decision)
-
         // `block` is a declaration that the operation is NOT approvable: the
-        // tool must reject on its own (see ToolApprovalRequest#level). Denying
-        // immediately is the defensive default and never shows a card.
+        // tool must reject on its own (see ToolApprovalRequest#level). It is
+        // checked before the pending/decided fast paths so a host-level
+        // confirmation for the same call can never satisfy a tool's later
+        // block declaration (the generic gate and the tool share the callId).
         if (request.level === 'block') {
             const decision: ToolApprovalDecision = {
                 allowed: false,
                 reason: '该操作被标记为不可审批（block），已拒绝执行',
             }
+            if (this.pending.has(key)) {
+                this.settle(key, decision)
+            } else {
+                this.remember(key, { callId, scope, decision })
+            }
+            return Promise.resolve(decision)
+        }
+        // A per-conversation "always allow" grant covers every confirmable
+        // tool request in that conversation (the host gate AND any tool-owned
+        // approval). Block declarations above are never covered. Scope is the
+        // conversation id for chat surfaces; plugin-run scopes are different
+        // and stay in the plugin approval inbox.
+        if (scope && isHostApprovalGranted(scope)) {
+            const decision: ToolApprovalDecision = {
+                allowed: true,
+                note: '本会话已开启自动允许',
+            }
             this.remember(key, { callId, scope, decision })
             return Promise.resolve(decision)
         }
+        const existing = this.pending.get(key)
+        if (existing) return existing.promise
+        const decided = this.decided.get(key)
+        if (decided) return Promise.resolve(decided.decision)
 
         const timeoutMs = normalizeTimeout(request.timeoutMs)
         const now = Date.now()
